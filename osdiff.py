@@ -2,7 +2,8 @@
 """Command-line orchestration for OS differential comparisons.
 
 Market mode inspects two preinstalled physical-device builds. Virtual modes
-provision emulators/simulators and use an operator-supplied binary. This module
+provision emulators/simulators and use an operator-supplied binary.
+Installed-app mode compares two apps on a shared device. This module
 owns Appium process handles, run directories, report generation, and exit codes.
 See docs/DEVELOPER_GUIDE.md for the call graph and docs/BASELINE_ASSESSMENT.md
 for unresolved validity, locking, and privacy issues in the imported baseline.
@@ -23,6 +24,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -30,9 +32,9 @@ HERE = Path(__file__).resolve().parent
 TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
-from osdiff import devices
-from osdiff.compare import compare_platform, write_report
-from osdiff.fsutil import private_dir, write_json
+from osdiff import devices, report_metadata
+from osdiff.compare import compare_platform, prepare_report_dir, write_report
+from osdiff.fsutil import private_dir, write_json, write_text
 
 
 def load_config(path):
@@ -232,53 +234,98 @@ def _new_run_root(suffix="", cfg=None):
     return private_dir((TOOL_ROOT / "runs" / name).resolve())
 
 
-def _pid_alive(pid):
-    """Probe a lock owner's PID; the current os.kill(pid, 0) is unsafe on Windows.
-    
-    Do not call this against a live Windows process as a diagnostic. Replace the
-    probe as described in docs/BASELINE_ASSESSMENT.md before relying on the lock."""
+def _print_run_summary(summary):
+    """Keep CLI JSON output and use concise progress logs in the dashboard."""
+    if not os.getenv("OSDIFF_DASHBOARD"):
+        print(json.dumps(summary, indent=2))
+
+
+def _publish_dashboard(report_root):
+    """Point the static report shortcut at the latest published run report."""
+    report = report_root / "index.html"
+    if not report.is_file() or not (report_root / "summary.json").is_file():
+        return
+    relative = report.resolve().relative_to(TOOL_ROOT.resolve()).as_posix()
+    url = urllib.parse.quote(relative)
+    write_text(
+        TOOL_ROOT / "latest-report.html",
+        f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Latest UI regression dashboard</title>
+  <meta http-equiv="refresh" content="0; url={url}">
+</head>
+<body>
+  <p><a href="{url}">Open the latest UI regression dashboard</a></p>
+</body>
+</html>
+""",
+    )
+
+
+@contextmanager
+def _test_run(cfg, suffix, details):
+    """Own the Appium lifecycle and preserve a report for interrupted test runs."""
+    run_root = _new_run_root(suffix, cfg)
+    report_root = prepare_report_dir(run_root / "report")
+    appium_handle = None
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+        appium_handle = start_appium(cfg, run_root)
+        yield run_root, report_root
+    except (Exception, KeyboardInterrupt) as exc:
+        if not (report_root / "summary.json").is_file():
+            reason = "run_cancelled" if isinstance(exc, KeyboardInterrupt) else f"run_error: {type(exc).__name__}"
+            failed = {
+                "platform": details.get("platform", "run"),
+                "scenario": "__run__",
+                "checkpoint": "__execution__",
+                "comparisonStatus": "INVALID",
+                "riskScore": 100,
+                "severity": "Invalid",
+                "reasons": [reason],
+                "behaviorRegressions": [],
+            }
+            try:
+                summary = write_report(
+                    report_root, [failed], cfg.get("projectName", "Mobile App"), run_details=details,
+                )
+                print(f"PDF: {summary['pdfReport']}")
+            except Exception as report_error:
+                print(f"Unable to save the interrupted run report: {type(report_error).__name__}", file=sys.stderr)
+        raise
+    finally:
+        stop_appium(appium_handle, cfg)
+        try:
+            _publish_dashboard(report_root)
+        except OSError as exc:
+            print(f"Unable to update latest-report.html: {exc}", file=sys.stderr)
 
 
 def _acquire_run_lock():
-    """Create the tool-root lock exclusively, attempting stale-PID recovery if it exists.
-    
-    The lock covers only this tool directory. Liveness, PID reuse, and stale-owner
-    races remain unresolved; the caller must arrange release on every exit path."""
-    lock = TOOL_ROOT / ".osdiff-run.lock"
+    """Hold an OS file lock until close, including after an unexpected process exit."""
+    path = TOOL_ROOT / ".osdiff-run.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        try:
-            raw = lock.read_text(encoding="utf-8").strip().split("|", 1)[0]
-            if raw and not _pid_alive(raw):
-                lock.unlink(missing_ok=True)
-                fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            else:
-                raise RuntimeError(
-                    f"Another osdiff run appears to be active (lock: {lock}). "
-                    "Parallel run/auto-run/market-run executions are intentionally blocked."
-                )
-        except RuntimeError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(f"Unable to acquire run lock {lock}: {exc}") from exc
-    os.write(fd, f"{os.getpid()}|{time.time()}".encode("utf-8"))
-    os.close(fd)
-    return lock
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise RuntimeError(f"Unable to lock {path}; another osdiff run may be active: {exc}") from exc
+    return fd
 
 
 def _release_run_lock(lock):
-    """Best-effort lock-file removal; main currently does not call this helper."""
-    if lock:
-        try:
-            Path(lock).unlink(missing_ok=True)
-        except Exception:
-            pass
+    """Release by closing the descriptor. Keep the shared lock file in place."""
+    if lock is not None:
+        os.close(lock)
+
 
 def scenario_files(args):
     """Resolve explicit scenario arguments from cwd, or enumerate tool-local JSON examples."""
@@ -302,6 +349,7 @@ def runtime_for(cfg, platform_name, target, info):
             "checkpointSettleSeconds", 0.25
         ),
         "noReset": bool(platform_cfg.get("noReset", False)),
+        "strictScenarioEvidence": bool(platform_cfg.get("strictScenarioEvidence", False)),
         "sensitiveEnvNames": cfg.get("appium", {}).get(
             "sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]
         ),
@@ -322,6 +370,21 @@ def runtime_for(cfg, platform_name, target, info):
     return out
 
 
+def _virtual_runtime(cfg, platform_name, role, info, report_targets, app_details):
+    runtime = runtime_for(cfg, platform_name, role, info)
+    if report_targets is not None:
+        platform_cfg = cfg[platform_name]
+        model = platform_cfg.get("deviceType" if platform_name == "ios" else "deviceProfile")
+        report_targets.append({
+            "platform": platform_name, "role": role,
+            "appId": runtime.get("appPackage") or runtime.get("bundleId"),
+            "appArtifact": Path(runtime["appPath"]).name,
+            **app_details,
+            **report_metadata.virtual_device_details(platform_name, info, model),
+        })
+    return runtime
+
+
 def ensure_app(path, platform_name):
     """Check binary existence and expected extension; app version/signature is not inspected."""
     app = Path(path)
@@ -340,12 +403,14 @@ def _summaries_have_failures(summary):
     return any(entry.get("status") != "passed" for entry in summary)
 
 
-def run_one_platform(cfg, platform_name, run_root, scenarios):
+def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=None):
     """Run baseline then candidate virtual targets, always attempting to stop each owned device."""
     from osdiff.runner import run_target
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     platform_cfg = cfg[platform_name]
-    ensure_app(resolve_path(cfg, platform_cfg["appPath"]), platform_name)
+    app_path = resolve_path(cfg, platform_cfg["appPath"])
+    ensure_app(app_path, platform_name)
+    app_details = report_metadata.binary_details(platform_name, app_path) if report_targets is not None else {}
     execution = {"baseline": [], "candidate": []}
 
     if platform_name == "android":
@@ -367,10 +432,11 @@ def run_one_platform(cfg, platform_name, run_root, scenarios):
                 platform_cfg.get("abi", "x86_64"),
                 platform_cfg.get("deviceProfile", "pixel"),
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
+                local_only=bool(platform_cfg.get("localOnly", False)),
             )
             execution["baseline"] = run_target(
                 server,
-                runtime_for(cfg, "android", "baseline", baseline_info),
+                _virtual_runtime(cfg, "android", "baseline", baseline_info, report_targets, app_details),
                 "android",
                 scenarios,
                 run_root / "android" / "baseline",
@@ -390,10 +456,11 @@ def run_one_platform(cfg, platform_name, run_root, scenarios):
                 platform_cfg.get("abi", "x86_64"),
                 platform_cfg.get("deviceProfile", "pixel"),
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
+                local_only=bool(platform_cfg.get("localOnly", False)),
             )
             execution["candidate"] = run_target(
                 server,
-                runtime_for(cfg, "android", "candidate", candidate_info),
+                _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details),
                 "android",
                 scenarios,
                 run_root / "android" / "candidate",
@@ -425,7 +492,7 @@ def run_one_platform(cfg, platform_name, run_root, scenarios):
             )
             execution["baseline"] = run_target(
                 server,
-                runtime_for(cfg, "ios", "baseline", baseline_info),
+                _virtual_runtime(cfg, "ios", "baseline", baseline_info, report_targets, app_details),
                 "ios",
                 scenarios,
                 run_root / "ios" / "baseline",
@@ -446,7 +513,7 @@ def run_one_platform(cfg, platform_name, run_root, scenarios):
             )
             execution["candidate"] = run_target(
                 server,
-                runtime_for(cfg, "ios", "candidate", candidate_info),
+                _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details),
                 "ios",
                 scenarios,
                 run_root / "ios" / "candidate",
@@ -490,7 +557,7 @@ def _apply_auto_overrides(cfg, args, platform_name):
         cfg.setdefault("crawler", {})["safeMode"] = False
 
 
-def auto_crawl_one_platform(cfg, platform_name, run_root):
+def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None):
     """Provision two virtual targets, discover baseline paths, replay candidate, and summarize coverage."""
     from osdiff.crawler import crawl_baseline, replay_candidate_graph, coverage_summary
 
@@ -502,7 +569,9 @@ def auto_crawl_one_platform(cfg, platform_name, run_root):
         if os.getenv(name)
     ]
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
-    ensure_app(resolve_path(cfg, platform_cfg["appPath"]), platform_name)
+    app_path = resolve_path(cfg, platform_cfg["appPath"])
+    ensure_app(app_path, platform_name)
+    app_details = report_metadata.binary_details(platform_name, app_path) if report_targets is not None else {}
 
     if platform_name == "android":
         baseline = platform_cfg["baseline"]
@@ -524,10 +593,11 @@ def auto_crawl_one_platform(cfg, platform_name, run_root):
                 platform_cfg.get("abi", "x86_64"),
                 platform_cfg.get("deviceProfile", "pixel"),
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
+                local_only=bool(platform_cfg.get("localOnly", False)),
             )
             baseline_graph = crawl_baseline(
                 server,
-                runtime_for(cfg, "android", "baseline", baseline_info),
+                _virtual_runtime(cfg, "android", "baseline", baseline_info, report_targets, app_details),
                 "android",
                 run_root / "android" / "baseline",
                 crawler_cfg,
@@ -548,10 +618,11 @@ def auto_crawl_one_platform(cfg, platform_name, run_root):
                 platform_cfg.get("abi", "x86_64"),
                 platform_cfg.get("deviceProfile", "pixel"),
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
+                local_only=bool(platform_cfg.get("localOnly", False)),
             )
             candidate_replay = replay_candidate_graph(
                 server,
-                runtime_for(cfg, "android", "candidate", candidate_info),
+                _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details),
                 "android",
                 baseline_graph,
                 run_root / "android" / "candidate",
@@ -583,7 +654,7 @@ def auto_crawl_one_platform(cfg, platform_name, run_root):
             )
             baseline_graph = crawl_baseline(
                 server,
-                runtime_for(cfg, "ios", "baseline", baseline_info),
+                _virtual_runtime(cfg, "ios", "baseline", baseline_info, report_targets, app_details),
                 "ios",
                 run_root / "ios" / "baseline",
                 crawler_cfg,
@@ -605,7 +676,7 @@ def auto_crawl_one_platform(cfg, platform_name, run_root):
             )
             candidate_replay = replay_candidate_graph(
                 server,
-                runtime_for(cfg, "ios", "candidate", candidate_info),
+                _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details),
                 "ios",
                 baseline_graph,
                 run_root / "ios" / "candidate",
@@ -630,11 +701,8 @@ def auto_run_cmd(args):
     for platform_name in platforms:
         _apply_auto_overrides(cfg, args, platform_name)
 
-    run_root = _new_run_root("-auto", cfg)
-    report_root = private_dir(run_root / "report")
-
-    appium_handle = start_appium(cfg, run_root)
-    try:
+    details = {"mode": "auto-run", "platform": args.platform, "targets": []}
+    with _test_run(cfg, "-auto", details) as (run_root, report_root):
         executed = []
         coverage = {}
         for platform_name in platforms:
@@ -647,7 +715,7 @@ def auto_run_cmd(args):
                     continue
                 raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
             coverage[platform_name] = auto_crawl_one_platform(
-                cfg, platform_name, run_root
+                cfg, platform_name, run_root, report_targets=details["targets"]
             )
             executed.append(platform_name)
 
@@ -665,11 +733,12 @@ def auto_run_cmd(args):
             results,
             cfg.get("projectName", "Mobile App"),
             coverage=coverage,
+            run_details=details,
         )
         write_json(report_root / "coverage.json", coverage)
 
         print("\nAutomatic crawl completed.")
-        print(json.dumps(summary, indent=2))
+        _print_run_summary(summary)
         for platform_name, item in coverage.items():
             print(
                 f"[{platform_name}] discovered={item['discoveredBaselineScreens']} "
@@ -679,6 +748,7 @@ def auto_run_cmd(args):
                 f"blockedInputs={item['blockedInputs']}"
             )
         print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
         if args.open:
             webbrowser.open((report_root / "index.html").as_uri())
 
@@ -691,8 +761,6 @@ def auto_run_cmd(args):
         if summary["highRisk"]:
             return 2
         return 0
-    finally:
-        stop_appium(appium_handle, cfg)
 
 def _version_tuple(text):
     """Extract a three-part numeric version for prerequisite checks, or return None."""
@@ -857,11 +925,8 @@ def run_cmd(args):
     if missing_scenarios:
         raise RuntimeError("Scenario file(s) not found: " + ", ".join(missing_scenarios))
 
-    run_root = _new_run_root(cfg=cfg)
-    report_root = private_dir(run_root / "report")
-
-    appium_handle = start_appium(cfg, run_root)
-    try:
+    details = {"mode": "run", "platform": args.platform, "targets": []}
+    with _test_run(cfg, "", details) as (run_root, report_root):
         platforms = ["android", "ios"] if args.platform == "all" else [args.platform]
         executed = []
         for platform_name in platforms:
@@ -873,7 +938,7 @@ def run_cmd(args):
                     print("[ios] skipped: iOS Simulator requires macOS.")
                     continue
                 raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
-            run_one_platform(cfg, platform_name, run_root, scenarios)
+            run_one_platform(cfg, platform_name, run_root, scenarios, report_targets=details["targets"])
             executed.append(platform_name)
 
         if not executed:
@@ -885,11 +950,12 @@ def run_cmd(args):
                 run_root, platform_name, cfg["comparison"], report_root
             )
         summary = write_report(
-            report_root, results, cfg.get("projectName", "Mobile App")
+            report_root, results, cfg.get("projectName", "Mobile App"), run_details=details
         )
         print("\nCompleted.")
-        print(json.dumps(summary, indent=2))
+        _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
         if args.open:
             webbrowser.open((report_root / "index.html").as_uri())
 
@@ -899,9 +965,60 @@ def run_cmd(args):
         if summary["highRisk"]:
             return 2
         return 0
-    finally:
-        stop_appium(appium_handle, cfg)
 
+
+
+def compare_installed_cmd(args):
+    """Compare two preinstalled apps using the same scenarios on one device."""
+    from osdiff import installed
+
+    app_ids = (args.baseline_app_id, args.candidate_app_id)
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", app_id) for app_id in app_ids):
+        raise ValueError("Supply valid package or bundle IDs for both installed apps")
+    if app_ids[0].casefold() == app_ids[1].casefold():
+        raise ValueError("The baseline and candidate need distinct installed app IDs")
+    if not args.device.strip():
+        raise ValueError("Supply the serial or UDID of the device carrying both apps")
+
+    cfg = load_config(args.config)
+    platform_name = args.platform
+    scenarios = installed.load_scenarios(scenario_files(args), platform_name)
+    server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+    runtime = {
+        "udid": args.device,
+        "preinstalled": True,
+        "noReset": True,
+        "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
+        "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
+        "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+    }
+
+    details = {
+        "mode": "compare-installed", "platform": platform_name,
+        "targets": [
+            {"platform": platform_name, "role": role, "appId": app_id}
+            for role, app_id in zip(("baseline", "candidate"), app_ids)
+        ],
+    }
+    with _test_run(cfg, "-installed", details) as (run_root, report_root):
+        comparison = installed.run_pair(
+            server, runtime, platform_name, app_ids, scenarios, run_root / platform_name
+        )
+        comparison_cfg = installed.comparison_config(cfg["comparison"], platform_name, app_ids)
+        results = compare_platform(run_root, platform_name, comparison_cfg, report_root)
+        summary = write_report(
+            report_root, results, cfg.get("projectName", "Mobile App"), installed_apps=comparison, run_details=details
+        )
+        _print_run_summary(summary)
+        print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
+        if args.open:
+            webbrowser.open((report_root / "index.html").as_uri())
+        if summary["invalid"]:
+            return 3
+        if summary["highRisk"]:
+            return 2
+        return 0
 
 
 def list_real_devices_cmd(args):
@@ -983,7 +1100,7 @@ def _market_invalid_result(platform_name, validation):
 
 
 def market_run_cmd(args):
-    """Verify preinstalled builds, crawl baseline, replay candidate, and write market evidence.
+    """Verify preinstalled builds and run scripted or automatic physical-device comparisons.
     
     No app binary is supplied by the normal market runtime. Preflight identity
     checks and policy-derived coverage still have the gaps in the baseline assessment."""
@@ -992,6 +1109,13 @@ def market_run_cmd(args):
 
     cfg = load_config(args.config)
     platform_name = args.platform
+    scenarios = None
+    if getattr(args, "scenario", None):
+        from osdiff import installed
+
+        if args.unsafe_full_crawl:
+            raise ValueError("--unsafe-full-crawl applies only to automatic market runs.")
+        scenarios = installed.load_scenarios(scenario_files(args), platform_name)
     policy = cfg.get("marketMode", {})
     crawler_cfg = dict(cfg.get("crawler", {}))
     crawler_cfg["sensitiveValues"] = [
@@ -1002,11 +1126,14 @@ def market_run_cmd(args):
     if args.unsafe_full_crawl:
         crawler_cfg["safeMode"] = False
 
-    run_root = _new_run_root("-market-real", cfg)
-    report_root = private_dir(run_root / "report")
-
-    appium_handle = start_appium(cfg, run_root)
-    try:
+    details = {
+        "mode": "market-run", "platform": platform_name,
+        "targets": [
+            {"platform": platform_name, "role": role, "appId": args.app_id}
+            for role in ("baseline", "candidate")
+        ],
+    }
+    with _test_run(cfg, "-market-real", details) as (run_root, report_root):
         server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
         if platform_name == "android":
             allowed = args.allow_android_installer or policy.get(
@@ -1078,67 +1205,88 @@ def market_run_cmd(args):
                 [result],
                 cfg.get("projectName", "Mobile App"),
                 provenance=provenance,
+                run_details=details,
             )
             print("\nINVALID: market provenance gate failed.")
-            print(json.dumps(summary, indent=2))
+            _print_run_summary(summary)
             print(f"Report: {report_root / 'index.html'}")
+            print(f"PDF: {summary['pdfReport']}")
             if args.open:
                 webbrowser.open((report_root / "index.html").as_uri())
             return 3
 
-        print("\n[market] Baseline automatic discovery on physical device ...")
-        baseline_graph = crawl_baseline(
-            server,
-            market.market_runtime(
-                baseline,
+        if scenarios:
+            coverage = None
+            for role, device in (("baseline", baseline), ("candidate", candidate)):
+                print(f"[market] Running {role} scenarios on the selected device ...")
+                runtime = {
+                    "udid": device["deviceId"], "preinstalled": True, "noReset": True,
+                    "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
+                    "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
+                    "sensitiveRegions": crawler_cfg["sensitiveRegions"],
+                }
+                installed.run_preinstalled_target(
+                    server, runtime, platform_name, args.app_id, scenarios, run_root / platform_name / role,
+                )
+            comparison_cfg = installed.comparison_config(cfg["comparison"], platform_name, [args.app_id])
+        else:
+            comparison_cfg = cfg["comparison"]
+            print("\n[market] Baseline automatic discovery on physical device ...")
+            baseline_graph = crawl_baseline(
+                server,
+                market.market_runtime(
+                    baseline,
+                    platform_name,
+                    reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
+                    reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
+                ),
                 platform_name,
-                reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
-                reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
-            ),
-            platform_name,
-            run_root / platform_name / "baseline",
-            crawler_cfg,
-        )
-        print(
-            f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
-            "on candidate physical device ..."
-        )
-        candidate_replay = replay_candidate_graph(
-            server,
-            market.market_runtime(
-                candidate,
+                run_root / platform_name / "baseline",
+                crawler_cfg,
+            )
+            print(
+                f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
+                "on candidate physical device ..."
+            )
+            candidate_replay = replay_candidate_graph(
+                server,
+                market.market_runtime(
+                    candidate,
+                    platform_name,
+                    reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
+                    reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
+                ),
                 platform_name,
-                reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
-                reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
-            ),
-            platform_name,
-            baseline_graph,
-            run_root / platform_name / "candidate",
-            crawler_cfg,
-        )
-        coverage_item = coverage_summary(baseline_graph, candidate_replay)
-        coverage = {platform_name: coverage_item}
-        write_json(report_root / "coverage.json", coverage)
+                baseline_graph,
+                run_root / platform_name / "candidate",
+                crawler_cfg,
+            )
+            coverage_item = coverage_summary(baseline_graph, candidate_replay)
+            coverage = {platform_name: coverage_item}
+            write_json(report_root / "coverage.json", coverage)
 
         results = compare_platform(
-            run_root, platform_name, cfg["comparison"], report_root
+            run_root, platform_name, comparison_cfg, report_root
         )
         summary = write_report(
             report_root,
             results,
             cfg.get("projectName", "Mobile App"),
             coverage=coverage,
+            run_details=details,
             provenance=provenance,
         )
 
         print("\nReal-device market comparison completed.")
-        print(json.dumps(summary, indent=2))
-        print(
-            f"Coverage: {coverage_item.get('coverageStatus')} | "
-            f"baseline discovered={coverage_item.get('discoveredBaselineScreens')} | "
-            f"candidate reproduced={coverage_item.get('candidateScreensReproduced')}"
-        )
+        _print_run_summary(summary)
+        if coverage:
+            print(
+                f"Coverage: {coverage_item.get('coverageStatus')} | "
+                f"baseline discovered={coverage_item.get('discoveredBaselineScreens')} | "
+                f"candidate reproduced={coverage_item.get('candidateScreensReproduced')}"
+            )
         print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
         if args.open:
             webbrowser.open((report_root / "index.html").as_uri())
 
@@ -1147,17 +1295,41 @@ def market_run_cmd(args):
         if summary["highRisk"]:
             return 2
         return 0
-    finally:
-        stop_appium(appium_handle, cfg)
+
+def dashboard_cmd(args):
+    from osdiff.dashboard import serve
+
+    return serve(TOOL_ROOT, args.config, args.port, args.open)
+
+
+def check_readiness_cmd(args):
+    from osdiff import readiness
+
+    def driver_check(system):
+        executable = appium_bin()
+        if not executable:
+            return False
+        driver = "xcuitest" if system == "ios" else "uiautomator2"
+        try:
+            result = subprocess.run(
+                [executable, "driver", "list", "--installed", "--json"],
+                capture_output=True, text=True, timeout=15, env=appium_env(),
+            )
+            return result.returncode == 0 and bool(json.loads(result.stdout).get(driver, {}).get("installed"))
+        except (AttributeError, OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+
+    return readiness.check(
+        args, load_config(args.config), resolve_path=resolve_path,
+        start_appium=start_appium, stop_appium=stop_appium, driver_check=driver_check,
+    )
+
 
 def main():
-    """Parse CLI arguments and translate execution errors/cancellation into process exit codes.
-    
-    Known lifecycle defect: the acquired run lock has no cleanup finally block.
-    Documentation additions do not repair this behavior."""
+    """Parse CLI arguments and translate execution errors/cancellation into process exit codes."""
     parser = argparse.ArgumentParser(
         prog="osdiff",
-        description="Local old-OS vs new-OS mobile differential regression tester",
+        description="Local mobile UI regression tester for OS and installed-app comparisons",
     )
     parser.add_argument(
         "--config", default=str(TOOL_ROOT / "config" / "local-config.json")
@@ -1167,6 +1339,15 @@ def main():
     doctor_parser.add_argument("--mode", choices=["virtual", "market", "all"], default="all")
     doctor_parser.add_argument("--platform", choices=["android", "ios", "all"], default="all")
     doctor_parser.set_defaults(func=doctor)
+    readiness_parser = sub.add_parser("check-readiness", help="Verify local setup and launch preinstalled test apps")
+    readiness_parser.add_argument("--mode", choices=["run", "compare-installed", "market-run"], required=True)
+    readiness_parser.add_argument("--platform", choices=["android", "ios"], required=True)
+    readiness_parser.add_argument("--device", help="Target for a same-device or single-app check")
+    readiness_parser.add_argument("--app-id", action="append", help="Preinstalled package or bundle ID (repeatable)")
+    readiness_parser.add_argument("--baseline-device")
+    readiness_parser.add_argument("--candidate-device")
+    readiness_parser.add_argument("--ios-app-store-confirmed", action="store_true")
+    readiness_parser.set_defaults(func=check_readiness_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)
     run_parser = sub.add_parser("run", help="Run baseline and candidate OS comparison")
@@ -1180,6 +1361,17 @@ def main():
     )
     run_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
     run_parser.set_defaults(func=run_cmd)
+    installed_parser = sub.add_parser(
+        "compare-installed", help="Compare two preinstalled apps on one Android or iOS device"
+    )
+    installed_parser.add_argument("--platform", choices=["android", "ios"], required=True)
+    installed_parser.add_argument("--device", required=True, help="ADB serial or iOS UDID")
+    installed_parser.add_argument("--baseline-app-id", required=True, help="Baseline package or bundle ID")
+    installed_parser.add_argument("--candidate-app-id", required=True, help="Candidate package or bundle ID")
+    installed_parser.add_argument("--scenario", action="append", required=True, help="Scenario JSON file (repeatable)")
+    installed_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
+    installed_parser.set_defaults(func=compare_installed_cmd)
+
     auto_parser = sub.add_parser(
         "auto-run",
         help="Automatically discover baseline screens and compare them on the candidate OS",
@@ -1244,8 +1436,16 @@ def main():
         "--unsafe-full-crawl", action="store_true",
         help="Disable destructive-action keyword blocking. Use only with disposable test accounts/data.",
     )
+    market_parser.add_argument(
+        "--scenario", action="append", help="Run explicit scenario JSON on both physical devices (repeatable)"
+    )
     market_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
     market_parser.set_defaults(func=market_run_cmd)
+
+    dashboard_parser = sub.add_parser("dashboard", help="Serve the local interactive dashboard")
+    dashboard_parser.add_argument("--port", type=int, default=8765)
+    dashboard_parser.add_argument("--open", action="store_true", help="Open the local dashboard in the browser")
+    dashboard_parser.set_defaults(func=dashboard_cmd)
 
     open_parser = sub.add_parser("open-report", help="Open an existing report")
     open_parser.add_argument("report")
@@ -1253,7 +1453,7 @@ def main():
     args = parser.parse_args()
     lock = None
     try:
-        if args.cmd in {"run", "auto-run", "market-run"}:
+        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "check-readiness"}:
             lock = _acquire_run_lock()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
@@ -1262,6 +1462,8 @@ def main():
     except Exception as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
+    finally:
+        _release_run_lock(lock)
 
 
 if __name__ == "__main__":

@@ -73,6 +73,14 @@ class MarketModeTests(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertIn("os_identity_must_differ", result["errors"])
 
+    def test_missing_os_fields_cannot_establish_difference(self):
+        result = validate_market_pair(
+            device("baseline", securityPatch="2026-09-01"),
+            device("candidate", osVersion="unknown", apiLevel=None, securityPatch=None),
+        )
+        self.assertFalse(result["valid"])
+        self.assertIn("os_identity_must_differ", result["errors"])
+
     def test_hardware_mismatch_warning_or_error(self):
         b = device("baseline")
         c = device("candidate", model="Pixel 10")

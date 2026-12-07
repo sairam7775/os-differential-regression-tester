@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +68,64 @@ class ComparatorRegressionTests(unittest.TestCase):
             results = compare_platform(root, "android", self.cfg, root / "report")
             summary = write_report(root / "report", results, "Test")
             self.assertGreater(summary["invalid"], 0)
+            self.assertTrue(Path(summary["pdfReport"]).read_bytes().startswith(b"%PDF-"))
             self.assertTrue(any("no_checkpoints_captured" in r["reasons"] for r in results))
+            self.assertTrue((root / "report" / "screen-captures").is_dir())
+            self.assertTrue((root / "report" / "screen-comparisons").is_dir())
+
+    def test_exports_captures_and_comparison_with_measured_pixel_map(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            report = root / "report"
+            cfg = dict(self.cfg, ignoreRegions={"android": [{"x": 0, "y": 0, "width": 99, "height": 24}]})
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role, cp="details #1", color=(0, 0, 0))
+            source = root / "android" / "candidate" / "flow" / "details #1" / "screen.png"
+            with Image.new("RGB", (100, 200), "black") as changed:
+                draw = ImageDraw.Draw(changed)
+                draw.rectangle((0, 0, 99, 24), fill="white")
+                draw.rectangle((20, 60, 59, 99), fill=(30, 0, 0))
+                changed.save(source)
+
+            results = compare_platform(root, "android", cfg, report)
+            result, = results
+            self.assertEqual(result["comparisonStatus"], "FAIL")
+            self.assertAlmostEqual(result["visual"]["changedPixelRatio"], 0.08)
+            images = result["images"]
+            self.assertTrue(images["candidate"].startswith("screen-captures/"))
+            self.assertEqual((report / images["candidate"]).read_bytes(), source.read_bytes())
+            self.assertTrue(images["comparison"].startswith("screen-comparisons/"))
+            with Image.open(report / images["comparison"]) as combined:
+                # The third panel retains the 100x200 fixture at native scale.
+                map_panel = combined.crop((566, 114, 666, 314))
+                self.assertEqual(map_panel.getpixel((40, 10)), (83, 98, 120))
+                red, _, blue = map_panel.getpixel((40, 80))
+                self.assertGreater(red, 100)
+                self.assertGreater(blue, 50)
+                self.assertEqual(map_panel.getpixel((40, 120)), (0, 0, 0))
+            write_report(report, results)
+            self.assertIn(
+                "screen-comparisons/android/flow/details%20%231/comparison.png",
+                (report / "index.html").read_text(),
+            )
+
+    def test_saves_available_capture_when_paired_screenshot_is_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            report = root / "report"
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role)
+            (root / "android" / "candidate" / "flow" / "home" / "screen.png").unlink()
+
+            results = compare_platform(root, "android", self.cfg, report)
+            row, = results
+            self.assertEqual(row["comparisonStatus"], "INVALID")
+            self.assertIn("candidate_screenshot_missing", row["reasons"])
+            self.assertEqual(set(row["images"]), {"baseline"})
+            self.assertTrue((report / row["images"]["baseline"]).is_file())
+            self.assertEqual(write_report(report, results)["overallStatus"], "INVALID")
 
     def test_baseline_failure_marks_invalid(self):
         with tempfile.TemporaryDirectory() as td:
@@ -130,6 +187,35 @@ class ComparatorRegressionTests(unittest.TestCase):
 
 @unittest.skipUnless(APPIUM_CLIENT_AVAILABLE, "Appium Python client not installed; run setup-local first")
 class RunnerOrderingTests(unittest.TestCase):
+    def test_strict_virtual_run_fails_a_baseline_assertion(self):
+        class Driver:
+            page_source = "<hierarchy/>"
+
+            def save_screenshot(self, path):
+                Image.new("RGB", (8, 8)).save(path)
+                return True
+
+            def get_window_size(self):
+                return {"width": 8, "height": 8}
+
+            def quit(self):
+                pass
+
+        scenario = {
+            "name": "flow",
+            "steps": [{"type": "checkpoint", "id": "home", "settleSeconds": 0,
+                       "assertions": [{"type": "element_present"}]}],
+        }
+        assertion = {"type": "element_present", "passed": False, "message": "Missing label"}
+        with tempfile.TemporaryDirectory() as td, patch.object(runner, "_assertion", return_value=assertion):
+            result = runner.run_scenario(
+                "http://127.0.0.1:4723", {"udid": "test", "strictScenarioEvidence": True},
+                "android", scenario, Path(td), session=Driver(),
+            )
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["checkpointsCaptured"], ["home"])
+            self.assertIn("Checkpoint assertions failed", result["error"])
+
     def test_checkpoint_assertions_run_before_capture(self):
         events = []
 

@@ -41,8 +41,43 @@ def which(name):
 
 
 def android_sdk_root():
-    """Prefer ANDROID_SDK_ROOT, then ANDROID_HOME."""
-    return os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME")
+    """Resolve an explicit SDK path or the host's standard Android Studio location."""
+    explicit = os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME")
+    if explicit:
+        return explicit
+    system = platform.system()
+    if system == "Darwin":
+        path = Path.home() / "Library" / "Android" / "sdk"
+    elif system == "Windows" and os.getenv("LOCALAPPDATA"):
+        path = Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk"
+    else:
+        path = Path.home() / "Android" / "Sdk"
+    return str(path) if path.is_dir() else None
+
+
+def android_system_images():
+    """Enumerate installed emulator images without contacting the SDK repository."""
+    root = android_sdk_root()
+    if not root:
+        return []
+    images = []
+    for path in sorted((Path(root) / "system-images").glob("android-*/*/*/system.img")):
+        api, tag, abi = path.parts[-4:-1]
+        version = api.removeprefix("android-")
+        if version.split(".")[0].isdigit():
+            images.append({"version": version, "tag": tag, "abi": abi})
+    return images
+
+
+def android_build_tool(name):
+    """Return an installed SDK build tool or its PATH alternative."""
+    root = android_sdk_root()
+    executable = f"{name}.exe" if platform.system() == "Windows" else name
+    candidates = (Path(root) / "build-tools").glob(f"*/{executable}") if root else ()
+    versions = sorted(candidates, key=lambda path: tuple(
+        int(part) for part in path.parent.name.split(".") if part.isdigit()
+    ))
+    return str(versions[-1]) if versions else which(executable)
 
 
 def sdk_tool(name):
@@ -139,6 +174,8 @@ def prepare_android(
     device="pixel",
     recreate=True,
     boot_timeout_seconds=240,
+    *,
+    local_only=False,
 ):
     """Install the requested image, launch an isolated emulator, and verify actual API level.
     
@@ -148,10 +185,13 @@ def prepare_android(
     avdmanager = sdk_tool("avdmanager")
     emulator = emulator_path()
     adb = adb_path()
+    installed = {"version": str(api), "tag": image_tag, "abi": abi} in android_system_images()
+    if local_only and not installed:
+        raise RuntimeError(f"Android API {api} image ({image_tag}, {abi}) is not installed locally.")
     missing = [
         name
         for name, value in [
-            ("sdkmanager", sdkmanager),
+            ("sdkmanager", sdkmanager or installed),
             ("avdmanager", avdmanager),
             ("emulator", emulator),
             ("adb", adb),
@@ -162,7 +202,8 @@ def prepare_android(
         raise RuntimeError("Missing Android tools: " + ", ".join(missing))
 
     image = f"system-images;android-{api};{image_tag};{abi}"
-    _run([sdkmanager, "platform-tools", "emulator", image], check=True, timeout=900)
+    if not installed:
+        _run([sdkmanager, "platform-tools", "emulator", image], check=True, timeout=900)
 
     if recreate:
         _delete_avd(avdmanager, avd)
@@ -231,7 +272,7 @@ def prepare_android(
             [adb, "-s", serial, "shell", "getprop", "ro.build.version.sdk"],
             check=True,
         ).strip()
-        if actual_api != str(api):
+        if actual_api != str(api).split(".")[0]:
             raise RuntimeError(
                 f"Android AVD runtime mismatch: requested API {api}, "
                 f"but {serial} booted API {actual_api}."

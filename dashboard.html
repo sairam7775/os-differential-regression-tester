@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OSDiff Dashboard</title>
+  <link rel="stylesheet" href="dashboard/dashboard.css">
+  <script src="dashboard/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-content">
+      <a class="brand" href="#top" aria-label="OSDiff home"><span class="mark" aria-hidden="true">⇄</span> OSDiff</a>
+      <nav aria-label="Dashboard"><a href="#configure">Configure</a><a href="#activity">Activity</a><a href="#results">Results</a></nav>
+      <span class="connection"><i></i> Local workspace</span>
+    </div>
+  </header>
+  <main id="top">
+    <section id="file-notice" class="panel notice">
+      <h1>Start the local dashboard</h1>
+      <p>Run this command from the project folder to open the interactive dashboard.</p>
+      <pre><code>./scripts/osdiff.sh dashboard --open</code></pre>
+      <p>On Windows, run <code>.\scripts\osdiff.ps1 dashboard --open</code>.</p>
+      <a href="http://127.0.0.1:8765/">Open local dashboard</a>
+      <a href="latest-report.html">Open latest report</a>
+    </section>
+
+    <div id="workspace" hidden>
+      <section class="hero" aria-labelledby="title">
+        <div><p class="eyebrow">MOBILE REGRESSION TESTING</p><h1 id="title">Comparison dashboard</h1>
+          <p>Configure an Android or iOS comparison, follow the run, and review the screen evidence.</p></div>
+        <button class="secondary" id="refresh" type="button">Refresh devices</button>
+      </section>
+
+      <div class="workspace-grid">
+        <section class="panel setup" id="configure" aria-labelledby="setup-title">
+          <div class="section-head"><div><h2 id="setup-title">Configure a run</h2><p>Choose a workflow, platform, and scenario.</p></div></div>
+          <form id="test-form">
+            <fieldset class="mode-field">
+              <legend>Comparison workflow</legend>
+              <div class="modes">
+                <label class="mode"><input type="radio" name="mode" value="compare-installed" checked><span><strong>Two installed apps</strong><small>One device, same OS</small></span></label>
+                <label class="mode"><input type="radio" name="mode" value="run"><span><strong>Virtual OS versions</strong><small>One app, two runtimes</small></span></label>
+                <label class="mode"><input type="radio" name="mode" value="market-run"><span><strong>Physical devices</strong><small>Same store build, two OS versions</small></span></label>
+              </div>
+            </fieldset>
+            <div class="field"><label for="platform">Platform</label><select id="platform" required><option value="android">Android</option><option value="ios">iOS</option></select></div>
+            <div class="fields" id="mode-fields"></div>
+            <div class="field"><label for="scenarios">Scenario files</label>
+              <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/my-comparison.json" required></textarea>
+              <div class="scenario-picker"><select id="scenario-picker" aria-label="Available scenario files"><option value="">Choose a scenario file</option></select><button type="button" id="add-scenario" class="secondary">Add</button></div>
+              <small>Enter one local JSON path per line. Review the actions before running them on a device.</small>
+            </div>
+            <div id="form-error" class="error" role="alert" hidden></div>
+            <div class="form-footer"><button id="start" class="primary" type="submit" disabled>Start comparison</button><button id="check-readiness" class="secondary" type="button" disabled>Check readiness</button><span id="form-hint">Checking local tools…</span></div>
+            <p class="small">Readiness can briefly open selected installed apps. For one app, enter a single ID under Two installed apps.</p>
+          </form>
+        </section>
+
+        <aside class="side">
+          <section class="panel activity" id="activity" aria-labelledby="activity-title">
+            <div class="section-head"><div><h2 id="activity-title">Run activity</h2><p id="activity-meta">Waiting for a comparison.</p></div><span class="badge" id="activity-status" data-status="IDLE">Idle</span></div>
+            <div id="readiness-results" class="readiness-results" hidden>
+              <h3>Readiness checks</h3>
+              <ul id="readiness-list" aria-live="polite"></ul>
+            </div>
+            <pre id="log" tabindex="0" aria-label="Live run log">Run messages will appear here.</pre>
+          </section>
+          <section class="panel store" aria-labelledby="store-title">
+            <h2 id="store-title">Prepare a store app</h2>
+            <p>With internet access, open the official listing and complete the download through the store.</p>
+            <form id="store-form">
+              <div class="field"><label id="store-label" for="store-id">Google Play package ID</label><input id="store-id" placeholder="com.example.app" spellcheck="false" required></div>
+              <div class="field" id="store-target" hidden><label for="store-device">Open on an Android device</label><select id="store-device"></select></div>
+              <div class="store-actions"><button class="secondary" type="submit">Open store listing</button><button class="secondary" id="open-on-device" type="button" hidden>Open on device</button></div>
+              <p id="store-message" class="small" role="status"></p>
+            </form>
+          </section>
+        </aside>
+      </div>
+
+      <section class="panel results" id="results" aria-labelledby="results-title">
+        <div class="section-head"><div><h2 id="results-title">Run results</h2><p id="results-description">Select a completed run to view the report.</p></div><div id="result-links" class="result-links" hidden><a id="result-html" class="secondary" target="_blank" rel="noopener">Open HTML</a><a id="result-pdf" class="secondary" target="_blank" rel="noopener">Open PDF</a></div></div>
+        <div class="field"><label for="run-select">Saved runs</label><select id="run-select"><option value="">No saved reports</option></select></div>
+        <iframe id="report-frame" title="UI comparison report" sandbox="allow-same-origin allow-downloads allow-popups" hidden></iframe>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

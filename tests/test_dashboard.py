@@ -1,0 +1,247 @@
+"""Exercise the local dashboard contract without contacting devices or a store."""
+
+import json
+import importlib.util
+import io
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from unittest.mock import patch
+
+from PIL import Image
+
+from osdiff import dashboard
+
+
+ROOT = Path(__file__).resolve().parents[1]
+AVAILABLE = {
+    "android": {
+        "supported": True,
+        "virtualTools": True,
+        "images": [
+            {"version": api, "tag": "google_apis", "abi": "arm64-v8a"} for api in ("35", "36")
+        ],
+        "devices": [{"id": "test-a", "virtual": False}, {"id": "test-b", "virtual": False}],
+    },
+    "ios": {
+        "supported": True,
+        "profiles": ["iPhone 16"],
+        "versions": ["18.0", "26.5"],
+        "devices": [{"id": "test-sim", "virtual": True}],
+    },
+}
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.cfg = json.loads((ROOT / "config" / "local-config.json").read_text())
+        (self.root / "config.json").write_text(json.dumps(self.cfg))
+        (self.root / "flow.json").write_text(json.dumps({
+            "name": "flow", "steps": [{"type": "checkpoint", "id": "home"}],
+        }))
+        (self.root / "sample.apk").touch()
+        (self.root / "Sample.app").mkdir()
+
+    def test_virtual_run_is_bound_to_installed_os_images(self):
+        base = {
+            "mode": "run", "platform": "android", "scenarios": ["flow.json"],
+            "baselineOS": "35", "candidateOS": "36", "appPath": "sample.apk",
+            "imageTag": "google_apis", "abi": "arm64-v8a",
+        }
+        cfg, args, _ = dashboard.build_job(base, AVAILABLE, self.cfg, self.root)
+        self.assertTrue(cfg["android"]["localOnly"])
+        self.assertTrue(cfg["android"]["strictScenarioEvidence"])
+        self.assertEqual(cfg["android"]["baseline"]["apiLevel"], "35")
+        self.assertEqual(cfg["android"]["candidate"]["apiLevel"], "36")
+        self.assertEqual(args[:3], ["run", "--platform", "android"])
+        self.assertNotEqual(cfg["android"], self.cfg["android"])
+        with self.assertRaisesRegex(ValueError, "locally installed"):
+            dashboard.build_job({**base, "candidateOS": "99"}, AVAILABLE, self.cfg, self.root)
+
+    def test_installed_android_image_skips_sdkmanager(self):
+        from osdiff import devices
+
+        with (
+            patch.object(devices, "android_system_images", return_value=AVAILABLE["android"]["images"]),
+            patch.object(devices, "sdk_tool", side_effect=lambda tool: tool if tool == "avdmanager" else None),
+            patch.object(devices, "emulator_path", return_value="emulator"),
+            patch.object(devices, "adb_path", return_value="adb"),
+            patch.object(devices, "_run") as command,
+            patch.object(devices, "_delete_avd"),
+            patch.object(devices, "_create_avd", side_effect=RuntimeError("AVD setup reached")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AVD setup reached"):
+                devices.prepare_android("35", "test-avd", abi="arm64-v8a", local_only=True)
+            command.assert_not_called()
+
+    def test_selects_ios_runtime_and_two_preinstalled_app_ids(self):
+        spec = {
+            "mode": "run", "platform": "ios", "scenarios": ["flow.json"],
+            "baselineOS": "18.0", "candidateOS": "26.5", "appPath": "Sample.app", "simulatorModel": "iPhone 16",
+        }
+        cfg, _, _ = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(cfg["ios"]["candidate"]["runtimeVersion"], "26.5")
+        same_device = {
+            "mode": "compare-installed", "platform": "ios", "scenarios": ["flow.json"], "device": "test-sim",
+            "baselineAppId": "example.baseline", "candidateAppId": "example.candidate",
+        }
+        _, args, identifiers = dashboard.build_job(same_device, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(identifiers, ["test-sim"])
+        self.assertEqual(args[-2:], ["--candidate-app-id", "example.candidate"])
+
+    def test_market_workflow_requires_two_physical_devices_and_a_scenario(self):
+        spec = {
+            "mode": "market-run", "platform": "android", "scenarios": ["flow.json"],
+            "baselineDevice": "test-a", "candidateDevice": "test-b", "appId": "example.market",
+        }
+        _, args, _ = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertIn("--scenario", args)
+        self.assertNotIn("--unsafe-full-crawl", args)
+        self.assertNotIn("--app", args)
+        with self.assertRaisesRegex(ValueError, "distinct physical"):
+            dashboard.build_job({**spec, "candidateDevice": "test-a"}, AVAILABLE, self.cfg, self.root)
+        with self.assertRaisesRegex(ValueError, "scenario"):
+            dashboard.build_job({**spec, "scenarios": []}, AVAILABLE, self.cfg, self.root)
+
+    def test_scripted_market_run_preserves_the_preinstalled_app(self):
+        from osdiff import crawler, installed, market
+        from osdiff.fsutil import write_json
+
+        spec = importlib.util.spec_from_file_location("osdiff_dashboard_test_cli", ROOT / "osdiff.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        facts = {
+            "platform": "android", "physicalDevice": True, "appId": "example.market",
+            "appVersion": "1.0", "appBuild": "1", "marketOriginVerified": True,
+            "model": "Test phone",
+        }
+        targets = [
+            {**facts, "deviceId": "test-a", "osVersion": "15"},
+            {**facts, "deviceId": "test-b", "osVersion": "16"},
+        ]
+
+        def capture(_server, runtime, system, app, scenarios, output):
+            self.assertTrue(runtime["preinstalled"])
+            self.assertTrue(runtime["noReset"])
+            self.assertNotIn("appPath", runtime)
+            self.assertEqual((system, app), ("android", "example.market"))
+            self.assertEqual(scenarios[0]["name"], "flow")
+            folder = output / "flow" / "home"
+            folder.mkdir(parents=True)
+            Image.new("RGB", (8, 8)).save(folder / "screen.png")
+            (folder / "source.xml").write_text("<hierarchy/>")
+            write_json(folder / "state.json", {})
+            write_json(output / "run-summary.json", [{"scenario": "flow", "status": "passed"}])
+
+        argv = ["osdiff", "--config", str(self.root / "config.json"), "market-run", "--platform", "android",
+                "--app-id", "example.market", "--baseline-device", "test-a", "--candidate-device", "test-b",
+                "--scenario", str(self.root / "flow.json")]
+        with (
+            patch.object(cli, "TOOL_ROOT", self.root),
+            patch.object(sys, "argv", argv),
+            patch.object(cli, "start_appium"),
+            patch.object(cli, "stop_appium"),
+            patch.object(market, "probe_android_market_device", side_effect=targets),
+            patch.object(installed, "run_preinstalled_target", side_effect=capture) as scripted,
+            patch.object(crawler, "crawl_baseline") as crawler_start,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(cli.main(), 0)
+        self.assertEqual(scripted.call_count, 2)
+        crawler_start.assert_not_called()
+        report = next(self.root.glob("runs/*/report"))
+        self.assertTrue((report / "test-details.pdf").is_file())
+        self.assertFalse((report / "coverage.json").exists())
+
+    def test_checks_one_installed_app_without_scenarios(self):
+        spec = {
+            "mode": "compare-installed", "platform": "ios", "device": "test-sim",
+            "baselineAppId": "example.baseline",
+        }
+        args, identifiers = dashboard.build_readiness_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(args[-2:], ["--app-id", "example.baseline"])
+        self.assertEqual(identifiers, ["test-sim"])
+        self.assertNotIn("--scenario", args)
+
+    def test_blocked_readiness_does_not_launch_comparison(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        spec = {
+            "mode": "compare-installed", "platform": "ios", "scenarios": ["flow.json"], "device": "test-sim",
+            "baselineAppId": "example.baseline", "candidateAppId": "example.candidate",
+        }
+
+        def blocked(args, _config, _secrets):
+            self.assertEqual(args[0], "check-readiness")
+            with workspace.lock:
+                workspace.job["checks"].append({
+                    "status": "BLOCKED", "check": "App launch", "message": "Signing failed",
+                })
+            return 1
+
+        with patch.object(dashboard, "inventory", return_value=AVAILABLE), patch.object(
+            workspace, "_command", side_effect=blocked,
+        ) as command:
+            workspace.start(spec)
+            workspace.worker.join(3)
+        command.assert_called_once()
+        snapshot = workspace.snapshot()
+        self.assertEqual(snapshot["status"], "BLOCKED")
+        self.assertIsNone(snapshot["report"])
+        self.assertEqual(snapshot["checks"][0]["check"], "App launch")
+
+    def test_apps_are_listed_only_for_discovered_devices(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        device = {"id": "test-a", "virtual": False}
+        app = {"id": "example.market", "name": "Example"}
+        with patch.object(dashboard, "_android_devices", return_value=[device]), patch.object(
+            dashboard.app_catalog, "installed_apps", return_value=[app],
+        ) as catalog:
+            self.assertEqual(workspace.list_apps({"platform": "android", "device": "test-a"}), [app])
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                workspace.list_apps({"platform": "android", "device": "other"})
+        catalog.assert_called_once_with("android", device)
+
+    def test_http_rejects_cross_origin_posts_and_serves_scoped_reports(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        run_id = "20261203-101106-606207-1e5989a0-installed"
+        report = self.root / "runs" / run_id / "report"
+        report.mkdir(parents=True)
+        (report / "index.html").write_text("<p>Local result</p>")
+        (report / "summary.json").write_text('{"overallStatus":"PASS","checkpoints":1}')
+        server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+        server.dashboard = workspace
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        with urlopen(base + f"/reports/{run_id}/index.html") as response:
+            self.assertIn(b"Local result", response.read())
+        with self.assertRaises(HTTPError) as error:
+            urlopen(base + f"/reports/{run_id}/%2e%2e/%2e%2e/%2e%2e/config.json")
+        self.assertEqual(error.exception.code, 404)
+
+        def submit(origin):
+            return urlopen(Request(base + "/api/start", data=b"{}", headers={
+                "Origin": origin, "Content-Type": "application/json", "X-OSDiff-Token": workspace.token,
+            }))
+
+        with patch.object(workspace, "start") as start:
+            with self.assertRaises(HTTPError) as error:
+                submit("http://outside.example")
+            self.assertEqual(error.exception.code, 403)
+            start.assert_not_called()
+            with submit(base) as response:
+                self.assertEqual(response.status, 202)
+            start.assert_called_once_with({})

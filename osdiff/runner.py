@@ -13,6 +13,9 @@ import os
 import time
 import traceback
 from pathlib import Path
+from xml.etree import ElementTree
+
+from PIL import Image
 
 from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_values, write_json, write_text
 
@@ -171,12 +174,51 @@ def _execute(driver, platform, step):
         raise ValueError(f"Unsupported step type: {typ}")
 
 
-def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle_seconds, sensitive_env_names=None, sensitive_regions=None):
+def _require_foreground(driver, app_id):
+    """Appium state 4 means the specified app is running in the foreground."""
+    if driver.query_app_state(app_id) != 4:
+        raise RuntimeError(f"Expected {app_id} in the foreground")
+
+
+def _launch_installed(driver, platform, app_id):
+    if platform == "ios":
+        # XCUITest's activateApp requires a running process.
+        driver.execute_script("mobile: launchApp", {"bundleId": app_id})
+    else:
+        driver.activate_app(app_id)
+    WebDriverWait(driver, 10).until(lambda session: session.query_app_state(app_id) == 4)
+
+
+def _stop_installed(driver, app_id):
+    if driver.query_app_state(app_id) > 1 and not driver.terminate_app(app_id):
+        if driver.query_app_state(app_id) > 1:
+            raise RuntimeError(f"Could not stop {app_id}")
+
+
+def _redact_checkpoint_xml(source, secrets):
+    """Redact parsed values so escaped credentials and the replacement remain valid XML."""
+    root = ElementTree.fromstring(source)
+    for node in root.iter():
+        for key, value in node.attrib.items():
+            node.set(key, redact_values(value, secrets))
+        if node.text:
+            node.text = redact_values(node.text, secrets)
+        if node.tail:
+            node.tail = redact_values(node.tail, secrets)
+    return ElementTree.tostring(root, encoding="unicode")
+
+
+def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle_seconds,
+                sensitive_env_names=None, sensitive_regions=None, *, installed_app_id=None, device_id=None,
+                strict_evidence=False):
     """Evaluate readiness assertions, settle, and persist screenshot/source/state artifacts.
     
     Assertions returning false do not stop capture. recentActions covers steps since
     the prior checkpoint, so actions after the final checkpoint need summary checks."""
+    strict_evidence = strict_evidence or bool(installed_app_id)
     folder = private_dir(out_root / scenario_name / step["id"])
+    if installed_app_id:
+        _require_foreground(driver, installed_app_id)
 
     # Assertions act as readiness checks. Capture only after they have completed,
     # otherwise the screenshot/source can represent a transitional screen.
@@ -187,12 +229,28 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
     time.sleep(max(0.0, float(step.get("settleSeconds", settle_seconds))))
 
     screenshot = folder / "screen.png"
-    driver.save_screenshot(str(screenshot))
+    if installed_app_id:
+        _require_foreground(driver, installed_app_id)
+    saved = driver.save_screenshot(str(screenshot))
+    if strict_evidence:
+        if not saved or not screenshot.is_file():
+            raise RuntimeError("Appium did not save the checkpoint screenshot")
+        with Image.open(screenshot) as image:
+            image.verify()
     mask_image_regions(screenshot, (sensitive_regions or {}).get(platform, []))
     private_file(screenshot)
     source = driver.page_source or ""
     secrets = [os.getenv(name) for name in (sensitive_env_names or []) if os.getenv(name)]
-    write_text(folder / "source.xml", redact_values(source, secrets))
+    if strict_evidence:
+        if installed_app_id:
+            _require_foreground(driver, installed_app_id)
+        secrets.append(device_id)
+        source = _redact_checkpoint_xml(source, secrets)
+        for assertion in assertions:
+            assertion["message"] = redact_values(assertion["message"], secrets)
+    else:
+        source = redact_values(source, secrets)
+    write_text(folder / "source.xml", source)
     state = {
         "scenario": scenario_name,
         "checkpoint": step["id"],
@@ -203,14 +261,19 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
         "capturedEpoch": time.time(),
     }
     write_json(folder / "state.json", state)
+    return assertions
 
 
-def run_scenario(server_url, runtime, platform, scenario, out_root):
-    """Own one Appium session and return scenario status, actions, captured IDs, and failure detail.
+def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=None, installed_app_id=None):
+    """Return scenario execution evidence using an owned or caller-supplied session.
     
-    continueOnFailure records a failed action but can still return status passed.
-    Session quit is attempted in finally; cleanup failures are not surfaced yet."""
-    driver = None
+    Strict evidence fails the scenario when an action or assertion fails. Installed
+    targets also start each scenario with an app relaunch."""
+    driver = session
+    env_names = runtime.get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"])
+    strict_evidence = bool(installed_app_id) or runtime.get("strictScenarioEvidence", False)
+    device_id = runtime["udid"] if strict_evidence else None
+    secrets = [os.getenv(name) for name in env_names] + [device_id] if strict_evidence else []
     run = {
         "scenario": scenario["name"],
         "status": "running",
@@ -221,12 +284,16 @@ def run_scenario(server_url, runtime, platform, scenario, out_root):
     }
     recent = []
     try:
-        driver = webdriver.Remote(server_url, options=_options(runtime, platform))
+        if session is None:
+            driver = webdriver.Remote(server_url, options=_options(runtime, platform))
+        if installed_app_id:
+            _stop_installed(driver, installed_app_id)
+            _launch_installed(driver, platform, installed_app_id)
         for step in scenario["steps"]:
             if step.get("platforms") and platform not in step["platforms"]:
                 continue
             if step["type"] == "checkpoint":
-                _checkpoint(
+                assertions = _checkpoint(
                     driver,
                     platform,
                     scenario["name"],
@@ -234,22 +301,34 @@ def run_scenario(server_url, runtime, platform, scenario, out_root):
                     recent,
                     out_root,
                     runtime.get("checkpointSettleSeconds", 0.25),
-                    runtime.get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
+                    env_names,
                     runtime.get("sensitiveRegions", {}),
+                    installed_app_id=installed_app_id,
+                    device_id=device_id,
+                    strict_evidence=strict_evidence,
                 )
                 run["checkpointsCaptured"].append(step["id"])
                 run["completedSteps"] += 1
                 recent = []
+                if strict_evidence and any(not assertion["passed"] for assertion in assertions):
+                    raise RuntimeError(f"Checkpoint assertions failed: {step['id']}")
                 continue
 
             rec = {"type": step["type"], "status": "running", "error": None}
             start = time.time()
             try:
-                _execute(driver, platform, step)
+                if installed_app_id and step["type"] == "activate_app":
+                    _launch_installed(driver, platform, installed_app_id)
+                else:
+                    if installed_app_id and step["type"] != "sleep":
+                        _require_foreground(driver, installed_app_id)
+                    _execute(driver, platform, step)
                 rec["status"] = "passed"
             except Exception as exc:
                 rec["status"] = "failed"
                 rec["error"] = f"{type(exc).__name__}: {exc}"
+                if strict_evidence:
+                    rec["error"] = redact_values(rec["error"], secrets)
                 if not step.get("continueOnFailure", False):
                     raise
             finally:
@@ -257,13 +336,25 @@ def run_scenario(server_url, runtime, platform, scenario, out_root):
                 run["actions"].append(rec)
                 recent.append(rec)
                 run["completedSteps"] += 1
+        if strict_evidence and any(action["status"] != "passed" for action in run["actions"]):
+            raise RuntimeError("One or more scenario actions failed")
         run["status"] = "passed"
     except Exception as exc:
         run["status"] = "failed"
         run["error"] = f"{type(exc).__name__}: {exc}"
-        run["traceback"] = traceback.format_exc()
+        if strict_evidence:
+            run["error"] = redact_values(run["error"], secrets)
+        else:
+            run["traceback"] = traceback.format_exc()
     finally:
-        if driver:
+        if installed_app_id and driver is not None:
+            try:
+                _stop_installed(driver, installed_app_id)
+            except Exception:
+                run["status"] = "failed"
+                if not run["error"]:
+                    run["error"] = f"Could not stop {installed_app_id} after the scenario"
+        if driver is not None and session is None:
             try:
                 driver.quit()
             except Exception:

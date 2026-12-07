@@ -14,11 +14,27 @@ import re
 import shutil
 from collections import Counter
 from pathlib import Path
+from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
+from osdiff.pdf_report import write_pdf_report
+
+DEFAULT_HIERARCHY_ATTRIBUTES = (
+    "type", "class", "name", "label", "resource-id", "content-desc", "enabled", "clickable",
+)
+CAPTURES_DIR = "screen-captures"
+COMPARISONS_DIR = "screen-comparisons"
+
+
+def prepare_report_dir(report_root):
+    """Create the private report and its two image export directories."""
+    root = private_dir(report_root)
+    private_dir(root / CAPTURES_DIR)
+    private_dir(root / COMPARISONS_DIR)
+    return root
 
 
 def _load(path, default=None):
@@ -29,9 +45,12 @@ def _load(path, default=None):
         return default
 
 
-def _normalized_attr(value, cfg):
+def _normalized_attr(key, value, cfg):
     """Replace configured dynamic-value patterns before hierarchy signature comparison."""
     value = str(value)
+    namespace_pattern = cfg.get("resourceIdNamespacePattern")
+    if key == "resource-id" and namespace_pattern:
+        value = re.sub(namespace_pattern, "", value)
     for pattern in cfg.get("hierarchyIgnoreValuePatterns", []):
         value = re.sub(pattern, "<dynamic>", value)
     return value
@@ -45,20 +64,12 @@ def _signature_counts(path, cfg):
     except Exception as exc:
         return Counter(), f"{type(exc).__name__}: {exc}"
 
-    keys = tuple(
-        cfg.get(
-            "hierarchyAttributes",
-            [
-                "type", "class", "name", "label", "resource-id",
-                "content-desc", "enabled", "clickable",
-            ],
-        )
-    )
+    keys = cfg.get("hierarchyAttributes", DEFAULT_HIERARCHY_ATTRIBUTES)
     counts = Counter()
 
     def walk(element, depth=0, parent_kind="ROOT"):
         attrs = [
-            f"{key}={_normalized_attr(element.attrib[key], cfg)}"
+            f"{key}={_normalized_attr(key, element.attrib[key], cfg)}"
             for key in keys
             if element.attrib.get(key) not in (None, "")
         ]
@@ -121,27 +132,73 @@ def _mask_regions(img, regions):
             y1 = int(region["y"])
             x2 = x1 + int(region["width"])
             y2 = y1 + int(region["height"])
-        draw.rectangle((x1, y1, x2, y2), fill=(0, 0, 0))
+        draw.rectangle((x1, y1, x2, y2), fill="black")
     return out
 
 
-def visual(base, cand, diff_out, cfg, platform):
+def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold):
+    """Render the original views and the measured difference mask in a single PNG."""
+    difference = ImageOps.grayscale(aligned_candidate).convert("RGB")
+    ignored = ImageChops.invert(_mask_regions(Image.new("L", difference.size, 255), regions))
+    difference.paste("#536278", mask=ignored)
+    highlight = Image.new("RGB", difference.size, "#ca155b")
+    difference.paste(Image.blend(difference, highlight, 0.73), mask=changed)
+
+    panels = [image.copy() for image in (baseline, candidate, difference)]
+    for panel in panels:
+        panel.thumbnail((1440, 3200), Image.Resampling.LANCZOS)
+
+    panel_width = max(220, max(panel.width for panel in panels))
+    panel_height = max(panel.height for panel in panels)
+    scale = max(1, panel_width / 330)
+
+    def scaled(value):
+        return round(value * scale)
+
+    padding = scaled(22)
+    top = scaled(114)
+    width = panel_width * 3 + padding * 4
+    canvas = Image.new("RGB", (width, top + panel_height + padding), "#eef2f7")
+    draw = ImageDraw.Draw(canvas)
+    title_font = ImageFont.load_default(size=scaled(24))
+    label_font = ImageFont.load_default(size=scaled(16))
+    draw.text((padding, scaled(14)), f"{ratio:.2%} of pixels changed", fill="#182c43", font=title_font)
+    draw.rectangle((padding, scaled(52), padding + scaled(13), scaled(65)), fill="#ca155b")
+    draw.text(
+        (padding + scaled(20), scaled(49)), f"Change above threshold ({threshold})",
+        fill="#182c43", font=label_font,
+    )
+    if regions:
+        draw.rectangle((padding + scaled(300), scaled(52), padding + scaled(313), scaled(65)), fill="#536278")
+        draw.text((padding + scaled(320), scaled(49)), "Ignored region", fill="#182c43", font=label_font)
+
+    labels = ("Baseline", "Candidate", "Detected differences")
+    for index, (panel, label) in enumerate(zip(panels, labels)):
+        left = padding + index * (panel_width + padding)
+        center = left + panel_width // 2
+        draw.text((center, scaled(89)), label, anchor="mt", fill="#182c43", font=label_font)
+        x = center - panel.width // 2
+        draw.rectangle((x - 1, top - 1, x + panel.width, top + panel.height), outline="#a5b1bf")
+        canvas.paste(panel, (x, top))
+    canvas.save(path)
+    private_file(path)
+
+
+def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
     """Measure blurred pixel changes and write an unblurred highlighted overlay.
     
     Candidate pixels are resized for measurement when dimensions differ; original
     sizes are retained in the result. ignoreRegions affects measurement, whereas
     artifactPrivacy.sensitiveRegions is applied before screenshot storage."""
-    original_a = Image.open(base).convert("RGB")
-    original_b = Image.open(cand).convert("RGB")
+    with Image.open(base) as baseline, Image.open(cand) as candidate:
+        original_a = baseline.convert("RGB")
+        original_b = candidate.convert("RGB")
     dimension_changed = original_a.size != original_b.size
     resized_b = original_b.resize(original_a.size) if dimension_changed else original_b
 
-    a = _mask_regions(
-        original_a, cfg.get("ignoreRegions", {}).get(platform, [])
-    )
-    b = _mask_regions(
-        resized_b, cfg.get("ignoreRegions", {}).get(platform, [])
-    )
+    regions = cfg.get("ignoreRegions", {}).get(platform, [])
+    a = _mask_regions(original_a, regions)
+    b = _mask_regions(resized_b, regions)
 
     # A small configurable blur dampens antialiasing/font rasterization noise between OSes
     # without removing meaningful layout changes.
@@ -170,6 +227,13 @@ def visual(base, cand, diff_out, cfg, platform):
     result = resized_b.copy()
     result.paste(overlay, (0, 0), mask=mask.point(lambda value: int(value * 0.45)))
     result.save(diff_out)
+
+    if comparison_out is not None:
+        changed_mask = max_channel.point(lambda value: 255 if value > threshold else 0)
+        _write_comparison_image(
+            comparison_out, original_a, original_b, resized_b, changed_mask,
+            regions, changed / max(1, total), threshold,
+        )
 
     return {
         "changedPixelRatio": changed / max(1, total),
@@ -447,14 +511,31 @@ def _severity(score):
     )
 
 
+def _export_captures(results_root, platform, report_root):
+    """Copy screenshots as stored, including captures from incomplete checkpoints."""
+    captures = {}
+    for role in ("baseline", "candidate"):
+        role_root = results_root / platform / role
+        for screenshot in role_root.glob("*/*/screen.png"):
+            scenario, checkpoint, _ = screenshot.relative_to(role_root).parts
+            folder = private_dir(report_root / CAPTURES_DIR / platform / scenario / checkpoint)
+            destination = folder / f"{role}.png"
+            shutil.copyfile(screenshot, destination)
+            private_file(destination)
+            captures.setdefault((scenario, checkpoint), {})[role] = destination.relative_to(report_root).as_posix()
+    return captures
+
+
 def compare_platform(results_root, platform, cfg, report_root):
     """Join checkpoint artifacts, copy report images, and score each result plus execution rows.
     
     Missing evidence and candidate regression are different concepts. Capture/file
     errors may still escape before a final report; see the baseline assessment."""
-    baseline = _discover(Path(results_root) / platform / "baseline")
-    candidate = _discover(Path(results_root) / platform / "candidate")
-    assets = private_dir(Path(report_root) / "assets" / platform)
+    results_root = Path(results_root)
+    report_root = prepare_report_dir(report_root)
+    baseline = _discover(results_root / platform / "baseline")
+    candidate = _discover(results_root / platform / "candidate")
+    captures = _export_captures(results_root, platform, report_root)
     output = _execution_results(results_root, platform)
 
     checkpoint_keys = sorted(set(baseline) | set(candidate))
@@ -493,7 +574,9 @@ def compare_platform(results_root, platform, cfg, report_root):
             "hierarchyChangeRatio": 0.0,
             "visual": {},
         }
-        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{scenario}__{checkpoint}")
+        images = captures.get((scenario, checkpoint), {})
+        if images:
+            item["images"] = images
         if baseline_dir and candidate_dir:
             baseline_state = _load(baseline_dir / "state.json", {}) or {}
             candidate_state = _load(candidate_dir / "state.json", {}) or {}
@@ -515,20 +598,24 @@ def compare_platform(results_root, platform, cfg, report_root):
                     "baselineError": hierarchy.get("baselineError"),
                     "candidateError": hierarchy.get("candidateError"),
                 })
-            baseline_image = assets / f"{safe}__baseline.png"
-            candidate_image = assets / f"{safe}__candidate.png"
-            diff_image = assets / f"{safe}__diff.png"
-            shutil.copyfile(baseline_dir / "screen.png", baseline_image)
-            shutil.copyfile(candidate_dir / "screen.png", candidate_image)
-            private_file(baseline_image); private_file(candidate_image)
-            item["visual"] = visual(
-                baseline_image, candidate_image, diff_image, cfg, platform
-            )
-            item["images"] = {
-                "baseline": str(baseline_image.relative_to(report_root)),
-                "candidate": str(candidate_image.relative_to(report_root)),
-                "diff": str(diff_image.relative_to(report_root)),
-            }
+            missing_screens = [
+                f"{role}_screenshot_missing" for role in ("baseline", "candidate")
+                if role not in images
+            ]
+            if missing_screens:
+                item.update(comparisonStatus="INVALID", riskScore=100, severity="Invalid")
+                item.setdefault("reasons", []).extend(missing_screens)
+            else:
+                folder = private_dir(report_root / COMPARISONS_DIR / platform / scenario / checkpoint)
+                diff_image = folder / "diff.png"
+                comparison_image = folder / "comparison.png"
+                item["visual"] = visual(
+                    report_root / images["baseline"], report_root / images["candidate"],
+                    diff_image, cfg, platform, comparison_out=comparison_image,
+                )
+                private_file(diff_image)
+                images["diff"] = diff_image.relative_to(report_root).as_posix()
+                images["comparison"] = comparison_image.relative_to(report_root).as_posix()
 
         if item.get("comparisonStatus") != "INVALID":
             score, reasons = _score(item, cfg)
@@ -548,13 +635,19 @@ def _e(value):
     return html.escape(str(value), quote=True)
 
 
-def write_report(report_root, results, project_name="Mobile App", coverage=None, provenance=None):
-    """Write HTML, comparison.json, and summary.json with authoritative overall status.
+def _image_href(path):
+    """Encode a relative image path for use in a local HTML report."""
+    return quote(path.replace("\\", "/"))
+
+
+def write_report(report_root, results, project_name="Mobile App", coverage=None, provenance=None, *,
+                 installed_apps=None, run_details=None):
+    """Write HTML, PDF, and JSON with authoritative overall status.
     
     INVALID outranks FAIL, then REVIEW, then PASS. Supplied incomplete coverage or
     invalid provenance overrides scores; an empty results list alone is not validated.
     The current checkpoint count also includes invalid non-synthetic rows."""
-    report_root = private_dir(report_root)
+    report_root = prepare_report_dir(report_root)
     results = sorted(
         results,
         key=lambda result: (
@@ -567,6 +660,29 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
     )
     rows = []
     details = []
+    title = "OS Differential Regression Report"
+    baseline_label, candidate_label = "Old stable OS", "New OS"
+    scope = (
+        "<p>Compared the same app journeys on the old stable OS and the new OS. "
+        "Functional differences are weighted more heavily than visual changes.</p>"
+    )
+    if installed_apps:
+        title = "Same-Device App Comparison"
+        baseline_label = f"Baseline · {installed_apps['baselineAppId']}"
+        candidate_label = f"Candidate · {installed_apps['candidateAppId']}"
+        scope = (
+            f"<p><b>Baseline app</b> {_e(installed_apps['baselineAppId'])}<br>"
+            f"<b>Candidate app</b> {_e(installed_apps['candidateAppId'])}<br>"
+            f"<b>Shared OS</b> {_e(installed_apps['platform'])} "
+            f"{_e(installed_apps['osVersion'] or 'version unavailable')}<br>"
+            "The apps ran the selected scenarios sequentially on the same device. "
+            "Relaunch preserved existing app data.</p>"
+        )
+    elif any(reason.startswith(("run_error:", "run_cancelled"))
+             for row in results for reason in row.get("reasons", [])):
+        if (run_details or {}).get("mode") == "compare-installed":
+            title = "Same-Device App Comparison"
+        scope = "<p>The run ended before comparison results were available.</p>"
     for index, result in enumerate(results):
         reason = ", ".join(result["reasons"]) or "No material regression"
         rows.append(
@@ -579,13 +695,17 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
         images = result.get("images", {})
         panels = ""
         if images:
-            panels = (
-                "<div class='images'>"
-                f"<figure><figcaption>Old stable OS</figcaption><img src='{_e(images['baseline'])}'></figure>"
-                f"<figure><figcaption>New OS</figcaption><img src='{_e(images['candidate'])}'></figure>"
-                f"<figure><figcaption>Highlighted difference</figcaption><img src='{_e(images['diff'])}'></figure>"
-                "</div>"
+            labels = {
+                "baseline": baseline_label, "candidate": candidate_label, "diff": "Highlighted difference",
+            }
+            figures = "".join(
+                f"<figure><figcaption>{_e(label)}</figcaption>"
+                f"<img src='{_image_href(images[role])}' alt='{_e(label)}'></figure>"
+                for role, label in labels.items() if role in images
             )
+            panels = f"<div class='images'>{figures}</div>"
+            if images.get("comparison"):
+                panels += f"<p><a href='{_image_href(images['comparison'])}'>Open combined comparison image</a></p>"
         visual_result = result.get("visual", {})
         behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
         details.append(
@@ -627,9 +747,14 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
         for result in results
         if not result["checkpoint"].startswith("__")
     )
+    invalid_detail = (
+        "One or more scenario or capture prerequisites failed."
+        if installed_apps else
+        "One or more provenance, baseline, execution, hierarchy, or automatic-coverage prerequisites failed. "
+        "Do not interpret this run as an OS compatibility PASS."
+    )
     banner = (
-        "<div class='banner-invalid'><b>INVALID comparison:</b> One or more provenance, baseline, execution, hierarchy, "
-        "or automatic-coverage prerequisites failed. Do not interpret this run as an OS compatibility PASS.</div>"
+        f"<div class='banner-invalid'><b>INVALID comparison:</b> {invalid_detail}</div>"
         if invalid else ""
     )
     provenance_html = ""
@@ -694,12 +819,13 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "as proof that every hidden server- or feature-flag-driven state exists in the graph.</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
-    body = f"""<!doctype html><html><head><meta charset="utf-8"><title>OS Differential Regression Report</title>
-<style>{css}</style></head><body><h1>{_e(project_name)} — OS Differential Regression Report</h1>
+    body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
+<style>{css}</style></head><body><h1>{_e(project_name)} — {title}</h1>
 {banner}
 {provenance_html}
 {coverage_html}
-<p>Compared the same app journeys on the old stable OS and the new OS. Functional differences are weighted more heavily than visual changes.</p>
+{scope}
+<p><a href='test-details.pdf'>Open PDF test details</a></p>
 <p><b>Overall status:</b> {_e(overall_status)} &nbsp; <b>Valid checkpoints:</b> {valid_checkpoints} &nbsp; <b>High/Critical:</b> {high} &nbsp; <b>Review:</b> {review} &nbsp; <b>Invalid:</b> {invalid}</p>
 <table><thead><tr><th>Status</th><th>Risk</th><th>Severity</th><th>Platform</th><th>Scenario</th><th>Checkpoint</th><th>Reason</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>{''.join(details)}</body></html>"""
@@ -716,5 +842,13 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
         "provenanceInvalid": provenance_invalid,
         "report": str(report_root / "index.html"),
     }
+    if installed_apps:
+        summary["installedApps"] = installed_apps
+    if run_details:
+        summary["runDetails"] = run_details
+    summary["pdfReport"] = str(write_pdf_report(
+        report_root, title, project_name, results, summary, run_details=run_details,
+        provenance=provenance, installed_apps=installed_apps, coverage=coverage,
+    ))
     write_json(report_root / "summary.json", summary)
     return summary

@@ -3,7 +3,7 @@
 Android origin uses package-manager metadata; iOS origin is operator attestation.
 Exact marketing version and build must match before crawling. Market runtimes
 omit the Appium app capability so the normal path preserves the installed binary.
-Missing OS evidence and post-run app revalidation remain stabilization work.
+Post-run app revalidation remains stabilization work.
 """
 
 from __future__ import annotations
@@ -11,11 +11,12 @@ from __future__ import annotations
 import hashlib
 import platform
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
+from osdiff import devices as device_tools
 from osdiff.fsutil import private_dir, write_json
+from osdiff.report_metadata import android_sdk_details, bundle_details
 
 
 def _run(cmd, timeout=30, check=True):
@@ -36,14 +37,14 @@ def _run(cmd, timeout=30, check=True):
 
 
 def _adb(serial, *args, timeout=30, check=True):
-    """Target exactly one serial for each ADB probe; ADB currently resolves through PATH only."""
-    adb = shutil.which("adb") or "adb"
+    """Target exactly one serial using the shared local ADB lookup."""
+    adb = device_tools.adb_path() or "adb"
     return _run([adb, "-s", serial, *args], timeout=timeout, check=check)
 
 
 def list_android_devices():
     """Parse authorized adb devices -l entries; callers still need to reject emulators."""
-    adb = shutil.which("adb") or "adb"
+    adb = device_tools.adb_path() or "adb"
     out = _run([adb, "devices", "-l"], check=False)
     devices = []
     for line in out.splitlines()[1:]:
@@ -179,6 +180,7 @@ def probe_android_market_device(serial, package_id, allowed_installers=None, app
         "securityPatch": security_patch or None, "buildFingerprint": build_fp or None,
         "screenSize": environment.get("screenSize"), "environment": environment,
         "appId": package_id, "appVersion": version_name, "appBuild": version_code,
+        **android_sdk_details(dump),
         "appActivity": resolved_activity, "installerPackage": installer,
         "allowedInstallers": allowed_installers,
         "marketOriginVerified": installer in allowed_installers,
@@ -217,65 +219,7 @@ def probe_ios_market_device(server_url, udid, bundle_id, app_store_confirmed=Fal
     runtime = {"udid": udid, "deviceName": "iPhone", "preinstalled": True, "noReset": True}
     driver = webdriver.Remote(server_url, options=_options(runtime, "ios"))
     try:
-        caps = dict(driver.capabilities or {})
-        try:
-            info = driver.execute_script("mobile: deviceInfo", {}) or {}
-        except Exception:
-            info = {}
-        if str(caps.get("isSimulator", "")).lower() == "true" or info.get("simulator"):
-            raise RuntimeError(f"{udid} is a simulator. market-run requires a physical iOS device.")
-
-        raw_apps = driver.execute_script(
-            "mobile: listApps",
-            {
-                "applicationType": "User",
-                "returnAttributes": [
-                    "CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName",
-                    "CFBundleVersion", "CFBundleShortVersionString",
-                ],
-            },
-        )
-        apps = _normalize_ios_apps(raw_apps)
-        app = next((x for x in apps if x.get("CFBundleIdentifier") == bundle_id), None)
-        if not app:
-            raise RuntimeError(f"{bundle_id} is not installed on iOS device {udid}.")
-
-        product_type = info.get("productType") or info.get("ProductType")
-        documented_model = info.get("model") or info.get("Model")
-        model = product_type or documented_model or caps.get("deviceName") or "iPhone"
-        generic_model = str(model).strip().lower() in {"iphone", "ipad", "ios device", "unknown", ""}
-        name = info.get("name") or info.get("deviceName") or info.get("DeviceName") or caps.get("deviceName") or model
-        try:
-            size = driver.get_window_size()
-            screen_size = f"{size.get('width')}x{size.get('height')}"
-        except Exception:
-            screen_size = None
-        environment = {
-            "locale": info.get("locale") or caps.get("locale"),
-            "timezone": info.get("timeZone") or info.get("timezone"),
-            "appearance": info.get("appearance") or info.get("userInterfaceStyle"),
-            "screenSize": screen_size,
-        }
-        return {
-            "platform": "ios", "physicalDevice": True, "deviceId": udid,
-            "manufacturer": "Apple", "model": model, "modelVerified": not generic_model,
-            "deviceName": name,
-            "osVersion": str(caps.get("platformVersion") or info.get("productVersion") or info.get("ProductVersion") or "unknown"),
-            "apiLevel": None,
-            "securityPatch": None,
-            "buildFingerprint": info.get("buildVersion") or info.get("BuildVersion"),
-            "screenSize": screen_size, "environment": environment,
-            "appId": bundle_id,
-            "appVersion": app.get("CFBundleShortVersionString"),
-            "appBuild": app.get("CFBundleVersion"),
-            "installerPackage": None,
-            "marketOriginVerified": bool(app_store_confirmed),
-            "marketOriginMethod": (
-                "Operator App Store installation attestation; bundle/version/build verified "
-                "from the preinstalled app via XCUITest"
-            ),
-            "marketOriginRaw": None, "toolInstalledApp": False,
-        }
+        return ios_market_facts(driver, udid, bundle_id, app_store_confirmed)
     finally:
         try:
             driver.quit()
@@ -283,12 +227,76 @@ def probe_ios_market_device(server_url, udid, bundle_id, app_store_confirmed=Fal
             pass
 
 
-def _os_identity(device):
-    """Form a version/API/patch/build tuple, currently substituting empty strings for unknowns."""
-    return tuple(
-        str(device.get(key) or "")
-        for key in ("osVersion", "apiLevel", "securityPatch", "buildFingerprint")
+def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
+    """Read market evidence from an existing caller-owned XCUITest session."""
+    caps = dict(driver.capabilities or {})
+    try:
+        info = driver.execute_script("mobile: deviceInfo", {}) or {}
+    except Exception:
+        info = {}
+    if str(caps.get("isSimulator", "")).lower() == "true" or info.get("simulator"):
+        raise RuntimeError(f"{udid} is a simulator. market-run requires a physical iOS device.")
+
+    raw_apps = driver.execute_script(
+        "mobile: listApps",
+        {
+            "applicationType": "User",
+            "returnAttributes": [
+                "CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName",
+                "CFBundleVersion", "CFBundleShortVersionString", "DTSDKName", "MinimumOSVersion",
+            ],
+        },
     )
+    apps = _normalize_ios_apps(raw_apps)
+    app = next((x for x in apps if x.get("CFBundleIdentifier") == bundle_id), None)
+    if not app:
+        raise RuntimeError(f"{bundle_id} is not installed on iOS device {udid}.")
+
+    product_type = info.get("productType") or info.get("ProductType")
+    documented_model = info.get("model") or info.get("Model")
+    model = product_type or documented_model or caps.get("deviceName") or "iPhone"
+    generic_model = str(model).strip().lower() in {"iphone", "ipad", "ios device", "unknown", ""}
+    name = info.get("name") or info.get("deviceName") or info.get("DeviceName") or caps.get("deviceName") or model
+    try:
+        size = driver.get_window_size()
+        screen_size = f"{size.get('width')}x{size.get('height')}"
+    except Exception:
+        screen_size = None
+    environment = {
+        "locale": info.get("locale") or caps.get("locale"),
+        "timezone": info.get("timeZone") or info.get("timezone"),
+        "appearance": info.get("appearance") or info.get("userInterfaceStyle"),
+        "screenSize": screen_size,
+    }
+    return {
+        "platform": "ios", "physicalDevice": True, "deviceId": udid,
+        "manufacturer": "Apple", "model": model, "modelVerified": not generic_model,
+        "deviceName": name,
+        "osVersion": str(caps.get("platformVersion") or info.get("productVersion") or info.get("ProductVersion") or "unknown"),
+        "apiLevel": None,
+        "securityPatch": None,
+        "buildFingerprint": info.get("buildVersion") or info.get("BuildVersion"),
+        "screenSize": screen_size, "environment": environment,
+        "appId": bundle_id,
+        "appVersion": app.get("CFBundleShortVersionString"),
+        "appBuild": app.get("CFBundleVersion"),
+        **bundle_details(app),
+        "installerPackage": None,
+        "marketOriginVerified": bool(app_store_confirmed),
+        "marketOriginMethod": (
+            "Operator App Store installation attestation; bundle/version/build verified "
+            "from the preinstalled app via XCUITest"
+        ),
+        "marketOriginRaw": None, "toolInstalledApp": False,
+    }
+
+
+def _os_identity(device):
+    """Form a version/API/patch/build tuple with a consistent marker for unknowns."""
+    fields = ("osVersion", "apiLevel", "securityPatch", "buildFingerprint")
+    values = (str(device.get(key) or "").strip() for key in fields)
+    unknown = {"", "unknown", "unavailable", "n/a", "none", "null"}
+    return tuple("" if value.lower() in unknown else value for value in values)
 
 
 def _environment_differences(baseline, candidate):
@@ -309,8 +317,7 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
     """Return gate validity, error labels, warnings, and app/model/environment comparison evidence.
     
     Version and build matching is mandatory. Model/environment policies can be
-    configured; missing OS fields currently can create a false difference, and
-    physicalDevice is assumed from the probe rather than rechecked here."""
+    configured. Require a verified difference in a field known on both targets."""
     errors, warnings = [], []
     if baseline.get("deviceId") == candidate.get("deviceId"):
         errors.append("baseline_and_candidate_device_ids_must_differ")
@@ -330,7 +337,9 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
     elif str(bbuild) != str(cbuild):
         errors.append("app_build_mismatch")
 
-    if _os_identity(baseline) == _os_identity(candidate):
+    baseline_os = _os_identity(baseline)
+    candidate_os = _os_identity(candidate)
+    if not any(old and new and old != new for old, new in zip(baseline_os, candidate_os)):
         errors.append("os_identity_must_differ")
     if not baseline.get("marketOriginVerified"):
         errors.append("baseline_market_origin_not_verified")
@@ -366,8 +375,8 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
         "sameHardwareModel": same_model and models_verified,
         "sameAppVersionAndBuild": same_app,
         "environmentDifferences": environment_differences,
-        "baselineOsIdentity": _os_identity(baseline),
-        "candidateOsIdentity": _os_identity(candidate),
+        "baselineOsIdentity": baseline_os,
+        "candidateOsIdentity": candidate_os,
     }
 
 
@@ -386,7 +395,7 @@ def market_runtime(device, platform_name, *, reset_strategy=None, reset_command=
         runtime.update(
             appPackage=device["appId"], appActivity=device.get("appActivity"),
             autoGrantPermissions=False,
-            adbPath=shutil.which("adb"),
+            adbPath=device_tools.adb_path(),
             resetStrategy=reset_strategy or "android_clear_data",
         )
     else:
