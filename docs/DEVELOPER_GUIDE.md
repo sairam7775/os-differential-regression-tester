@@ -50,7 +50,7 @@ See [configuration](CONFIGURATION.md) and [artifact contracts](ARTIFACTS.md).
 ## Work safely on the baseline
 
 Read the assessment before implementing fixes. Start with safe action resolution,
-Windows lock lifecycle, redaction, then false-PASS/coverage/provenance validation.
+redaction, and false-PASS/coverage/provenance validation.
 Add a focused regression test for each confirmed bug. Avoid rewriting working
 market capability construction, explicit device targeting, BFS orchestration,
 existing report escaping, or version/build matching without a concrete reason.

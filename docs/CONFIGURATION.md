@@ -33,6 +33,10 @@ inference; --app-package/--app-activity/--bundle-id are only applied inside that
 --baseline-os/--candidate-os override virtual API/runtime values; --device-type
 overrides the iOS simulator profile. Run mode uses config plus explicit scenario files.
 
+The dashboard enables `strictScenarioEvidence` on virtual targets. In that mode
+an assertion failure, a continued action failure, or an unreadable capture fails
+the scenario. Scripted comparisons of already installed apps also use these checks.
+
 Values are loosely validated dictionaries. Choose positive limits, non-negative
 seconds, 0..1 comparison fractions, valid regexes, and trusted path/identifier strings;
 the baseline does not fully enforce those constraints. Unknown input is not proof
@@ -58,6 +62,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `android.autoGrantPermissions` | `false` | Appium permission capability for virtual runtime; market runtime sets false to retain explicit permission flows. |
 | `android.noReset` | `false` | Appium session reset intent in virtual modes; independent of crawler resetStrategy between paths. |
 | `android.recreateDeviceEachRun` | `true` | Recreate named AVD when true. Emulator launch still uses -wipe-data even when reusing an AVD. |
+| `android.localOnly` | `false` when omitted | Require an installed Android system image and skip SDK downloads. Enabled for dashboard virtual runs. |
 | `android.baseline.apiLevel` | `"REPLACE_WITH_OLD_STABLE_API"` | Baseline Android API value; replace the sample placeholder with an installed/installable API number. |
 | `android.baseline.avdName` | `"OSDIFF_ANDROID_BASELINE"` | Owned baseline AVD name; provisioning can delete/recreate that virtual target. |
 | `android.candidate.apiLevel` | `"REPLACE_WITH_NEW_API"` | Candidate API value; runtime verifies the booted emulator's actual API. |

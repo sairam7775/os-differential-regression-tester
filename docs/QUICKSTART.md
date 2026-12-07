@@ -1,7 +1,7 @@
 # Local quick start — v0.5.0
 
 Read the [baseline assessment](BASELINE_ASSESSMENT.md) first: shared locator
-resolution, Windows locking, redaction, and validity defects remain unresolved.
+resolution, redaction, and validity defects remain unresolved.
 The following describes setup and command shapes; it is not device test evidence.
 
 ## 1. Install prerequisites

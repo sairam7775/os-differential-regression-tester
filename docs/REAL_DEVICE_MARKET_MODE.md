@@ -8,13 +8,18 @@ marketing version, and exact build. Its normal runtime contains no app binary:
 the `app` capability. The operator installs from Google Play/App Store beforehand.
 Never add sideloading, upgrade/downgrade, reinstall, or OS modification to this path.
 
+With `--scenario`, `market-run` runs the supplied scenario JSON on both devices
+after preflight. The app is relaunched with its data intact. The local dashboard
+uses this scripted path. The CLI without scenarios uses automatic discovery
+and replay.
+
 ## Preflight data
 
 Android probes authorization, emulator indicators, installation, package
 versionCode/versionName, installer-source metadata, launch activity, manufacturer,
 model, OS release/API/patch/fingerprint, and comparable environment facts.
-Each probe targets the supplied serial. Current ADB lookup requires PATH even
-though other helpers support SDK-root lookup.
+Each probe targets the supplied serial. ADB uses the configured or standard
+Android SDK location, with PATH as a fallback.
 
 iOS uses a temporary XCUITest session for device metadata and `mobile: listApps`
 with `returnAttributes`. Version/build are machine-read; App Store origin is
@@ -23,11 +28,12 @@ Missing simulator metadata currently results in assumed physical-device status;
 do not describe that as positive hardware proof.
 
 `validate_market_pair` rejects equal device IDs, platform/app mismatch, unavailable
-or unequal app version/build, equal OS tuples, unverified origin, and policy
+or unequal app version/build, missing evidence of an OS difference, unverified origin, and policy
 violations. Same model is optional; comparable environment values are required
-to match by default. Unknown environment fields are skipped. Missing OS fields
-can currently create a false tuple difference; positive OS evidence and post-run
-app identity revalidation remain known work. See [assessment](BASELINE_ASSESSMENT.md).
+to match by default. Unknown environment fields are skipped. An OS release, API,
+patch, or build difference must be observed in a field known on both targets.
+See the baseline assessment for remaining post-run app identity limitations.
+[Baseline assessment](BASELINE_ASSESSMENT.md)
 
 ## Reset strategy
 

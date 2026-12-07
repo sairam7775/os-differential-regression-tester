@@ -101,6 +101,10 @@ commands to comparison dependencies.
    `main` acquires the lock but has no call to `_release_run_lock` and no
    cleanup `finally`. Add cleanup on success, failure, and cancellation;
    handle stale locks without racing another owner or trusting PID reuse.
+
+   **Status of findings 2 and 3.** The shared lock now uses OS file locking
+   and releases through the CLI finalizer. The PID probe was removed. The
+   contention and sequential-run tests were exercised on macOS.
 4. **High: secret redaction corrupts XML and misses other artifact channels.**
    `fsutil.redact_values` inserts literal `<REDACTED>` inside attribute values,
    making captured XML invalid. Encoded secret values can also escape literal
@@ -135,6 +139,10 @@ commands to comparison dependencies.
    is also assumed when simulator metadata is absent. App version/build is
    checked only before crawling; verify it again at completion to catch store
    auto-updates. Keep the explicit limitation of iOS store-origin attestation.
+
+   **OS evidence update.** Market validation now requires a difference in
+   a field known on both devices. A regression test covers missing candidate
+   OS metadata. The other limitations in this finding still apply.
 8. **High: market reset configuration can select simulator reinstallation.**
    `_prepare_path` accepts `ios_simulator_reinstall` based on platform and
    `appPath`, without an explicit virtual-device/preinstalled check. Normal
@@ -262,5 +270,5 @@ cd os-differential-regression-tester
 Use `docs/QUICKSTART.md` and `docs/REAL_DEVICE_MARKET_MODE.md` for physical-device
 preparation and market-run arguments. Android automatic discovery clears app
 data between paths: use dedicated test devices/accounts. Until the critical
-safe-control and Windows locking findings are fixed, treat this import as a
+safe-control finding is fixed, treat this import as a
 review baseline rather than a validated safe-mode release.

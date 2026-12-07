@@ -13,10 +13,29 @@ contains each target's evidence. `role` is baseline/candidate. A checkpoint is
 Automatic modes use scenario `auto_crawl` and baseline-generated checkpoint names.
 The candidate preserves those names so comparison can join corresponding paths.
 
-`report/` contains HTML, comparison/summary JSON, and screenshot/diff copies.
+`report/` contains HTML, `test-details.pdf`, comparison/summary JSON, and two image folders:
+
+- `screen-captures/<platform>/<scenario>/<checkpoint>/` contains
+  `baseline.png` and `candidate.png` where captured, copied byte-for-byte from
+  the stored checkpoints. Configured privacy masking has already been applied.
+- `screen-comparisons/<platform>/<scenario>/<checkpoint>/` contains
+  `comparison.png` and `diff.png` for paired screenshots. The combined PNG shows
+  baseline, candidate, and a pixel map in one image. Magenta means a pixel
+  exceeded the configured difference threshold and gray marks ignored regions.
+  The map uses the same alignment, masking, and blur as the pixel score. Large
+  previews can be scaled to fit. A missing capture leaves any available
+  screenshot in the captures folder without a paired comparison.
+
 Automatic modes add coverage.json; market mode adds device-provenance.json.
 Run timestamps/epochs use local time/time.time respectively, not a guaranteed UTC
 identifier. Durations currently use wall clock and configured settling sleeps.
+
+The PDF contains the run outcome, available app versions and builds, target OS
+versions and SDK metadata, checkpoint findings, and the comparison PNGs.
+One-sided captures are included when available. A run that aborts after its
+directory is created gets an INVALID report with the known target details.
+Unavailable metadata is labeled explicitly. The PDF omits raw device IDs and
+applies the same artifact privacy expectations as the screenshots.
 
 ## Runtime dictionaries (in memory)
 
@@ -122,7 +141,10 @@ comparison.json is a list of checkpoint and synthetic execution/provenance rows.
 Common fields: platform/scenario/checkpoint, comparisonStatus, riskScore/severity,
 reasons, behaviorRegressions, hierarchyChangeRatio, visual, and normally
 missingBaseline/missingCandidate. Some synthetic provenance rows omit missing flags.
-Compared pairs add hierarchyValid and relative baseline/candidate/diff image paths.
+Compared pairs add hierarchyValid and relative `images.baseline`,
+`images.candidate`, `images.diff`, and `images.comparison` paths. Unpaired rows
+can link available captures. Consumers should resolve image paths relative to
+the report directory using these fields. Older reports used `assets/`.
 
 visual contains changedPixelRatio, meanDifference, dimensionChanged,
 baselineSize, candidateSize. Hierarchy differences use multiset signatures;
@@ -135,12 +157,19 @@ invalidity yields INVALID regardless of score. Numeric thresholds are policy,
 not validated statistical confidence.
 
 summary.json contains overallStatus, checkpoints, highRisk, review, invalid,
-checkpointInvalid, coverageInvalid, provenanceInvalid, report. `invalid` sums
+checkpointInvalid, coverageInvalid, provenanceInvalid, report, and `pdfReport`.
+CLI reports also include `runDetails` with the mode and known target facts.
+`invalid` sums
 invalid rows and aggregate flags; it is not a count of unique root causes.
 `checkpoints` currently counts all non-synthetic rows, including INVALID ones.
 highRisk excludes INVALID rows. Overall precedence is INVALID > FAIL > REVIEW > PASS.
 An empty result list without supplied invalid metadata can currently yield PASS;
 do not invoke reporting as a substitute for evidence validation.
+
+For `compare-installed`, `summary.json` also contains `installedApps` with
+mode, platform, shared OS version when available, both app IDs, and the
+relaunch policy. This scope identifies two installed apps tested on one
+device. The report compares their matching scripted checkpoints.
 
 CLI exits use invalid/highRisk counts (0/2/3), exceptions use 1, cancellation 130.
 Auto-run additionally checks partial coverage. A report or exit zero alone does

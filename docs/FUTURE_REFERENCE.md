@@ -29,7 +29,7 @@ mock import failed. Read the assessment for exact commands and limitations.
 
 | Priority | Next work | Completion evidence |
 | --- | --- | --- |
-| 1 | Safe live-control resolution, Windows locking/cleanup, syntax-preserving privacy, fail-closed artifacts/assertions/traces/reset/identity, CLI/session/setup handling | Focused regressions, complete suite, independent Claude review |
+| 1 | Safe live-control resolution, syntax-preserving privacy, fail-closed artifacts/assertions/traces/reset/identity, CLI/session/setup handling | Focused regressions, complete suite, independent Claude review |
 | 2 | Android physical market-run; iOS physical validation when macOS/signing/two iPhones are available | Actual private device evidence tied to commit and unchanged app version/build |
 | 3 | Stable state identity, graph destinations/action outcomes, duplicate controls, scoped scrolling/back/tabs/dialogs/dynamic content | Controlled discovery/replay fixtures and honest frontier metrics |
 | 4 | Meaningful text/control changes, crash/hang/action evidence, visual noise, timing/severity | Known-good/bad fixtures with false-positive and false-negative checks |

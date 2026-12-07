@@ -20,6 +20,11 @@ Virtual modes provision baseline then candidate emulators/simulators using
 `devices`; scenario mode invokes `runner`, automatic mode invokes `crawler`.
 Market mode uses `market` probes instead and omits the Appium app capability.
 
+`compare-installed` uses one Appium session bound to an explicit device ID.
+It checks both app IDs for installation, runs the shared scenario set on each
+in sequence, and writes the same checkpoint artifacts with an app comparison
+report. The scenario runner relaunches each target while preserving app data.
+
 ## Resource ownership
 
 | Resource | Owner | Cleanup |
@@ -29,7 +34,7 @@ Market mode uses `market` probes instead and omits the Appium app capability.
 | Virtual emulator process/simulator | `devices` handle and CLI phase | Stop in phase finally; Android preparation errors attempt cleanup |
 | Scenario Appium session | `run_scenario` | Best-effort quit in finally |
 | Discovery/replay Appium session | Crawl/replay phase | Reuse per phase; close/recreate after replay failure; close at phase exit |
-| Run lock | CLI `main` | Acquired for three run modes; currently no release call and unsafe Windows liveness probe |
+| Run lock | CLI `main` | Non-blocking OS file lock for comparison commands, released when its descriptor closes |
 | Artifacts | Local run directory | Retention deletes old directories only when enabled |
 
 `replay_path` leaves a supplied session to its caller on error; sessions it
@@ -71,7 +76,7 @@ The implementation already invalidates explicit baseline replay failures, blocke
 actions/input at discovered states, truncation, exhausted limits, malformed XML,
 and supplied partial coverage. It does not yet enforce every prerequisite:
 malformed JSON, failed baseline assertions, intermediate replay inputs, candidate
-reset evidence, missing OS fields, and post-run app identity need stabilization.
+reset evidence and post-run app identity need stabilization.
 
 ## Privacy
 

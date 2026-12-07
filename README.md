@@ -24,16 +24,37 @@ current behavior; they do not repair the known issues.
 
 | Command | Devices | App source | Execution |
 | --- | --- | --- | --- |
-| `market-run` | Two physical Android phones or iPhones | Already installed from the store; version/build equality is gated | Baseline discovery, candidate path replay |
+| `market-run` | Two physical Android phones or iPhones | Already installed from the store; version/build equality is gated | Scripted scenarios or automatic discovery and replay |
 | `auto-run` | Android emulators or iOS simulators | Operator-supplied APK or Simulator `.app` | Baseline discovery, candidate path replay |
 | `run` | Android emulators or iOS simulators | Configured APK or Simulator `.app` | Explicit scenario steps/checkpoints |
+| `compare-installed` | One Android or iOS device | Two apps already installed under distinct IDs | Same explicit scenarios for both apps |
 
 Virtual modes use the same configured binary path on both targets; they do not
 independently inspect installed version/build metadata as market mode does.
 iOS execution requires macOS and Xcode. `doctor`, `list-targets`,
 `list-real-devices`, and `open-report` are supporting commands.
 
+## Local dashboard
+
+Start the dashboard from the repository root.
+
+```bash
+./scripts/osdiff.sh dashboard --open
+```
+
+Choose **Android** or **iOS**, select two installed apps on one device, one app
+across two installed virtual OS versions, or a matched store app across two
+physical devices. Select installed apps by name or enter their IDs. Use
+**Check readiness** to diagnose device and app setup.
+Add a scenario to start the comparison, then watch the run log and open the
+results and PDF. The server listens on `127.0.0.1:8765` by default.
+Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
+[Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard)
+
 ## Install and run locally
+
+Follow the [usage procedure](docs/USAGE_PROCEDURE.md) for setup, a first scripted
+comparison, command templates, and report review.
 
 Prerequisites: Python 3.10+, Node `^20.19.0 || ^22.12.0 || >=24`, npm 10+,
 Java/`JAVA_HOME` and Android platform-tools for Android, or macOS/Xcode/signing
@@ -62,6 +83,21 @@ Check dependency installation errors explicitly, particularly on Windows where
 the baseline setup script does not check every Python command's exit code.
 The CLI currently imports Pillow even for help/doctor; install Python dependencies
 before using those commands. See [quick start](docs/QUICKSTART.md) for preparation.
+
+## Compare two apps on one device
+
+Install both variants under distinct package or bundle IDs, prepare equivalent
+test state in each, and run a shared scenario against them:
+
+```bash
+./scripts/osdiff.sh compare-installed --platform android --device DEVICE_SERIAL \
+  --baseline-app-id com.example.baseline --candidate-app-id com.example.candidate \
+  --scenario scenarios/test-navigation.json --open
+```
+
+Create the scenario using your app's locators first. See the
+[same-device procedure](docs/USAGE_PROCEDURE.md#compare-two-installed-apps-on-one-device)
+for Android locator substitution, iOS usage, and report scope.
 
 ## Physical-device market comparison
 
@@ -131,9 +167,11 @@ runs/<local-timestamp>-<token>[-mode]/
     candidate/   # summaries, replay result, corresponding artifacts
   report/
     index.html   # side-by-side images and scored differences
+    test-details.pdf # app and OS details, checkpoint results, and images
     comparison.json
     summary.json
-    assets/
+    screen-captures/        # original baseline and candidate screenshots
+    screen-comparisons/     # combined comparison and difference PNGs
     coverage.json          # automatic modes
     device-provenance.json # market mode
 ```
@@ -143,7 +181,8 @@ not configured. Screenshot masking is opt-in. Provenance masks/hashes primary
 device IDs, but errors and traces need further sanitization; current XML redaction
 can corrupt syntax. Use dedicated non-personal data and preserve artifact privacy.
 Retention is disabled by default; positive `retentionDays` deletes old run folders.
-The single-run lock also has known Windows and cleanup defects.
+The CLI uses an operating-system file lock to prevent concurrent runs from the
+same checkout.
 
 ## Developer reading order
 
