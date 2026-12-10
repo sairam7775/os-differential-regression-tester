@@ -1,15 +1,10 @@
-"""Synthetic provenance and market-runtime checks, not device validation.
-
-The iOS metadata test supplies a partial Appium mock and currently depends on
-runner/options being importable through other test setup. Run this module alone
-as well as in discovery when stabilizing the mocks; see tests/README.md.
-"""
+"""Synthetic provenance and market-runtime checks without live device access."""
 
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-import types
+from appium import webdriver
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -144,8 +139,10 @@ class MarketModeTests(unittest.TestCase):
             def get_window_size(self): return {"width": 390, "height": 844}
             def quit(self): pass
 
-        fake_webdriver = types.SimpleNamespace(Remote=lambda *a, **k: Driver())
-        with patch.object(market_module.platform, "system", return_value="Darwin"),              patch.dict(sys.modules, {"appium": types.SimpleNamespace(webdriver=fake_webdriver)}):
+        with (
+            patch.object(market_module.platform, "system", return_value="Darwin"),
+            patch.object(webdriver, "Remote", return_value=Driver()),
+        ):
             result = market_module.probe_ios_market_device(
                 "http://127.0.0.1:4723", "UDID", "com.example.market", True
             )

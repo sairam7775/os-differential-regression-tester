@@ -1,9 +1,6 @@
 """Synthetic crawler, report, and infrastructure regression checks.
 
-Pillow is required for image fixtures; no physical devices are exercised.
-This module installs process-global Appium/Selenium stubs when not yet imported.
-Those stubs can hide installed clients and make other tests import-order dependent;
-their replacement is tracked in docs/BASELINE_ASSESSMENT.md.
+Pillow is required for image fixtures. No physical devices are exercised.
 """
 
 import json
@@ -12,43 +9,14 @@ import os
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-# Lightweight import stubs let pure crawler logic be tested before setup-local installs Appium/Selenium.
-if "appium" not in sys.modules:
-    appium = types.ModuleType("appium")
-    appium.webdriver = types.SimpleNamespace(Remote=lambda *a, **k: None)
-    sys.modules["appium"] = appium
-    for name in ["appium.options", "appium.options.android", "appium.options.ios", "appium.webdriver", "appium.webdriver.common", "appium.webdriver.common.appiumby"]:
-        sys.modules.setdefault(name, types.ModuleType(name))
-
-    class DummyOptions:
-        def __setattr__(self, name, value):
-            object.__setattr__(self, name, value)
-
-    sys.modules["appium.options.android"].UiAutomator2Options = DummyOptions
-    sys.modules["appium.options.ios"].XCUITestOptions = DummyOptions
-
-    class AppiumBy:
-        ID = "id"; ACCESSIBILITY_ID = "accessibility_id"; XPATH = "xpath"; CLASS_NAME = "class_name"
-        ANDROID_UIAUTOMATOR = "android_uiautomator"; IOS_PREDICATE = "ios_predicate"; IOS_CLASS_CHAIN = "ios_class_chain"
-    sys.modules["appium.webdriver.common.appiumby"].AppiumBy = AppiumBy
-
-if "selenium" not in sys.modules:
-    for name in ["selenium", "selenium.webdriver", "selenium.webdriver.support", "selenium.webdriver.support.ui"]:
-        sys.modules.setdefault(name, types.ModuleType(name))
-    class WebDriverWait:
-        def __init__(self, driver, timeout): self.driver = driver
-        def until(self, fn): return fn(self.driver)
-    sys.modules["selenium.webdriver.support.ui"].WebDriverWait = WebDriverWait
 
 from osdiff import crawler
 from osdiff.compare import compare_platform, write_report
@@ -79,6 +47,97 @@ class CrawlerHardeningTests(unittest.TestCase):
         with patch.object(crawler, "_find_elements", return_value=[object()]):
             action = {"ordinal": 1, "locators": [{"strategy": "id", "value": "same"}]}
             self.assertIsNone(crawler._find_for_action(object(), action))
+
+    def test_safe_mode_verifies_duplicate_locator_and_never_retries_a_click_as_a_gesture(self):
+        xml = ('<hierarchy><node class="Button" resource-id="shared" text="Restricted" '
+               'clickable="true" bounds="[0,0][10,10]"/><node class="Button" resource-id="shared" '
+               'text="Details" clickable="true" bounds="[10,0][20,10]"/></hierarchy>')
+        cfg = {"denyKeywords": [r"\brestricted\b"]}
+        actions, blocked, _ = crawler.discover_actions(xml, "android", cfg)
+        action, = actions
+        self.assertEqual(blocked[0]["label"], "Restricted")
+        driver = Mock()
+        first, second = Mock(), Mock()
+        for element, label in ((first, "Restricted"), (second, "Details")):
+            element.get_attribute.side_effect = {
+                "class": "Button", "resource-id": "shared", "text": label, "clickable": "true",
+            }.get
+            element.is_enabled.return_value = element.is_displayed.return_value = True
+        driver.find_elements.return_value = [first, second]
+        crawler.execute_action(driver, "android", action, 0, cfg=cfg)
+        second.click.assert_called_once()
+        first.click.assert_not_called()
+
+        second.click.reset_mock()
+        for unavailable in ([first], [second, second]):
+            driver.find_elements.return_value = unavailable
+            with self.assertRaisesRegex(RuntimeError, "unique, safe"):
+                crawler.execute_action(driver, "android", action, 0, cfg=cfg)
+        second.click.assert_not_called()
+
+        driver.find_elements.return_value = [second]
+        second.click.side_effect = RuntimeError("transport failed")
+        with self.assertRaisesRegex(RuntimeError, "transport failed"):
+            crawler.execute_action(driver, "android", action, 0, cfg=cfg)
+        second.click.assert_called_once()
+        driver.execute_script.assert_not_called()
+
+    def test_safe_mode_blocks_a_disabled_ios_control(self):
+        xml = ('<AppiumAUT><XCUIElementTypeButton type="XCUIElementTypeButton" name="Details" '
+               'label="Details" enabled="true" visible="true" x="0" y="0" width="20" height="20"/></AppiumAUT>')
+        action, = crawler.discover_actions(xml, "ios", {})[0]
+        driver = Mock()
+        button = Mock()
+        button.get_attribute.side_effect = {
+            "type": "XCUIElementTypeButton", "name": "Details", "label": "Details",
+        }.get
+        button.is_enabled.return_value = False
+        driver.find_elements.return_value = [button]
+        with self.assertRaisesRegex(RuntimeError, "unique, safe"):
+            crawler.execute_action(driver, "ios", action, 0)
+        button.click.assert_not_called()
+
+    def test_candidate_replay_collects_intermediate_and_final_input_blockers(self):
+        driver = Mock(page_source="<hierarchy/>")
+        blocker = {"reason": "input_not_verified"}
+        graph = {"screens": [{"checkpoint": "home"}], "discoveredScreens": 1,
+                 "coverageStatus": "COMPLETE_WITHIN_POLICY", "resetIsolationStatus": "DETERMINISTIC"}
+        trace = [{"index": 0, "blockedInputs": [blocker]}]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(crawler, "_new_driver", return_value=driver),
+            patch.object(crawler, "replay_path", return_value=(driver, trace, None, True)),
+            patch.object(crawler, "fill_known_inputs", return_value=([], [blocker])),
+            patch.object(crawler, "_foreground_context", return_value={}),
+            patch.object(crawler, "_save_checkpoint"),
+        ):
+            result = crawler.replay_candidate_graph("fake", {}, "android", graph, Path(directory), {"settleSeconds": 0})
+        self.assertEqual(result["blockedInputs"], [
+            {"checkpoint": "home", "step": 0, **blocker},
+            {"checkpoint": "home", **blocker},
+        ])
+        self.assertEqual(crawler.coverage_summary(graph, result)["coverageStatus"], "PARTIAL")
+
+    def test_report_requires_complete_automatic_evidence_on_both_targets(self):
+        baseline = {"coverageStatus": "COMPLETE_WITHIN_POLICY", "resetIsolationStatus": "DETERMINISTIC",
+                    "discoveredScreens": 2}
+        candidate = {"reproducedScreens": 2, "deterministicReset": True, "failedPaths": [], "blockedInputs": []}
+        cases = (
+            ({"deterministicReset": False}, "NON_DETERMINISTIC"),
+            ({"blockedInputs": [{"reason": "input_not_verified"}]}, "DETERMINISTIC"),
+            ({"failedPaths": [{"checkpoint": "settings"}]}, "DETERMINISTIC"),
+            ({"reproducedScreens": 1}, "DETERMINISTIC"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for override, reset in cases:
+                with self.subTest(override=override):
+                    coverage = crawler.coverage_summary(baseline, {**candidate, **override})
+                    self.assertEqual((coverage["coverageStatus"], coverage["resetIsolationStatus"]), ("PARTIAL", reset))
+                    summary = write_report(Path(directory), [], "Test", coverage={"android": coverage})
+                    self.assertEqual(summary["overallStatus"], "INVALID")
+        self.assertEqual(crawler.coverage_summary(baseline, candidate)["coverageStatus"], "COMPLETE_WITHIN_POLICY")
+        baseline["blockedInputs"] = [{"reason": "input_not_verified"}]
+        self.assertEqual(crawler.coverage_summary(baseline, candidate)["coverageStatus"], "PARTIAL")
 
     def test_replay_failure_forces_partial_coverage(self):
         fake_driver = object()

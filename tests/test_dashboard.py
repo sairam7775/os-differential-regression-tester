@@ -114,7 +114,6 @@ class DashboardTests(unittest.TestCase):
 
     def test_scripted_market_run_preserves_the_preinstalled_app(self):
         from osdiff import crawler, installed, market
-        from osdiff.fsutil import write_json
 
         spec = importlib.util.spec_from_file_location("osdiff_dashboard_test_cli", ROOT / "osdiff.py")
         cli = importlib.util.module_from_spec(spec)
@@ -122,42 +121,67 @@ class DashboardTests(unittest.TestCase):
         facts = {
             "platform": "android", "physicalDevice": True, "appId": "example.market",
             "appVersion": "1.0", "appBuild": "1", "marketOriginVerified": True,
-            "model": "Test phone",
+            "model": "Test phone", "appActivity": ".ScenarioEntry",
         }
         targets = [
             {**facts, "deviceId": "test-a", "osVersion": "15"},
             {**facts, "deviceId": "test-b", "osVersion": "16"},
         ]
 
-        def capture(_server, runtime, system, app, scenarios, output):
-            self.assertTrue(runtime["preinstalled"])
-            self.assertTrue(runtime["noReset"])
-            self.assertNotIn("appPath", runtime)
-            self.assertEqual((system, app), ("android", "example.market"))
-            self.assertEqual(scenarios[0]["name"], "flow")
-            folder = output / "flow" / "home"
-            folder.mkdir(parents=True)
-            Image.new("RGB", (8, 8)).save(folder / "screen.png")
-            (folder / "source.xml").write_text("<hierarchy/>")
-            write_json(folder / "state.json", {})
-            write_json(output / "run-summary.json", [{"scenario": "flow", "status": "passed"}])
+        launches = []
+
+        class Driver:
+            page_source = '<hierarchy><node class="Button"/></hierarchy>'
+
+            def __init__(self):
+                self.state = 1
+
+            def query_app_state(self, _app):
+                return self.state
+
+            def execute_script(self, command, params):
+                launches.append((command, params["component"]))
+                self.state = 4
+                return "Status: ok\n"
+
+            def terminate_app(self, _app):
+                self.state = 1
+                return True
+
+            def save_screenshot(self, path):
+                Image.new("RGB", (8, 8)).save(path)
+                return True
+
+            def get_window_size(self):
+                return {"width": 8, "height": 8}
+
+            def quit(self):
+                pass
 
         argv = ["osdiff", "--config", str(self.root / "config.json"), "market-run", "--platform", "android",
                 "--app-id", "example.market", "--baseline-device", "test-a", "--candidate-device", "test-b",
-                "--scenario", str(self.root / "flow.json")]
+                "--app-activity", ".ScenarioEntry", "--scenario", str(self.root / "flow.json")]
+        self.cfg["comparison"]["checkpointSettleSeconds"] = 0
+        (self.root / "config.json").write_text(json.dumps(self.cfg))
         with (
             patch.object(cli, "TOOL_ROOT", self.root),
             patch.object(sys, "argv", argv),
             patch.object(cli, "start_appium"),
             patch.object(cli, "stop_appium"),
-            patch.object(market, "probe_android_market_device", side_effect=targets),
-            patch.object(installed, "run_preinstalled_target", side_effect=capture) as scripted,
+            patch.object(market, "probe_android_market_device", side_effect=targets) as probe,
+            patch.object(installed.webdriver, "Remote", side_effect=[Driver(), Driver()]) as remote,
             patch.object(crawler, "crawl_baseline") as crawler_start,
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(cli.main(), 0)
-        self.assertEqual(scripted.call_count, 2)
+        self.assertEqual([call.kwargs["app_activity"] for call in probe.call_args_list], [".ScenarioEntry"] * 2)
+        self.assertEqual(launches, [("mobile: startActivity", "example.market/.ScenarioEntry")] * 2)
+        self.assertEqual(remote.call_count, 2)
+        for call in remote.call_args_list:
+            caps = call.kwargs["options"].to_capabilities()
+            self.assertTrue(caps["appium:noReset"])
+            self.assertNotIn("appium:app", caps)
         crawler_start.assert_not_called()
         report = next(self.root.glob("runs/*/report"))
         self.assertTrue((report / "test-details.pdf").is_file())
@@ -198,6 +222,30 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(snapshot["status"], "BLOCKED")
         self.assertIsNone(snapshot["report"])
         self.assertEqual(snapshot["checks"][0]["check"], "App launch")
+
+    def test_comparison_start_error_after_readiness_is_reported(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        spec = {
+            "mode": "compare-installed", "platform": "ios", "scenarios": ["flow.json"], "device": "test-sim",
+            "baselineAppId": "example.baseline", "candidateAppId": "example.candidate",
+        }
+
+        def command(args, _config, _secrets):
+            if args[0] == "check-readiness":
+                with workspace.lock:
+                    workspace.job["checks"].append({"status": "PASS"})
+                return 0
+            raise OSError("comparison process did not start")
+
+        with patch.object(dashboard, "inventory", return_value=AVAILABLE), patch.object(
+            workspace, "_command", side_effect=command,
+        ):
+            workspace.start(spec)
+            workspace.worker.join(3)
+        snapshot = workspace.snapshot()
+        self.assertEqual((snapshot["phase"], snapshot["status"], snapshot["exitCode"]), ("comparison", "ERROR", 1))
+        self.assertIsNone(snapshot["report"])
+        self.assertIn("comparison process did not start", snapshot["log"])
 
     def test_apps_are_listed_only_for_discovered_devices(self):
         workspace = dashboard.Dashboard(self.root, "config.json")

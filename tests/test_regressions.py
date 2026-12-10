@@ -1,14 +1,15 @@
 """Artifact comparison, HTML escaping, and scenario-ordering regressions.
 
-Fixtures are temporary synthetic PNG/XML/JSON files. A runner import, including
-one satisfied by another module's stubs, is not a real Appium integration check.
-The optional runner test skips only when that import fails.
+Fixtures use temporary PNG/XML/JSON files and mocked device sessions.
 """
 
 import importlib.util
 import json
+import io
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -127,6 +128,33 @@ class ComparatorRegressionTests(unittest.TestCase):
             self.assertTrue((report / row["images"]["baseline"]).is_file())
             self.assertEqual(write_report(report, results)["overallStatus"], "INVALID")
 
+    def test_existing_corrupt_screenshot_does_not_break_report_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            report = root / "report"
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role)
+            (root / "android" / "candidate" / "flow" / "home" / "screen.png").write_bytes(b"not a PNG")
+            results = compare_platform(root, "android", self.cfg, report)
+            row, = results
+            self.assertIn("candidate_screenshot_unavailable", row["reasons"])
+            self.assertEqual(set(row["images"]), {"baseline"})
+            self.assertEqual(write_report(report, results)["overallStatus"], "INVALID")
+            self.assertIn(b"/Subtype /Image", (report / "test-details.pdf").read_bytes())
+
+    def test_empty_hierarchy_cannot_pass_with_identical_screenshots(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role)
+                (root / "android" / role / "flow" / "home" / "source.xml").write_text("<hierarchy/>")
+            row, = compare_platform(root, "android", self.cfg, root / "report")
+            self.assertEqual(row["comparisonStatus"], "INVALID")
+            self.assertIn("hierarchy_capture_invalid", row["reasons"])
+            self.assertEqual(row["visual"]["changedPixelRatio"], 0)
+
     def test_baseline_failure_marks_invalid(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -183,6 +211,67 @@ class ComparatorRegressionTests(unittest.TestCase):
             self.assertNotIn("<script>alert(1)</script>", text)
             self.assertIn("&lt;script&gt;", text)
             self.assertNotIn("<b>unsafe</b> —", text)
+
+
+@unittest.skipUnless(APPIUM_CLIENT_AVAILABLE, "Appium Python client not installed; run setup-local first")
+class VirtualOSGateTests(unittest.TestCase):
+    def test_virtual_commands_reject_identical_or_unverified_booted_os(self):
+        from osdiff import crawler
+
+        spec = importlib.util.spec_from_file_location("virtual_os_cli", ROOT / "osdiff.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        for mode in ("run", "auto-run"):
+            for candidate_os in ("35", None):
+                with self.subTest(mode=mode, candidate_os=candidate_os), tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    app = root / "fixture.apk"
+                    app.touch()
+                    scenario = root / "flow.json"
+                    scenario.write_text('{"name":"flow","steps":[{"type":"checkpoint","id":"home"}]}')
+                    cfg = json.loads((ROOT / "config" / "local-config.json").read_text())
+                    cfg["android"]["appPath"] = str(app)
+                    cfg["android"]["baseline"]["apiLevel"] = "35"
+                    cfg["android"]["candidate"]["apiLevel"] = "36"
+                    config = root / "config.json"
+                    config.write_text(json.dumps(cfg))
+                    argv = ["osdiff", "--config", str(config), mode, "--platform", "android"]
+                    if mode == "run":
+                        argv.extend(["--scenario", str(scenario)])
+                    devices = [
+                        {"udid": "fixture-old", "actualApiLevel": "35"},
+                        {"udid": "fixture-new", "actualApiLevel": candidate_os},
+                    ]
+                    with (
+                        patch.object(cli, "TOOL_ROOT", root),
+                        patch.object(sys, "argv", argv),
+                        patch.object(cli, "start_appium"),
+                        patch.object(cli, "stop_appium"),
+                        patch.object(cli.devices, "prepare_android", side_effect=devices),
+                        patch.object(cli.devices, "stop_android") as stop,
+                        patch.object(cli.report_metadata, "binary_details", return_value={}),
+                        patch.object(cli.report_metadata, "virtual_device_details", return_value={}),
+                        patch.object(runner, "run_target", return_value=[]) as scripted,
+                        patch.object(crawler, "crawl_baseline", return_value={}),
+                        patch.object(crawler, "replay_candidate_graph") as replay,
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(io.StringIO()) as stderr,
+                    ):
+                        self.assertEqual(cli.main(), 1)
+                    self.assertIn("Distinct booted android OS versions or builds are required", stderr.getvalue())
+                    self.assertEqual(stop.call_count, 2)
+                    self.assertEqual(scripted.call_count, int(mode == "run"))
+                    replay.assert_not_called()
+                    summary = json.loads(next(root.glob("runs/*/report/summary.json")).read_text())
+                    self.assertEqual(summary["overallStatus"], "INVALID")
+        with self.assertRaises(RuntimeError):
+            cli._verify_virtual_os_difference("ios", {"runtimeVersion": "26.0"}, {"runtimeVersion": "26.0.0"})
+        cli._verify_virtual_os_difference("ios", {"runtimeVersion": "26.0"}, {"runtimeVersion": "26.1"})
+        cli._verify_virtual_os_difference(
+            "android",
+            {"actualApiLevel": "35", "securityPatch": "2026-11-01"},
+            {"actualApiLevel": "35", "securityPatch": "2026-12-01"},
+        )
 
 
 @unittest.skipUnless(APPIUM_CLIENT_AVAILABLE, "Appium Python client not installed; run setup-local first")

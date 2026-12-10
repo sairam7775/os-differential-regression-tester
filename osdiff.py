@@ -37,6 +37,10 @@ from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, write_json, write_text
 
 
+class VirtualOSIdentityError(RuntimeError):
+    """The booted targets lack a verified OS difference."""
+
+
 def load_config(path):
     """Read JSON and attach the absolute config path/directory for relative resolution."""
     p = Path(path).resolve()
@@ -264,6 +268,19 @@ def _publish_dashboard(report_root):
     )
 
 
+def _invalid_run_result(platform_name, reason, checkpoint="__execution__"):
+    return {
+        "platform": platform_name,
+        "scenario": "__run__",
+        "checkpoint": checkpoint,
+        "comparisonStatus": "INVALID",
+        "riskScore": 100,
+        "severity": "Invalid",
+        "reasons": [reason],
+        "behaviorRegressions": [],
+    }
+
+
 @contextmanager
 def _test_run(cfg, suffix, details):
     """Own the Appium lifecycle and preserve a report for interrupted test runs."""
@@ -276,16 +293,9 @@ def _test_run(cfg, suffix, details):
     except (Exception, KeyboardInterrupt) as exc:
         if not (report_root / "summary.json").is_file():
             reason = "run_cancelled" if isinstance(exc, KeyboardInterrupt) else f"run_error: {type(exc).__name__}"
-            failed = {
-                "platform": details.get("platform", "run"),
-                "scenario": "__run__",
-                "checkpoint": "__execution__",
-                "comparisonStatus": "INVALID",
-                "riskScore": 100,
-                "severity": "Invalid",
-                "reasons": [reason],
-                "behaviorRegressions": [],
-            }
+            if isinstance(exc, VirtualOSIdentityError):
+                reason = "virtual_os_difference_unverified"
+            failed = _invalid_run_result(details.get("platform", "run"), reason)
             try:
                 summary = write_report(
                     report_root, [failed], cfg.get("projectName", "Mobile App"), run_details=details,
@@ -385,6 +395,30 @@ def _virtual_runtime(cfg, platform_name, role, info, report_targets, app_details
     return runtime
 
 
+def _verify_virtual_os_difference(platform_name, baseline, candidate):
+    """Require two known, different OS identities from the booted virtual devices."""
+    if platform_name == "android":
+        old, new = (str(info.get("actualApiLevel") or "") for info in (baseline, candidate))
+        different = old.isdecimal() and new.isdecimal() and int(old) != int(new)
+    else:
+        old, new = (str(info.get("runtimeVersion") or "") for info in (baseline, candidate))
+        old_version, new_version = (
+            _version_tuple(version) if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version) else None
+            for version in (old, new)
+        )
+        different = bool(old_version and new_version and old_version != new_version)
+    unknown = {"", "unknown", "unavailable", "n/a", "none", "null"}
+    for field in ("buildFingerprint", "securityPatch"):
+        previous, current = (str(info.get(field) or "").strip().lower() for info in (baseline, candidate))
+        if previous != current and not ({previous, current} & unknown):
+            return
+    if not different:
+        raise VirtualOSIdentityError(
+            f"Distinct booted {platform_name} OS versions or builds are required "
+            f"(baseline {old or 'unknown'}, candidate {new or 'unknown'})."
+        )
+
+
 def ensure_app(path, platform_name):
     """Check binary existence and expected extension; app version/signature is not inspected."""
     app = Path(path)
@@ -458,9 +492,10 @@ def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
                 local_only=bool(platform_cfg.get("localOnly", False)),
             )
+            runtime = _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details)
+            _verify_virtual_os_difference("android", baseline_info, candidate_info)
             execution["candidate"] = run_target(
-                server,
-                _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details),
+                server, runtime,
                 "android",
                 scenarios,
                 run_root / "android" / "candidate",
@@ -511,9 +546,10 @@ def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=
                 candidate["simulatorName"],
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
             )
+            runtime = _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details)
+            _verify_virtual_os_difference("ios", baseline_info, candidate_info)
             execution["candidate"] = run_target(
-                server,
-                _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details),
+                server, runtime,
                 "ios",
                 scenarios,
                 run_root / "ios" / "candidate",
@@ -620,9 +656,10 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
                 local_only=bool(platform_cfg.get("localOnly", False)),
             )
+            runtime = _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details)
+            _verify_virtual_os_difference("android", baseline_info, candidate_info)
             candidate_replay = replay_candidate_graph(
-                server,
-                _virtual_runtime(cfg, "android", "candidate", candidate_info, report_targets, app_details),
+                server, runtime,
                 "android",
                 baseline_graph,
                 run_root / "android" / "candidate",
@@ -674,9 +711,10 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
                 candidate["simulatorName"],
                 recreate=bool(platform_cfg.get("recreateDeviceEachRun", True)),
             )
+            runtime = _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details)
+            _verify_virtual_os_difference("ios", baseline_info, candidate_info)
             candidate_replay = replay_candidate_graph(
-                server,
-                _virtual_runtime(cfg, "ios", "candidate", candidate_info, report_targets, app_details),
+                server, runtime,
                 "ios",
                 baseline_graph,
                 run_root / "ios" / "candidate",
@@ -1006,6 +1044,8 @@ def compare_installed_cmd(args):
         )
         comparison_cfg = installed.comparison_config(cfg["comparison"], platform_name, app_ids)
         results = compare_platform(run_root, platform_name, comparison_cfg, report_root)
+        if cleanup_error := comparison.get("sessionCleanupError"):
+            results.append(_invalid_run_result(platform_name, cleanup_error, "__session_cleanup__"))
         summary = write_report(
             report_root, results, cfg.get("projectName", "Mobile App"), installed_apps=comparison, run_details=details
         )
@@ -1215,6 +1255,7 @@ def market_run_cmd(args):
                 webbrowser.open((report_root / "index.html").as_uri())
             return 3
 
+        cleanup_results = []
         if scenarios:
             coverage = None
             for role, device in (("baseline", baseline), ("candidate", candidate)):
@@ -1225,9 +1266,17 @@ def market_run_cmd(args):
                     "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
                     "sensitiveRegions": crawler_cfg["sensitiveRegions"],
                 }
-                installed.run_preinstalled_target(
+                if platform_name == "android":
+                    runtime["appActivity"] = device.get("appActivity")
+                cleanup_error = installed.run_preinstalled_target(
                     server, runtime, platform_name, args.app_id, scenarios, run_root / platform_name / role,
                 )
+                if cleanup_error:
+                    cleanup_results.append(_invalid_run_result(
+                        platform_name, cleanup_error, f"__{role}_session_cleanup__",
+                    ))
+                    if role == "baseline":
+                        break
             comparison_cfg = installed.comparison_config(cfg["comparison"], platform_name, [args.app_id])
         else:
             comparison_cfg = cfg["comparison"]
@@ -1268,6 +1317,7 @@ def market_run_cmd(args):
         results = compare_platform(
             run_root, platform_name, comparison_cfg, report_root
         )
+        results.extend(cleanup_results)
         summary = write_report(
             report_root,
             results,

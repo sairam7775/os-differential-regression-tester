@@ -85,13 +85,23 @@ def _run_target(driver, server, runtime, platform, app_id, scenarios, output):
     write_json(output / "run-summary.json", summary)
 
 
+def _close_session(driver):
+    """Return a redacted cleanup error without overriding execution evidence."""
+    try:
+        driver.quit()
+    except Exception as exc:
+        return f"appium_session_cleanup_failed: {type(exc).__name__}"
+    return None
+
+
 def run_preinstalled_target(server, runtime, platform, app_id, scenarios, output):
-    """Run scripted comparisons on an already verified target without replacing its app."""
+    """Run preinstalled scenarios and return any session cleanup error."""
     driver = webdriver.Remote(server, options=_options(runtime, platform))
     try:
         _run_target(driver, server, runtime, platform, app_id, scenarios, output)
     finally:
-        driver.quit()
+        cleanup_error = _close_session(driver)
+    return cleanup_error
 
 
 def run_pair(server_url, runtime, platform, app_ids, scenarios, output):
@@ -119,9 +129,11 @@ def run_pair(server_url, runtime, platform, app_ids, scenarios, output):
         for role, app_id in zip(("baseline", "candidate"), app_ids):
             print(f"[installed] Running {role} scenarios on {app_id} ...")
             _run_target(driver, server_url, runtime, platform, app_id, scenarios, output / role)
-        return comparison
     finally:
-        driver.quit()
+        cleanup_error = _close_session(driver)
+    if cleanup_error:
+        comparison["sessionCleanupError"] = cleanup_error
+    return comparison
 
 
 def comparison_config(config, platform, app_ids):

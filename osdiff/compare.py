@@ -65,6 +65,8 @@ def _signature_counts(path, cfg):
         return Counter(), f"{type(exc).__name__}: {exc}"
 
     keys = cfg.get("hierarchyAttributes", DEFAULT_HIERARCHY_ATTRIBUTES)
+    if len(root) == 0 and not any(root.get(key) for key in DEFAULT_HIERARCHY_ATTRIBUTES):
+        return Counter(), "Hierarchy has no captured controls"
     counts = Counter()
 
     def walk(element, depth=0, parent_kind="ROOT"):
@@ -87,8 +89,8 @@ def _signature_counts(path, cfg):
 def hierarchy_result(a, b, cfg):
     """Return hierarchy validity and a multiset Jaccard difference ratio in the range 0..1.
     
-    Default signatures omit Android text and iOS value. Two empty signatures count
-    as identical; these limitations must not be confused with meaningful UI equality."""
+    Default signatures omit Android text and iOS value. Empty hierarchy documents
+    are capture failures, even when the screenshots look identical."""
     aa, error_a = _signature_counts(a, cfg)
     bb, error_b = _signature_counts(b, cfg)
     if error_a or error_b:
@@ -391,6 +393,8 @@ def _execution_results(results_root, platform):
             )
             continue
         if b.get("status") != "passed":
+            capture_failure = b.get("captureFailedCheckpoint")
+            reason = "baseline_evidence_unavailable" if capture_failure else "baseline_execution_failed"
             output.append(
                 {
                     "platform": platform,
@@ -399,10 +403,11 @@ def _execution_results(results_root, platform):
                     "comparisonStatus": "INVALID",
                     "riskScore": 100,
                     "severity": "Invalid",
-                    "reasons": ["baseline_execution_failed"],
+                    "reasons": [reason],
+                    **({"captureFailedCheckpoint": capture_failure} if capture_failure else {}),
                     "behaviorRegressions": [
                         {
-                            "type": "baseline_execution_failed",
+                            "type": reason,
                             "error": b.get("error"),
                         }
                     ],
@@ -432,18 +437,21 @@ def _execution_results(results_root, platform):
             )
             continue
         if c.get("status") != "passed":
+            capture_failure = c.get("captureFailedCheckpoint")
+            reason = "candidate_evidence_unavailable" if capture_failure else "candidate_execution_failed"
             output.append(
                 {
                     "platform": platform,
                     "scenario": scenario,
                     "checkpoint": "__execution__",
-                    "comparisonStatus": "FAIL",
-                    "riskScore": 98,
-                    "severity": "Critical",
-                    "reasons": ["candidate_execution_failed"],
+                    "comparisonStatus": "INVALID" if capture_failure else "FAIL",
+                    "riskScore": 100 if capture_failure else 98,
+                    "severity": "Invalid" if capture_failure else "Critical",
+                    "reasons": [reason],
+                    **({"captureFailedCheckpoint": capture_failure} if capture_failure else {}),
                     "behaviorRegressions": [
                         {
-                            "type": "candidate_execution_failed",
+                            "type": reason,
                             "error": c.get("error"),
                         }
                     ],
@@ -512,33 +520,40 @@ def _severity(score):
 
 
 def _export_captures(results_root, platform, report_root):
-    """Copy screenshots as stored, including captures from incomplete checkpoints."""
+    """Copy readable captures and retain failures without linking unusable files."""
     captures = {}
+    failures = {}
     for role in ("baseline", "candidate"):
         role_root = results_root / platform / role
         for screenshot in role_root.glob("*/*/screen.png"):
             scenario, checkpoint, _ = screenshot.relative_to(role_root).parts
-            folder = private_dir(report_root / CAPTURES_DIR / platform / scenario / checkpoint)
-            destination = folder / f"{role}.png"
-            shutil.copyfile(screenshot, destination)
+            try:
+                with Image.open(screenshot) as image:
+                    image.load()
+                folder = private_dir(report_root / CAPTURES_DIR / platform / scenario / checkpoint)
+                destination = folder / f"{role}.png"
+                shutil.copyfile(screenshot, destination)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                failures.setdefault((scenario, checkpoint), []).append(f"{role}_screenshot_unavailable")
+                continue
             private_file(destination)
             captures.setdefault((scenario, checkpoint), {})[role] = destination.relative_to(report_root).as_posix()
-    return captures
+    return captures, failures
 
 
 def compare_platform(results_root, platform, cfg, report_root):
-    """Join checkpoint artifacts, copy report images, and score each result plus execution rows.
-    
-    Missing evidence and candidate regression are different concepts. Capture/file
-    errors may still escape before a final report; see the baseline assessment."""
+    """Join checkpoint artifacts without losing readable captures when evidence is incomplete."""
     results_root = Path(results_root)
     report_root = prepare_report_dir(report_root)
     baseline = _discover(results_root / platform / "baseline")
     candidate = _discover(results_root / platform / "candidate")
-    captures = _export_captures(results_root, platform, report_root)
+    captures, capture_failures = _export_captures(results_root, platform, report_root)
     output = _execution_results(results_root, platform)
+    for row in output:
+        if checkpoint := row.get("captureFailedCheckpoint"):
+            capture_failures.setdefault((row["scenario"], checkpoint), []).extend(row["reasons"])
 
-    checkpoint_keys = sorted(set(baseline) | set(candidate))
+    checkpoint_keys = sorted(set(baseline) | set(candidate) | set(captures) | set(capture_failures))
     if not checkpoint_keys:
         # A successful run with zero checkpoints is not a valid compatibility result.
         if not any(item.get("comparisonStatus") == "INVALID" for item in output):
@@ -575,8 +590,11 @@ def compare_platform(results_root, platform, cfg, report_root):
             "visual": {},
         }
         images = captures.get((scenario, checkpoint), {})
+        evidence_errors = list(capture_failures.get((scenario, checkpoint), []))
         if images:
             item["images"] = images
+        if not baseline_dir and not candidate_dir:
+            evidence_errors.append("checkpoint_state_missing")
         if baseline_dir and candidate_dir:
             baseline_state = _load(baseline_dir / "state.json", {}) or {}
             candidate_state = _load(candidate_dir / "state.json", {}) or {}
@@ -606,17 +624,23 @@ def compare_platform(results_root, platform, cfg, report_root):
                 item.update(comparisonStatus="INVALID", riskScore=100, severity="Invalid")
                 item.setdefault("reasons", []).extend(missing_screens)
             else:
-                folder = private_dir(report_root / COMPARISONS_DIR / platform / scenario / checkpoint)
-                diff_image = folder / "diff.png"
-                comparison_image = folder / "comparison.png"
-                item["visual"] = visual(
-                    report_root / images["baseline"], report_root / images["candidate"],
-                    diff_image, cfg, platform, comparison_out=comparison_image,
-                )
-                private_file(diff_image)
-                images["diff"] = diff_image.relative_to(report_root).as_posix()
-                images["comparison"] = comparison_image.relative_to(report_root).as_posix()
+                try:
+                    folder = private_dir(report_root / COMPARISONS_DIR / platform / scenario / checkpoint)
+                    diff_image = folder / "diff.png"
+                    comparison_image = folder / "comparison.png"
+                    item["visual"] = visual(
+                        report_root / images["baseline"], report_root / images["candidate"],
+                        diff_image, cfg, platform, comparison_out=comparison_image,
+                    )
+                    private_file(diff_image)
+                    images["diff"] = diff_image.relative_to(report_root).as_posix()
+                    images["comparison"] = comparison_image.relative_to(report_root).as_posix()
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    evidence_errors.append("comparison_image_unavailable")
 
+        if evidence_errors:
+            item.update(comparisonStatus="INVALID", riskScore=100, severity="Invalid")
+            item.setdefault("reasons", []).extend(evidence_errors)
         if item.get("comparisonStatus") != "INVALID":
             score, reasons = _score(item, cfg)
             item["riskScore"] = score
@@ -806,6 +830,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
                 f"<b>Candidate path failures:</b> {int(item.get('candidatePathFailures',0))}<br>"
                 f"<b>Blocked unsafe actions:</b> {int(item.get('blockedUnsafeActions',0))}<br>"
                 f"<b>Blocked inputs:</b> {int(item.get('blockedInputs',0))}<br>"
+                f"<b>Candidate blocked inputs:</b> {int(item.get('candidateBlockedInputs',0))}<br>"
                 f"<b>Baseline replay failures:</b> {int(item.get('baselineReplayFailures',0))}<br>"
                 f"<b>Actions truncated:</b> {int(item.get('actionsTruncated',0))}<br>"
                 f"<b>Reset isolation:</b> {_e(item.get('resetIsolationStatus','UNKNOWN'))}</p>"

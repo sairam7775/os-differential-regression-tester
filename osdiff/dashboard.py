@@ -438,7 +438,12 @@ class Dashboard:
                         self.job["phase"] = "comparison"
                         self.job["log"].append("Readiness checks passed. Starting comparison…")
                     code = self._command(args, config, values)
+                    with self.lock:
+                        if code == 0 and not self.job["report"]:
+                            code = 1
+                            self.job["log"].append("The comparison finished without a report.")
         except (OSError, RuntimeError, ValueError) as exc:
+            code = 1
             with self.lock:
                 self.job["log"].append(redact_values(str(exc), values))
         finally:

@@ -289,6 +289,15 @@ def prepare_android(
             )
 
         info["actualApiLevel"] = actual_api
+        for key, prop in (
+            ("osVersion", "ro.build.version.release"),
+            ("securityPatch", "ro.build.version.security_patch"),
+            ("buildFingerprint", "ro.build.fingerprint"),
+        ):
+            try:
+                info[key] = _run([adb, "-s", serial, "shell", "getprop", prop], timeout=8)
+            except (OSError, RuntimeError):
+                pass
         return info
     except Exception:
         stop_android(info)
@@ -419,6 +428,7 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
         "udid": udid,
         "runtimeVersion": str(runtime.get("version")),
         "runtimeIdentifier": runtime["identifier"],
+        "buildFingerprint": runtime.get("buildversion"),
     }
 
 

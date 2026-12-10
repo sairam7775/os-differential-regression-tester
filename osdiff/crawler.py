@@ -1,15 +1,15 @@
 """Discover baseline UI states and replay their navigation paths on a candidate.
 
 Each queued path starts with the configured app-state reset. One Appium session
-is reused per phase and discarded after a replay error. Actions store locator
-candidates, ordinals, and bounds; these are not proof of safe live targeting.
-The imported baseline has unresolved locator/safety and reset-evidence gaps.
+is reused per phase and discarded after a replay error. Safe-mode actions verify
+the live control identity before interacting with it.
 See docs/AUTO_DISCOVERY.md and docs/BASELINE_ASSESSMENT.md before changing it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -42,6 +42,15 @@ DEFAULT_IOS_SYSTEM_BUNDLES = {
     "com.apple.mobileslideshow",
     "com.apple.DocumentsApp",
 }
+
+CONTROL_ATTRIBUTES = {
+    "android": ("resource-id", "content-desc", "text", "class", "package"),
+    "ios": ("name", "label", "value", "type"),
+}
+REQUIRED_DENIES = (
+    r"\b(?:pair(?:ing)?|connect(?:ing|ion)?|bluetooth|(?:re)?print(?:ing)?|firmware)\b",
+    r"\b(?:buy|purchase|pay|delete|erase|remove|uninstall|reset)\b",
+)
 
 
 def _truthy(value):
@@ -161,11 +170,31 @@ def _locators(platform, attrs):
 def _danger_reason(text, cfg):
     """Return the first deny-pattern reason; allowKeywords never override a deny."""
     text = str(text or "")
-    for deny in cfg.get("denyKeywords", []):
-        if re.search(deny, text, re.I):
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).replace("_", " ")
+    for deny in (*cfg.get("denyKeywords", []), *REQUIRED_DENIES):
+        if re.search(deny, text, re.I) or re.search(deny, words, re.I):
             return f"blocked_by_keyword:{deny}"
     # allowKeywords are retained only as positive metadata; they never override denies.
     return None
+
+
+def _control_identity(platform, attrs, *, input_field=False):
+    """Hash native identity attributes without adding raw values to traces."""
+    ignored = {"text", "value"} if input_field else set()
+    values = tuple(
+        str(attrs.get(key) or "").strip()
+        for key in CONTROL_ATTRIBUTES[platform] if key not in ignored
+    )
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def _control_danger(platform, attrs, cfg):
+    if platform == "android":
+        resource = str(attrs.get("resource-id") or "").rsplit(":id/", 1)[-1]
+        descriptors = (resource, attrs.get("content-desc"), attrs.get("text"))
+    else:
+        descriptors = (attrs.get("name"), attrs.get("label"), attrs.get("value"))
+    return _danger_reason(" ".join(str(value) for value in descriptors if value), cfg)
 
 
 def _normalize_for_fingerprint(source, cfg):
@@ -214,11 +243,7 @@ def state_fingerprint(source, cfg, context=None):
 
 
 def discover_actions(source, platform, cfg):
-    """Return (safe candidate actions, blocked reasons, input fields) from hierarchy XML.
-    
-    Actions contain kind, label, locator candidates, ordinal, and bounds. Ordinals
-    currently count filtered controls, which can resolve to a different unsafe live
-    control. Read the baseline assessment before trusting automatic clicks."""
+    """Collect control identities and locator candidates for live verification."""
     root = _xml_root(source)
     if root is None:
         return [], [{"label": "(hierarchy)", "reason": "hierarchy_parse_failed"}], []
@@ -230,12 +255,17 @@ def discover_actions(source, platform, cfg):
         attrs = node.attrib
         bounds = _bounds_android(attrs.get("bounds")) if platform == "android" else _bounds_ios(attrs)
         if _is_input(platform, attrs):
+            input_attrs = {key: value for key, value in attrs.items() if key not in {"text", "value"}}
+            label = _label(platform, input_attrs)
             input_nodes.append({
-                "label": _label(platform, attrs),
-                "locators": _locators(platform, attrs),
+                "label": label,
+                "locators": _locators(platform, input_attrs),
+                "controlIdentity": _control_identity(platform, input_attrs, input_field=True),
                 "bounds": bounds,
-                "secure": attrs.get("type") == "XCUIElementTypeSecureTextField" or "password" in _label(platform, attrs).lower(),
+                "secure": attrs.get("type") == "XCUIElementTypeSecureTextField" or "password" in label.lower(),
             })
+            if cfg.get("safeMode", True):
+                continue
         if _is_scrollable(platform, attrs):
             has_scrollable = True
         if not _is_actionable(platform, attrs) or not bounds:
@@ -243,20 +273,23 @@ def discover_actions(source, platform, cfg):
 
         label = _label(platform, attrs)
         locators = _locators(platform, attrs)
-        if not locators and not label:
+        if not locators or (cfg.get("safeMode", True) and all(item["strategy"] == "class_name" for item in locators)):
             blocked.append({"label": "(unidentified control)", "reason": "no_stable_locator"})
             continue
 
-        reason = _danger_reason(label + " " + " ".join(l.get("value", "") for l in locators), cfg)
+        reason = _control_danger(platform, attrs, cfg)
         if cfg.get("safeMode", True) and reason:
             blocked.append({"label": label or "(unnamed)", "reason": reason})
             continue
 
-        primary = locators[0] if locators else {"strategy": "coordinate", "value": ""}
+        primary = locators[0]
         dedupe_base = f"{primary.get('strategy')}|{primary.get('value')}"
         ordinal = seen.get(dedupe_base, 0)
         seen[dedupe_base] = ordinal + 1
-        actions.append({"kind": "tap", "label": label or "(unnamed)", "locators": locators, "ordinal": ordinal, "bounds": bounds})
+        actions.append({
+            "kind": "tap", "label": label or "(unnamed)", "locators": locators,
+            "ordinal": ordinal, "bounds": bounds, "controlIdentity": _control_identity(platform, attrs),
+        })
 
     if has_scrollable and cfg.get("enableScrolling", True):
         actions.append({"kind": "scroll_down", "label": "Scroll down"})
@@ -291,10 +324,7 @@ def _find_elements(driver, locator):
 
 
 def _find_for_action(driver, action):
-    """Try locator candidates using one stored ordinal across their full live match sets.
-    
-    Missing occurrences return None. Filtered-vs-live ordinals and fallback match-set
-    differences remain a confirmed safe-mode targeting defect."""
+    """Resolve a locator by its ordinal when unsafe mode is explicitly selected."""
     ordinal = int(action.get("ordinal", 0))
     for locator in action.get("locators", []):
         matches = _find_elements(driver, locator)
@@ -303,11 +333,41 @@ def _find_for_action(driver, action):
     return None
 
 
-def _tap(driver, platform, action):
-    """Try element click, native gesture, then coordinates only when no locators were recorded.
-    
-    The resolved element is not rechecked against safety policy here. Gesture
-    fallback can retry after a click exception; avoid interpreting this as idempotent."""
+def _verified_control(driver, platform, action, cfg, *, input_field=False):
+    """Resolve one live control with the recorded identity and a safe, actionable state."""
+    expected = action.get("controlIdentity")
+    if not expected:
+        return None
+    for locator in action["locators"]:
+        if locator["strategy"] == "class_name":
+            continue
+        matches = []
+        for element in _find_elements(driver, locator):
+            attrs = {key: element.get_attribute(key) for key in CONTROL_ATTRIBUTES[platform]}
+            if _control_identity(platform, attrs, input_field=input_field) == expected:
+                matches.append((element, attrs))
+        if len(matches) > 1:
+            return None
+        if len(matches) == 1:
+            element, attrs = matches[0]
+            if not input_field and platform == "android" and not _truthy(element.get_attribute("clickable")):
+                return None
+            if (not element.is_enabled() or not element.is_displayed()
+                    or _control_danger(platform, attrs, cfg)):
+                return None
+            return element
+    return None
+
+
+def _tap(driver, platform, action, cfg):
+    """Click a verified safe-mode control once, or use legacy targeting in unsafe mode."""
+    if cfg.get("safeMode", True):
+        element = _verified_control(driver, platform, action, cfg)
+        if element is None:
+            raise RuntimeError("Could not verify a unique, safe live control")
+        element.click()
+        return
+
     element = _find_for_action(driver, action)
     if element is not None:
         try:
@@ -344,10 +404,10 @@ def _scroll(driver, platform):
     driver.swipe(x, int(size["height"] * 0.78), x, int(size["height"] * 0.25), 450)
 
 
-def execute_action(driver, platform, action, settle_seconds=0.5):
+def execute_action(driver, platform, action, settle_seconds=0.5, *, cfg=None):
     """Execute a tap/down-scroll and sleep for stabilization; foreground checking belongs to replay."""
     if action["kind"] == "tap":
-        _tap(driver, platform, action)
+        _tap(driver, platform, action, cfg or {})
     elif action["kind"] == "scroll_down":
         _scroll(driver, platform)
     else:
@@ -367,8 +427,7 @@ def _input_value(rule):
 def fill_known_inputs(driver, platform, source, cfg):
     """Fill recognized fields and return metadata plus blocked reasons without storing input values.
     
-    Duplicate fields currently use ordinal zero; failed clearing is ignored. Inline
-    rule values also need complete redaction coverage before production use."""
+    Safe mode verifies the live field identity before entering test data."""
     _, _, inputs = discover_actions(source, platform, cfg)
     rules = cfg.get("autoInputRules", [])
     filled, blocked = [], []
@@ -382,15 +441,13 @@ def fill_known_inputs(driver, platform, source, cfg):
         if value in (None, ""):
             blocked.append({"label": haystack or "(input)", "reason": f"missing_input_value:{rule.get('env','inline')}"})
             continue
-        element = _find_for_action(driver, {"locators": field.get("locators", []), "ordinal": 0})
-        if element is None:
-            blocked.append({"label": haystack or "(input)", "reason": "input_not_found"})
-            continue
         try:
-            try:
-                element.clear()
-            except Exception:
-                pass
+            element = (_verified_control(driver, platform, field, cfg, input_field=True)
+                       if cfg.get("safeMode", True) else _find_for_action(driver, field))
+            if element is None:
+                blocked.append({"label": haystack or "(input)", "reason": "input_not_verified"})
+                continue
+            element.clear()
             element.send_keys(str(value))
             filled.append({"label": haystack or "(input)", "source": rule.get("env", "inline")})
         except Exception as exc:
@@ -598,7 +655,7 @@ def replay_path(server_url, runtime, platform, path_actions, cfg, driver=None):
                 "durationSeconds": 0.0, "inputsFilled": filled, "blockedInputs": blocked_inputs,
             }
             try:
-                execute_action(driver, platform, action, settle)
+                execute_action(driver, platform, action, settle, cfg=cfg)
                 _assert_allowed_foreground(driver, platform, runtime, cfg)
                 rec["status"] = "passed"
             except Exception as exc:
@@ -660,6 +717,10 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
                 server_url, runtime, platform, path_actions, cfg, driver=driver
             )
             graph["deterministicReset"] = graph["deterministicReset"] and deterministic
+            graph["blockedInputs"].extend(
+                {"pathAttempt": attempted_paths, "step": action["index"], **item}
+                for action in trace for item in action.get("blockedInputs", [])
+            )
             if used_driver is None:
                 graph["replayFailures"].append({"path": path_actions, "error": replay_error, "trace": trace})
                 _close_driver(driver)
@@ -719,7 +780,7 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
     incomplete = any([
         graph["limitReached"], graph["depthFrontierReached"], graph["blockedInputs"],
         graph["blockedActions"], graph["replayFailures"],
-        (not graph["deterministicReset"] and attempted_paths > 1),
+        not graph["deterministicReset"], not visited,
     ])
     graph["coverageStatus"] = "PARTIAL" if incomplete else "COMPLETE_WITHIN_POLICY"
     graph["resetIsolationStatus"] = "DETERMINISTIC" if graph["deterministicReset"] else "NON_DETERMINISTIC"
@@ -746,12 +807,8 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
 
 
 def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_root, cfg):
-    """Replay baseline screen paths and capture candidate artifacts under baseline checkpoint names.
-    
-    reproducedScreens counts captures, not confirmed equivalent destinations. Failed
-    paths are retained separately; the returned reset flag is not fully propagated
-    by coverage_summary in this baseline."""
-    reproduced, failures = 0, []
+    """Replay baseline paths and retain candidate reset, capture, and input evidence."""
+    reproduced, failures, input_blockers = 0, [], []
     driver = None
     deterministic_all = True
     try:
@@ -764,6 +821,10 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
                 server_url, runtime, platform, path_actions, cfg, driver=driver
             )
             deterministic_all = deterministic_all and deterministic
+            input_blockers.extend(
+                {"checkpoint": checkpoint, "step": action["index"], **item}
+                for action in trace for item in action.get("blockedInputs", [])
+            )
             if used_driver is None:
                 failures.append({"checkpoint": checkpoint, "error": error, "path": path_actions, "trace": trace})
                 _close_driver(driver)
@@ -773,6 +834,7 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
             time.sleep(float(cfg.get("settleSeconds", 0.6)))
             source = driver.page_source or ""
             filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg)
+            input_blockers.extend({"checkpoint": checkpoint, **item} for item in blocked_inputs)
             if filled:
                 time.sleep(float(cfg.get("afterInputSettleSeconds", 0.3)))
                 source = driver.page_source or ""
@@ -796,7 +858,7 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
         "platform": platform, "mode": "candidate_replay",
         "baselineScreens": len(baseline_graph.get("screens", [])),
         "reproducedScreens": reproduced, "failedPaths": failures,
-        "deterministicReset": deterministic_all,
+        "deterministicReset": bool(reproduced) and deterministic_all, "blockedInputs": input_blockers,
     }
     out_root = private_dir(out_root)
     write_json(out_root / "auto-crawl-replay.json", result)
@@ -815,21 +877,44 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
 
 
 def coverage_summary(baseline_graph, candidate_replay):
-    """Combine discovery/replay counts for reporting using baseline coverage and reset status.
-    
-    Candidate path failures are regression evidence. Candidate non-deterministic
-    resets and blocked inputs still need to affect validity during stabilization."""
+    """Require complete discovery, replay, and verified reset isolation on both targets."""
+    baseline_count = int(baseline_graph.get("discoveredScreens", 0))
+    candidate_count = int(candidate_replay.get("reproducedScreens", 0))
+    candidate_failures = len(candidate_replay.get("failedPaths", []))
+    baseline_reset = baseline_graph.get("resetIsolationStatus", "UNKNOWN")
+    if baseline_graph.get("deterministicReset") is False:
+        baseline_reset = "NON_DETERMINISTIC"
+    candidate_reset = {
+        True: "DETERMINISTIC", False: "NON_DETERMINISTIC",
+    }.get(candidate_replay.get("deterministicReset"), "UNKNOWN")
+    reset_statuses = {baseline_reset, candidate_reset}
+    reset_status = ("NON_DETERMINISTIC" if "NON_DETERMINISTIC" in reset_statuses
+                    else "DETERMINISTIC" if reset_statuses == {"DETERMINISTIC"} else "UNKNOWN")
+    candidate_blockers = len(candidate_replay.get("blockedInputs", []))
+    baseline_incomplete = any(baseline_graph.get(key) for key in (
+        "blockedInputs", "blockedActions", "replayFailures", "actionsTruncated",
+        "depthFrontierReached", "limitReached", "queueRemaining",
+    ))
+    complete = (
+        baseline_graph.get("coverageStatus") == "COMPLETE_WITHIN_POLICY"
+        and baseline_count > 0 and candidate_count == baseline_count
+        and not baseline_incomplete and not candidate_failures and not candidate_blockers
+        and reset_status == "DETERMINISTIC"
+    )
     return {
         "mode": "automatic",
-        "discoveredBaselineScreens": int(baseline_graph.get("discoveredScreens", 0)),
-        "candidateScreensReproduced": int(candidate_replay.get("reproducedScreens", 0)),
-        "candidatePathFailures": len(candidate_replay.get("failedPaths", [])),
+        "discoveredBaselineScreens": baseline_count,
+        "candidateScreensReproduced": candidate_count,
+        "candidatePathFailures": candidate_failures,
         "baselineReplayFailures": len(baseline_graph.get("replayFailures", [])),
         "blockedUnsafeActions": len(baseline_graph.get("blockedActions", [])),
         "blockedInputs": len(baseline_graph.get("blockedInputs", [])),
         "actionsTruncated": int(baseline_graph.get("actionsTruncated", 0)),
-        "coverageStatus": baseline_graph.get("coverageStatus", "PARTIAL"),
-        "resetIsolationStatus": baseline_graph.get("resetIsolationStatus", "UNKNOWN"),
+        "candidateBlockedInputs": candidate_blockers,
+        "coverageStatus": "COMPLETE_WITHIN_POLICY" if complete else "PARTIAL",
+        "resetIsolationStatus": reset_status,
+        "baselineResetIsolationStatus": baseline_reset,
+        "candidateResetIsolationStatus": candidate_reset,
         "depthFrontierReached": bool(baseline_graph.get("depthFrontierReached")),
         "limitReached": bool(baseline_graph.get("limitReached")),
         "coverageNote": baseline_graph.get("coverageNote"),

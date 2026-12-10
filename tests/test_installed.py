@@ -195,6 +195,62 @@ class InstalledComparisonTests(unittest.TestCase):
         self.assertEqual(status, 3)
         self.assertFalse(list(self.root.glob("runs/*/android/baseline/*/*/state.json")))
 
+    def test_failed_termination_cannot_pass_a_relaunch_scenario(self):
+        scenario = json.loads(self.scenario.read_text())
+        scenario["steps"][:0] = [
+            {"type": step, "appId": "${APP_ID}"} for step in ("terminate_app", "activate_app")
+        ]
+        self.scenario.write_text(json.dumps(scenario))
+        terminate = self.driver.terminate_app
+        failures = []
+
+        def stop(app_id):
+            if app_id == CANDIDATE and not failures:
+                failures.append(app_id)
+                return False
+            return terminate(app_id)
+
+        with patch.object(self.driver, "terminate_app", side_effect=stop):
+            self.assertEqual(self.run_cli()[0], 2)
+        candidate, = json.loads(next(self.root.glob("runs/*/android/candidate/run-summary.json")).read_text())
+        self.assertEqual([(row["type"], row["status"]) for row in candidate["actions"]], [("terminate_app", "failed")])
+
+    def test_reports_existing_comparison_after_quit_fails(self):
+        self.driver.changed = True
+        with patch.object(self.driver, "quit", side_effect=OSError(DEVICE)):
+            self.assertEqual(self.run_cli()[0], 3)
+        report = next(self.root.glob("runs/*/report"))
+        summary = json.loads((report / "summary.json").read_text())
+        rows = json.loads((report / "comparison.json").read_text())
+        finding = next(row for row in rows if row["checkpoint"] == "home")
+        self.assertEqual(summary["overallStatus"], "INVALID")
+        self.assertEqual(finding["comparisonStatus"], "FAIL")
+        self.assertTrue((report / finding["images"]["comparison"]).is_file())
+        self.assertIn(["appium_session_cleanup_failed: OSError"], [row["reasons"] for row in rows])
+        self.assertNotIn(DEVICE, (report / "comparison.json").read_text())
+        self.assertIn(b"/Subtype /Image", (report / "test-details.pdf").read_bytes())
+
+    def test_bad_candidate_capture_preserves_baseline_image_and_marks_evidence_invalid(self):
+        save = self.driver.save_screenshot
+
+        def corrupt(path):
+            if self.driver.foreground == CANDIDATE:
+                Path(path).write_bytes(b"invalid image")
+                return True
+            return save(path)
+
+        with patch.object(self.driver, "save_screenshot", side_effect=corrupt):
+            self.assertEqual(self.run_cli()[0], 3)
+        report = next(self.root.glob("runs/*/report"))
+        rows = json.loads((report / "comparison.json").read_text())
+        checkpoint = next(row for row in rows if row["checkpoint"] == "home")
+        self.assertEqual(checkpoint["comparisonStatus"], "INVALID")
+        self.assertIn("candidate_evidence_unavailable", checkpoint["reasons"])
+        self.assertTrue((report / checkpoint["images"]["baseline"]).is_file())
+        self.assertNotIn("candidate", checkpoint["images"])
+        self.assertIn(checkpoint["images"]["baseline"], (report / "index.html").read_text())
+        self.assertIn(b"/Subtype /Image", (report / "test-details.pdf").read_bytes())
+
     def test_detects_native_text_change_with_identical_screenshots(self):
         self.driver.changed_label = True
         status, _ = self.run_cli()

@@ -86,10 +86,10 @@ def virtual_device_details(platform, info, model):
         details["osVersion"] = info.get("runtimeVersion")
     else:
         details["apiLevel"] = info.get("actualApiLevel")
-        if adb := devices.adb_path():
-            details["osVersion"] = _run_optional(
-                [adb, "-s", info["udid"], "shell", "getprop", "ro.build.version.release"]
-            )
+        details["osVersion"] = info.get("osVersion")
+    for field in ("securityPatch", "buildFingerprint"):
+        if info.get(field):
+            details[field] = info[field]
     return details
 
 
