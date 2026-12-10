@@ -26,11 +26,11 @@ includes transient PID, so relaunch may create duplicate state identities.
 Fingerprinting also precedes input filling while capture can follow filling;
 these identities/artifacts need alignment during stabilization.
 
-Tap actions contain label, ordered locator candidates, ordinal, and bounds.
-Ordinals are counted after safety filtering, while replay indexes unfiltered
-live locator matches. This can select Print for a retained Settings action when
-they share an ID. Fallback locators may have different match sets. Do not regard
-the action record or keyword check as proof of safe live resolution.
+Tap actions record a label, locator candidates, ordinal, bounds, and a digest of
+native element attributes. In safe mode, replay requires a unique match for the
+recorded identity and checks that the live element is enabled, visible, and
+allowed by the deny policy. Unverified controls fail the path. A click error
+ends the action. Ordinal and coordinate targeting are available in unsafe mode.
 
 The graph retains first-seen paths and queued `from` edges; it does not reliably
 record edge destinations or duplicate-state outcomes. Candidate `reproducedScreens`
@@ -39,15 +39,10 @@ fingerprints are stored as metadata and not directly enforced by comparison.
 
 ## Policy and incomplete coverage
 
-Deny patterns win over allowed words. Blocked controls and unresolved inputs at
-discovered states, action truncation, baseline replay failure, depth/queue/screen/
-path limits, parse failure, and branched non-deterministic baseline reset force
-PARTIAL. Partial coverage is supplied to the report and yields INVALID/exit 3.
-
-Current intermediate replay input blockers and candidate input/reset evidence are
-not fully promoted into validity. Candidate missing checkpoints can score as
-regressions, but that does not repair incomplete baseline evidence. Positive
-coverage claims must address both sides and all explored/blocked/frontier actions.
+Deny patterns win over allowed words. Blocked controls, unresolved inputs during
+either phase, action truncation, replay failures, missing candidate captures,
+exhausted limits, and unverified or non-deterministic resets yield `PARTIAL`.
+Partial coverage yields `INVALID` and exit code `3`.
 
 ## Supported surface and limitations
 

@@ -32,10 +32,13 @@ inference; --app-package/--app-activity/--bundle-id are only applied inside that
 --app override path in the current code. Without --app, edit JSON app identity.
 --baseline-os/--candidate-os override virtual API/runtime values; --device-type
 overrides the iOS simulator profile. Run mode uses config plus explicit scenario files.
+Both virtual commands require evidence of a difference in the booted OS targets.
+Equal or unverified OS identity blocks comparison and saves an INVALID report.
 
 The dashboard enables `strictScenarioEvidence` on virtual targets. In that mode
 an assertion failure, a continued action failure, or an unreadable capture fails
 the scenario. Scripted comparisons of already installed apps also use these checks.
+Strict `terminate_app` steps verify that the process stopped before continuing.
 
 Values are loosely validated dictionaries. Choose positive limits, non-negative
 seconds, 0..1 comparison fractions, valid regexes, and trusted path/identifier strings;
@@ -149,8 +152,8 @@ failed clears, encoded secrets, and inline-value redaction need stabilization.
 | android_clear_data | Serial-specific pm clear, then activate | Android target data/permission isolation; binary unchanged |
 | ios_simulator_reinstall | simctl uninstall/install supplied .app | Virtual iOS only; never physical market binaries |
 | reset_command | Argument-array subprocess; zero exit treated deterministic | Explicit safe operator hook preserving market binary |
-| relaunch | Terminate/activate only; non-deterministic | Real iOS fallback with honest partial coverage |
-| driver | No deterministic reused-session reset proof | Compatibility path; do not claim branched complete coverage |
+| relaunch | Terminate and activate the process | Real iOS fallback with partial automatic coverage |
+| driver | Reuse the driver session | Compatibility path with partial automatic coverage |
 
 Normal market runtime prevents binary supply; helpers still need explicit mode
 authorization. Android clear does not reset external hardware/server state.

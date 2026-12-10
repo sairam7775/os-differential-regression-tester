@@ -74,9 +74,9 @@ The original attempt had 14 passing methods and three error entries, not a green
 
 The tests use temporary artifacts/mocks and do not validate physical devices,
 signing, real Appium transport, printer safety, or simulator runtime behavior.
-Global Appium/Selenium stubs currently create import-order coupling; run modules
-individually while stabilizing them. An imported fake options class does not
-verify serialization by the real installed client.
+The stabilized suite uses real Appium option classes and scoped mocks for driver
+construction. All seven modules pass individually. Current review fixes passed
+79 tests in the project virtual environment with zero failures, errors, or skips.
 
 The documentation update verified unchanged executable ASTs in all 11 Python
 files, added 135 top-level function contract docstrings, preserved runtime

@@ -33,6 +33,7 @@ report. The scenario runner relaunches each target while preserving app data.
 | Locally started Appium process/log | CLI start/stop helpers | Command-level finally calls stop; startup-failure cleanup needs hardening |
 | Virtual emulator process/simulator | `devices` handle and CLI phase | Stop in phase finally; Android preparation errors attempt cleanup |
 | Scenario Appium session | `run_scenario` | Best-effort quit in finally |
+| Shared preinstalled-app session | Scripted installed-app runner | Quit after captures and report cleanup errors alongside the available evidence |
 | Discovery/replay Appium session | Crawl/replay phase | Reuse per phase; close/recreate after replay failure; close at phase exit |
 | Run lock | CLI `main` | Non-blocking OS file lock for comparison commands, released when its descriptor closes |
 | Artifacts | Local run directory | Retention deletes old directories only when enabled |
@@ -72,11 +73,10 @@ Sign-off requires an unchanged matched app build, verified OS difference, valid
 baseline evidence, deterministic branched reset on both devices, valid artifacts,
 no unexplored/blocked/failed coverage, and no High/Critical regression.
 
-The implementation already invalidates explicit baseline replay failures, blocked
-actions/input at discovered states, truncation, exhausted limits, malformed XML,
-and supplied partial coverage. It does not yet enforce every prerequisite:
-malformed JSON, failed baseline assertions, intermediate replay inputs, candidate
-reset evidence and post-run app identity need stabilization.
+The validity gates cover blocked inputs on both devices, candidate reset
+evidence, replay failures, exhausted limits, and malformed or missing captures.
+Remaining gaps include malformed JSON summaries, non-strict baseline assertions,
+and post-run market app identity.
 
 ## Privacy
 

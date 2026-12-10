@@ -43,9 +43,9 @@ See the baseline assessment for remaining post-run app identity limitations.
 | Physical iOS | `relaunch` | Process only; data is not cleared and reset is non-deterministic |
 | iOS with external hook | `reset_command` | Operator-defined data reset; trusted on exit zero |
 
-Relaunch-only branched baseline exploration is partial. App-data reset does not
-reset printer/Bluetooth/server/account state. Current coverage summary uses only
-baseline isolation; candidate reset evidence must be incorporated during stabilization.
+Relaunch-only automatic coverage is partial. Complete automatic coverage requires
+deterministic reset evidence on both devices. App-data reset affects only app
+state on the phone.
 
 A hook is configured as an argument array, not shell text:
 
@@ -61,10 +61,13 @@ The executable must exist and must preserve the store binary. `{udid}` and
 
 Keep safe mode enabled for INSTAX and other companion apps. Pairing, connections,
 Bluetooth, printing/reprinting, firmware, payments, and destructive actions are
-intended deny targets. A confirmed filtered-ordinal/live-locator defect means
-keyword filtering alone is insufficient; fix resolution before hardware validation.
-Use separately reviewed controlled scenarios for hardware operations, never an
-automatic safe-mode crawl. Explicit scenario mode has no crawler deny filter.
+excluded by policy. Safe-mode replay checks the live target before clicking.
+Review explicit scenarios separately for hardware operations.
+
+Scripted Android `market-run` uses the selected launch activity on each device.
+`--app-activity` overrides the launcher activity discovered for the installed
+app. Appium starts the requested component and checks that the app is foreground.
+[UiAutomator2 activity launch](https://github.com/appium/appium-uiautomator2-driver#mobile-startactivity)
 
 Only the primary device ID in persisted provenance is masked/hashed. Raw installer
 output is dropped there; traces and errors still need sanitization. POSIX private

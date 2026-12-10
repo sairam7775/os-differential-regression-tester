@@ -74,6 +74,8 @@ This is a list of scenario records, not one summary dictionary. Scenario executi
 records `scenario`, `status`, `error`, `actions`, `checkpointsCaptured`,
 `completedSteps`, and optional `traceback`. Checkpoint assertions are in state.json,
 not copied into the action list. Continue-on-failure can leave status passed.
+When checkpoint evidence is unusable, `captureFailedCheckpoint` identifies the
+affected step and the report marks the comparison `INVALID`.
 
 Automatic summaries contain one `auto_crawl` entry with platform/status/error,
 an empty actions list, and a `crawler` count/coverage object. Baseline status means
@@ -98,9 +100,9 @@ Malformed/missing/incomplete summary handling needs further fail-closed checks.
 | `deterministicReset`, `resetIsolationStatus` | Aggregate baseline reset evidence |
 | `coverageStatus`, `coverageNote` | COMPLETE_WITHIN_POLICY/PARTIAL plus scope statement |
 
-Actions contain `kind` (tap/scroll_down), `label`, and for taps `locators`,
-`ordinal`, `bounds`. Bounds store x/y/width/height. Locator candidates contain
-strategy/value. These records are replay hints, not verified safe-control identities.
+Actions contain `kind` (tap/scroll_down) and `label`. A tap also has `locators`,
+`ordinal`, `bounds` (x/y/width/height), and `controlIdentity`, a digest of native
+element attributes. Safe-mode replay checks the live element against the digest.
 Input results store label/source or label/reason, not intended input values, but
 labels and errors can still reveal sensitive content.
 
@@ -108,18 +110,20 @@ Trace entries contain `index`, `action`, `status`, `durationSeconds`, `inputsFil
 `blockedInputs`, and an error when failed. The trace can be incomplete on failure.
 
 `auto-crawl-replay.json` contains platform/mode, `baselineScreens`,
-`reproducedScreens`, `failedPaths`, and `deterministicReset`. Failed paths store
-checkpoint/error/path/trace. Reproduced counts captures rather than matched screens.
+`reproducedScreens`, `failedPaths`, `deterministicReset`, and `blockedInputs`.
+Input blockers include the checkpoint and, for intermediate actions, the step
+index. Failed paths store checkpoint/error/path/trace. The reproduced count
+reflects captured checkpoints.
 
 ## Coverage and provenance
 
-coverage.json maps platform to automatic counts: discoveredBaselineScreens,
-candidateScreensReproduced, candidatePathFailures, baselineReplayFailures,
-blockedUnsafeActions, blockedInputs, actionsTruncated, depthFrontierReached,
-limitReached, coverageStatus, resetIsolationStatus, coverageNote. It currently
-derives reset/coverage status from baseline only. Intermediate replay blockers
-and candidate reset/input evidence remain incomplete. Blocked-action count also
-includes non-keyword blockers such as truncation/parse failures.
+coverage.json maps each platform to coverage counts and status. `blockedInputs`
+counts baseline input blockers. `candidateBlockedInputs` counts candidate blockers
+at checkpoints and during replay. `baselineResetIsolationStatus` and
+`candidateResetIsolationStatus` feed `resetIsolationStatus`. Complete coverage
+requires both reset statuses to be deterministic and all baseline captures to be
+reproduced without blockers or replay failures. The blocked-action count also
+includes truncation and hierarchy parse failures.
 
 device-provenance.json contains mode=`real-device-market-build`,
 toolInstalledApp=false, baseline/candidate device facts, and validation.
@@ -145,6 +149,8 @@ Compared pairs add hierarchyValid and relative `images.baseline`,
 `images.candidate`, `images.diff`, and `images.comparison` paths. Unpaired rows
 can link available captures. Consumers should resolve image paths relative to
 the report directory using these fields. Older reports used `assets/`.
+An unreadable capture is excluded while usable captures remain linked in the HTML
+and PDF. A session cleanup error is recorded as a separate invalid execution row.
 
 visual contains changedPixelRatio, meanDifference, dimensionChanged,
 baselineSize, candidateSize. Hierarchy differences use multiset signatures;

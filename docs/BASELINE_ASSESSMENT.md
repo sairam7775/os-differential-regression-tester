@@ -91,6 +91,10 @@ commands to comparison dependencies.
    Locator fallback also applies one ordinal to different match sets. Action
    resolution must prove the live target matches the intended control and
    reapply safety before every click and gesture fallback.
+
+   **Status.** Safe-mode replay now checks the live control's identity, enabled
+   state, visibility, and deny policy. Synthetic tests cover shared locators,
+   ambiguous matches, disabled controls, and click errors.
 2. **Critical on Windows: the run-lock liveness probe can kill a process.**
    `_pid_alive` calls `os.kill(pid, 0)`. Python documents that Windows uses
    `TerminateProcess` for signals other than its two console-control signals.
@@ -131,6 +135,10 @@ commands to comparison dependencies.
    counter means a checkpoint was captured, not that the intended screen was
    reached. Record both devices' reset/coverage prerequisites and validate
    replay outcomes independently of cosmetic differences.
+
+   **Status.** Both reset statuses, input blockers, failed paths, and missing
+   candidate captures now gate coverage. Destination equivalence remains a
+   separate limitation.
 7. **High: market identity checks can accept missing OS evidence.**
    A known baseline OS tuple and an empty candidate OS tuple are different, so
    `validate_market_pair` accepts that condition when other fields match.
@@ -156,6 +164,10 @@ commands to comparison dependencies.
    therefore exercise stubs rather than the installed capability classes.
    Scope fakes to individual tests, make each module independently runnable,
    and separately test the real client option serialization.
+
+   **Status.** The tests patch driver construction in individual cases and use
+   the installed Appium and Selenium packages. All seven test modules pass in
+   isolation in the project virtual environment.
 
 ### Priority 2: real-device readiness
 
@@ -185,10 +197,9 @@ commands to comparison dependencies.
 - Scrolling is one whole-window downward swipe, without container identity,
   upward/horizontal traversal, or scroll-end evidence. Back navigation is not
   an automatic action. Webviews and unlabeled/custom controls remain limited.
-- Default comparison hierarchy attributes omit Android `text` and iOS
-  `value`. A text-only synthetic hierarchy change produced ratio zero.
-  Empty but well-formed hierarchies can also count as identical. Track
-  meaningful content and control removals, with explicit dynamic-field rules.
+- Default virtual and automatic comparison attributes omit Android `text` and
+  iOS `value`. Scripted comparisons of installed apps include those attributes.
+  Empty hierarchy documents invalidate the comparison.
 - Timing uses wall-clock time, includes configured sleep, and measures one
   traversal per checkpoint. Use a monotonic timer and report sample/context
   limitations before treating small changes as regressions.
@@ -269,6 +280,5 @@ cd os-differential-regression-tester
 
 Use `docs/QUICKSTART.md` and `docs/REAL_DEVICE_MARKET_MODE.md` for physical-device
 preparation and market-run arguments. Android automatic discovery clears app
-data between paths: use dedicated test devices/accounts. Until the critical
-safe-control finding is fixed, treat this import as a
-review baseline rather than a validated safe-mode release.
+data between paths. Use dedicated test devices and accounts. Physical-device
+and hardware safety validation remains pending.

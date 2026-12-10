@@ -7,18 +7,9 @@ market-installed app on two physical devices; developers do not rebuild that app
 
 ## Current development status
 
-This is the imported hardened baseline, with unresolved safety and validity
-defects. [The baseline assessment](docs/BASELINE_ASSESSMENT.md) records actual
-results, confirmed reproductions, and the prioritized stabilization plan. No
-physical-device, emulator/simulator, or live Appium validation has been performed.
-The local Claude review request is tracked in [PR #1](https://github.com/sairam7775/os-differential-regression-tester/pull/1);
-a running CLI command is not evidence of a completed review.
-
-The baseline test attempt produced 14 passing methods, one test-method error,
-and two discovery errors; 38 test methods exist in source. Pillow was unavailable,
-and the iOS metadata test's partial Appium mock caused an import error.
-Do not describe the full suite as passing. Documentation and comments explain
-current behavior; they do not repair the known issues.
+The review fixes were verified with synthetic artifacts and mocked devices.
+Physical-device release validation is pending. The [baseline assessment](docs/BASELINE_ASSESSMENT.md)
+records historical results, fixes, and remaining validity and privacy gaps.
 
 ## Choose a mode
 
@@ -31,6 +22,7 @@ current behavior; they do not repair the known issues.
 
 Virtual modes use the same configured binary path on both targets; they do not
 independently inspect installed version/build metadata as market mode does.
+Both virtual modes require a verified difference between the booted OS targets.
 iOS execution requires macOS and Xcode. `doctor`, `list-targets`,
 `list-real-devices`, and `open-report` are supporting commands.
 
@@ -134,16 +126,15 @@ app data. A configured external iOS reset command is trusted when it exits zero,
 and must preserve the store binary. Simulator reinstall is a virtual-mode operation.
 
 Baseline discovery records blockers, failures, truncation, and exhausted limits.
-`PARTIAL` automatic coverage makes the report `INVALID`. A branched baseline
-with relaunch-only reset is partial. Current candidate reset/input gaps are
-documented; `COMPLETE_WITHIN_POLICY` is not proof of complete app coverage.
+`PARTIAL` automatic coverage makes the report `INVALID`. Complete coverage
+requires baseline exploration, candidate replay of every retained path, usable
+test inputs, and deterministic reset evidence on both targets.
 
-Safe mode intends to block pairing, Bluetooth connections, printing/reprinting,
-firmware, purchases, and destructive actions. Deny patterns override allowed
-words, but a confirmed shared-locator defect can still target a blocked control.
-Keep safe mode enabled and fix live target resolution before hardware validation.
-Explicit scenarios do not apply crawler deny rules automatically. Never use
-automatic safe mode for printer or other hardware side effects.
+Safe mode checks the live control's identity, visibility, enabled state, and deny
+policy before clicking. An unverified target leaves the path incomplete.
+Pairing, Bluetooth connections, printing/reprinting, firmware, purchases, and
+destructive actions are excluded from automatic safe-mode operation. Review the
+actions in explicit scenarios before running them.
 
 ## Results and artifacts
 
