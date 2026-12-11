@@ -111,6 +111,26 @@ class SlowLaunchApp(AndroidApp):
         return super().page_source
 
 
+class PagerApp(AndroidApp):
+    def activate_app(self, app_id):
+        super().activate_app(app_id)
+        self.page = 1
+
+    @property
+    def page_source(self):
+        return (
+            f'<hierarchy><node package="{self.app_id}" class="androidx.viewpager.widget.ViewPager" '
+            f'resource-id="{self.app_id}:id/helpPager" scrollable="true" bounds="[10,35][90,95]">'
+            f'<node package="{self.app_id}" class="android.widget.TextView" text="Guide {self.page}"/>'
+            '</node></hierarchy>'
+        )
+
+    def swipe(self, start_x, start_y, end_x, end_y, _duration):
+        self.clicked.append((start_x, start_y, end_x, end_y))
+        if start_y == end_y:
+            self.page = min(3, max(1, self.page + (1 if start_x > end_x else -1)))
+
+
 class ScreenMapTests(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
@@ -171,6 +191,36 @@ class ScreenMapTests(unittest.TestCase):
         self.assertIn("Unlock it", graph["error"])
         self.assertFalse(graph["screens"])
         stop.assert_not_called()
+
+    def test_android_pager_maps_pages_in_both_directions_within_the_container(self):
+        driver = PagerApp()
+        graph = self.map(driver)
+        screens = {screen["title"]: screen for screen in graph["screens"]}
+        self.assertEqual(set(screens), {"Guide 1", "Guide 2", "Guide 3"})
+        second = {control["kind"]: control for control in screens["Guide 2"]["controls"]}
+        self.assertEqual(second["swipe_left"]["destination"], screens["Guide 3"]["id"])
+        self.assertEqual(second["swipe_right"]["destination"], screens["Guide 1"]["id"])
+        for start_x, start_y, end_x, end_y in driver.clicked:
+            self.assertEqual(start_y, end_y)
+            self.assertTrue(10 < start_x < 90 and 10 < end_x < 90 and 35 < start_y < 95)
+
+        scenario = screen_map.draft_scenario("pager", graph)
+        scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+        result = runner.run_scenario(
+            "unused", {"udid": "fixture", "screenMapPolicy": self.cfg}, "android", scenario,
+            self.root, session=driver, installed_app_id=driver.app_id,
+        )
+        self.assertEqual(result["status"], "passed")
+
+    def test_old_approved_vertical_gesture_can_still_be_verified_on_a_pager(self):
+        driver = PagerApp()
+        driver.activate_app(driver.app_id)
+        current = screen_map.snapshot(driver, "android", driver.app_id, self.cfg, [])
+        review = {**current.controls[0], "kind": "scroll_down"}
+        screen_map._move(driver, "android", driver.app_id, current, review, self.cfg)
+        start_x, start_y, end_x, end_y = driver.clicked[-1]
+        self.assertEqual(start_x, end_x)
+        self.assertGreater(start_y, end_y)
 
     def test_bounded_map_leaves_frontier_containing_clickables(self):
         driver = AndroidApp()

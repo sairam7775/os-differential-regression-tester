@@ -34,6 +34,9 @@ _IOS_SCROLLS = {"XCUIElementTypeTable", "XCUIElementTypeScrollView", "XCUIElemen
 _IOS_OTHER = {"XCUIElementTypeSwitch", "XCUIElementTypeSlider", "XCUIElementTypePickerWheel",
               "XCUIElementTypeSegmentedControl", "XCUIElementTypeImage"}
 _ANDROID_CHROME = {"com.android.systemui"}
+_ANDROID_HORIZONTAL = {"androidx.viewpager.widget.ViewPager", "android.support.v4.view.ViewPager",
+                       "android.widget.HorizontalScrollView"}
+_GESTURES = {"scroll_down": "Scroll down", "swipe_left": "Swipe left", "swipe_right": "Swipe right"}
 _STATE_ATTRS = ("class", "type", "resource-id", "content-desc", "name", "label", "text", "value",
                 "selected", "checked", "enabled", "clickable", "scrollable")
 _COVERAGE_NOTE = (
@@ -145,10 +148,11 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
     safe_locators = [loc for loc in locators if redact_values(loc["value"], secrets) == loc["value"]]
     if not blocked and kind == "tap" and not safe_locators:
         blocked = "Locator contains a configured private value"
-    if kind == "scroll_down":
-        label = "Scroll down · " + label
+    if kind in _GESTURES:
+        label = _GESTURES[kind] + " · " + label
     return {
         "label": redact_values(label, secrets)[:200], "kind": kind, "bounds": bounds,
+        "role": attrs.get("class") or attrs.get("type"),
         "locators": safe_locators, "identity": crawler._control_identity(platform, attrs),
         "status": "blocked" if blocked else "unexplored", "reason": blocked,
     }
@@ -258,7 +262,9 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         scrollable = crawler._is_scrollable(platform, attrs) if platform == "android" else role in _IOS_SCROLLS
         if scrollable:
             blocked = surface or (None if cfg.get("enableScrolling", True) else "Scrolling is disabled")
-            controls.append(_control(platform, attrs, "scroll_down", cfg, secrets, blocked=blocked))
+            gestures = ("swipe_left", "swipe_right") if role in _ANDROID_HORIZONTAL else ("scroll_down",)
+            for gesture in gestures:
+                controls.append(_control(platform, attrs, gesture, cfg, secrets, blocked=blocked))
         elif surface and re.search(r"WebView|SurfaceView|TextureView|GLSurfaceView|XCUIElementTypeAlert", role):
             controls.append(_control(platform, attrs, "surface", cfg, secrets, blocked=surface))
 
@@ -300,29 +306,39 @@ def _tap(driver, platform, app_id, control, cfg):
     raise MappingBlocked("Live control was missing, ambiguous, disabled, or excluded by policy.")
 
 
-def _scroll(driver, control):
+def _scroll(driver, bounds, kind):
     size = driver.get_window_size()
-    bounds = control["bounds"]
     x0, y0 = max(0, bounds["x"]), max(0, bounds["y"])
     x1 = min(size["width"], bounds["x"] + bounds["width"])
     y1 = min(size["height"], bounds["y"] + bounds["height"])
     if x1 - x0 < 20 or y1 - y0 < 32:
         raise MappingBlocked("Scroll container has no usable visible area.")
+    if kind in {"swipe_left", "swipe_right"}:
+        y = (y0 + y1) // 2
+        left, right = x0 + int((x1 - x0) * .24), x0 + int((x1 - x0) * .76)
+        start, end = (right, left) if kind == "swipe_left" else (left, right)
+        driver.swipe(start, y, end, y, 450)
+        return
     x = (x0 + x1) // 2
     driver.swipe(x, y0 + int((y1 - y0) * .78), x, y0 + int((y1 - y0) * .25), 450)
 
 
 def _move(driver, platform, app_id, current, reviewed, cfg):
+    kind = reviewed["kind"]
+    matching_kinds = {kind}
+    if kind == "scroll_down":
+        # Old approved maps can still replay the recorded vertical gesture on a pager.
+        matching_kinds.add("swipe_left")
     controls = [item for item in current.controls
-                if item["kind"] == reviewed["kind"] and item.get("identity") == reviewed["identity"]]
+                if item["kind"] in matching_kinds and item.get("identity") == reviewed["identity"]]
     if len(controls) != 1 or controls[0]["status"] != "unexplored":
         raise MappingBlocked("Reviewed control could not be verified on this screen.")
     control = controls[0]
     _foreground(driver, platform, app_id)
-    if control["kind"] == "tap":
+    if kind == "tap":
         _tap(driver, platform, app_id, {**control, "locators": reviewed["locators"]}, cfg)
-    elif control["kind"] == "scroll_down":
-        _scroll(driver, control)
+    elif kind in _GESTURES:
+        _scroll(driver, control["bounds"], kind)
     else:
         raise MappingBlocked("The reviewed action is outside the navigation policy.")
     time.sleep(float(cfg.get("settleSeconds", .6)))
