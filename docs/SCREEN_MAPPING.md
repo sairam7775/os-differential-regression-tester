@@ -53,8 +53,9 @@ firmware changes.
 
 An app can have screens that require a prepared account, particular data, a
 feature flag, or hardware. Mapping cannot establish that it has found every
-screen. Native vertical scroll is supported within visible scroll containers.
-Horizontal, custom gesture, and WebView navigation may need explicit scenarios.
+screen. The mapper scrolls within visible native containers. On Android it also
+swipes left and right inside classic ViewPager and horizontal scroll views.
+Other horizontal gestures, custom views, and WebViews may need explicit scenarios.
 Use a prepared test device and review these gaps against your expected screen list.
 
 ## App-specific navigation controls
