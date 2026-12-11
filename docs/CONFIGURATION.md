@@ -100,7 +100,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `crawler.maxActionsPerScreen` | `24` | Cap retained actions after sorting; excess actions are recorded as truncation blockers. |
 | `crawler.maxTotalPaths` | `800` | Limit attempted baseline paths, including duplicates and failures. |
 | `crawler.enableScrolling` | `true` | Queue one whole-window downward swipe when native scrollable content is recognized; no container/back/upward traversal proof. |
-| `crawler.screenMapNavigation` | `{}` when omitted | Additional verified navigation locators by baseline app ID for the dashboard screen map. The deny policy still applies. [Screen mapping](SCREEN_MAPPING.md#app-specific-navigation-controls) |
+| `crawler.screenMapNavigation` | `{}` when omitted | Additional navigation locators by baseline app ID for the screen map. The local config includes the mini Link Photo Booth and Match Test entries. The deny policy still applies. [Screen mapping](SCREEN_MAPPING.md#app-specific-navigation-controls) |
 | `crawler.screenMapLaunchTimeoutSeconds` | `20` when omitted | Time the screen map and approved replay wait after relaunch for the app's native controls. A launch that stays on a splash screen or has no native controls is blocked. |
 | `crawler.settleSeconds` | `0.6` | Fixed waits around launch/action/capture; included in current wall-clock action measurements. |
 | `crawler.afterInputSettleSeconds` | `0.3` | Pause after filling inputs before refreshing source for discovered/candidate checkpoint capture. |

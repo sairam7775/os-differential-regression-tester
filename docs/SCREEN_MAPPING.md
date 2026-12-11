@@ -86,3 +86,8 @@ package or bundle ID. Use a stable accessibility ID or Android resource ID.
 Deny rules still apply. App-specific controls must be unique, enabled, displayed,
 and inside the target app. Existing crawler screen, depth, action, and path limits
 also apply. See [configuration](CONFIGURATION.md) for these settings.
+
+The local config includes the Android mini Link entries for Photo Booth and
+Match Test. On a test device, the mapper can open both entries without approval
+for each tap. Complete the app's permission setup on the test device before
+mapping beyond those prompts. The mapper records the prompt if it appears.
