@@ -1439,7 +1439,7 @@ def map_screens_cmd(args):
     if mapping.get("error"):
         print(mapping["error"])
         return 3
-    print(f"Ready for review. {len(mapping['screens'])} screen(s) mapped.")
+    print(f"Ready for review. {len(mapping['screens'])} screen state(s) mapped.")
     return 0
 
 

@@ -194,9 +194,12 @@ class ScreenMapTests(unittest.TestCase):
 
     def test_android_pager_maps_pages_in_both_directions_within_the_container(self):
         driver = PagerApp()
-        graph = self.map(driver)
+        activity = []
+        graph = screen_map.crawl(driver, "android", driver.app_id, self.root, self.cfg, progress=activity.append)
         screens = {screen["title"]: screen for screen in graph["screens"]}
         self.assertEqual(set(screens), {"Guide 1", "Guide 2", "Guide 3"})
+        self.assertIn("Checking path 1 · Launch", activity)
+        self.assertTrue(any(entry.startswith("Checking path 2 · Launch → Swipe left") for entry in activity))
         second = {control["kind"]: control for control in screens["Guide 2"]["controls"]}
         self.assertEqual(second["swipe_left"]["destination"], screens["Guide 3"]["id"])
         self.assertEqual(second["swipe_right"]["destination"], screens["Guide 1"]["id"])

@@ -459,14 +459,14 @@ function initialiseDashboard() {
     panel.hidden = false;
     byId("review-link").hidden = false;
     byId("map-draft").href = root + "/scenario.json";
-    byId("map-summary").textContent = [map.appId, map.screens.length + " screens", controls.length + " controls",
+    byId("map-summary").textContent = [map.appId, map.screens.length + " screen states", controls.length + " controls",
       gaps.length + " blocked, failed, or unexplored", "Partial coverage"].filter(Boolean).join(" · ");
     byId("map-details").hidden = map.screens.length === 0;
     showMapError(map.error || "");
     if (map.screens.length) {
       const picker = byId("map-screen-select");
       options(picker, map.screens.map(screen => [screen.id, screen.title + " · " + screen.id]),
-        "Choose a discovered screen", map.screens[0].id);
+        "Choose a screen state", map.screens[0].id);
       renderMapScreen(picker.value);
     }
   }

@@ -424,8 +424,8 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
     while queue and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
         path = queue.popleft()
         attempted += 1
-        if attempted % 10 == 0:
-            progress(f"Trying path {attempted}. {len(screens)} screen(s) mapped.")
+        route = " → ".join(["Launch", *(ref["label"] for ref in path)])
+        progress(f"Checking path {attempted} · {route}")
         incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
         try:
             current = _relaunch(driver, platform, app_id, cfg, secrets, activity)
@@ -452,7 +452,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 screens[destination] = screen
                 seen[current.fingerprint] = destination
                 states[destination] = current
-                progress(f"Mapped {len(screens)} screen(s) after {attempted} path attempt(s).")
+                progress(f"Mapped {len(screens)} screen state(s) after {attempted} path attempt(s).")
                 scheduled = 0
                 for index, control in enumerate(current.controls):
                     if control["status"] == "blocked":
