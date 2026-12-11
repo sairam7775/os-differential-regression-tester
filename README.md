@@ -38,10 +38,12 @@ Choose **Android** or **iOS**, select two installed apps on one device, one app
 across two installed virtual OS versions, or a matched store app across two
 physical devices. Select installed apps by name or enter their IDs. Use
 **Check readiness** to diagnose device and app setup.
-Add a scenario to start the comparison, then watch the run log and open the
-results and PDF. The server listens on `127.0.0.1:8765` by default.
+Use **Map app screens** to discover reachable native screens on the baseline,
+review their screenshots and controls, and approve a generated scenario. You can
+also add your own scenario. Follow the run log and open the results and PDF.
+The server listens on `127.0.0.1:8765` by default.
 Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
-[Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard)
+[Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard) · [Screen mapping and approval](docs/SCREEN_MAPPING.md)
 
 ## Install and run locally
 

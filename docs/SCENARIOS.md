@@ -18,6 +18,12 @@ Names/checkpoint IDs become local paths; keep trusted identifiers without absolu
 paths or `..`. Repeated names/IDs can overwrite artifact or summary identity.
 The sample core_navigation IDs are placeholders, not INSTAX app identifiers.
 
+The dashboard can generate a scenario from a [screen map](SCREEN_MAPPING.md).
+Its `screenMap` field contains the native states, control outcomes, paths, and
+coverage gaps. `mapped_relaunch` and `mapped_action` steps execute the approved
+routes. A checkpoint with `mappedScreen` verifies the intended screen before
+capture. The runner verifies approval of the exact generated scenario content.
+
 ## Steps and locators
 
 | Type | Main fields | Behavior |

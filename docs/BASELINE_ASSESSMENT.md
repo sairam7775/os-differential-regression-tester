@@ -150,7 +150,9 @@ commands to comparison dependencies.
 
    **OS evidence update.** Market validation now requires a difference in
    a field known on both devices. A regression test covers missing candidate
-   OS metadata. The other limitations in this finding still apply.
+   OS metadata. Android fingerprint comparison now uses the release, build
+   ID, and incremental build. A different model prefix alone cannot satisfy
+   the gate. The other limitations in this finding still apply.
 8. **High: market reset configuration can select simulator reinstallation.**
    `_prepare_path` accepts `ios_simulator_reinstall` based on platform and
    `appPath`, without an explicit virtual-device/preinstalled check. Normal

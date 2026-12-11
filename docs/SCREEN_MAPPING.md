@@ -1,0 +1,80 @@
+# Map app screens and approve a comparison
+
+Start the [local dashboard](USAGE_PROCEDURE.md#local-dashboard), choose Android
+or iOS, and select a baseline. Use the baseline app on a connected device for
+**Two installed apps** or **Physical devices**. For **Virtual OS versions**, select a
+local APK or Simulator `.app`, its baseline OS, and the image or Simulator model.
+
+1. Choose **Map app screens**. Mapping needs one app and one baseline. You can
+   fill in the candidate afterward. The mapper opens the baseline app and follows
+   native controls it can identify as navigation.
+2. Open **Review map**. Select any screen to see its screenshot, the path from
+   launch, and the controls the app exposed. Select a destination in the control
+   table to see that screen. Review controls listed as blocked, failed, or
+   unexplored. Download **Draft JSON** to inspect all paths and checkpoints.
+3. Finish choosing the comparison targets in **Configure**. Keep the mapped
+   baseline selection. Choose **Approve scenario and start comparison** to run the
+   reviewed paths. The normal readiness checks run first. Physical OS comparisons
+   still need a matching app version and build and a verified OS difference.
+4. Follow **Run activity**, then open the HTML or PDF under **Run results**.
+   Reports show the results from the approved paths and keep the map's coverage
+   marked **PARTIAL**. An incomplete map cannot yield a compatibility PASS.
+
+The dashboard holds the current review while the server is running. Each map
+also saves `scenario.json` and `screens/*.png` under
+`runs/<timestamp>-<token>-screen-map/mapping/`. Approval saves a separate
+`approved-scenario.json` for the exact reviewed scenario. You can reuse that
+approved file in a compatible comparison. An edit to its scenario content
+invalidates the approval. Generated files and screenshots belong in local run
+folders.
+
+## What the map can find
+
+The mapper follows native Android and iOS accessibility hierarchies across apps.
+It works from the launch state available on the selected baseline. It records
+distinct observed UI states, captures a screenshot of each, and records where
+each attempted control leads. Dialogs and scroll positions can produce separate
+states. A control can lead back to an existing state or leave the state unchanged.
+The generated scenario checks paths to newly discovered states and the alternate
+routes it successfully observed.
+
+The mapper relaunches between paths while preserving app data and permissions.
+It checks control identity, foreground app, and the destination screen during
+replay. If a reviewed path fails, the runner records that failure and tries the
+remaining paths. Readable labels and stable locators help distinguish controls.
+The map lists inputs, uncertain controls, known WebViews and custom surfaces,
+and the frontier left by configured limits. It skips input entry, system
+prompts, external apps, and actions such as pairing, printing, purchases, and
+firmware changes.
+
+An app can have screens that require a prepared account, particular data, a
+feature flag, or hardware. Mapping cannot establish that it has found every
+screen. Native vertical scroll is supported within visible scroll containers.
+Horizontal, custom gesture, and WebView navigation may need explicit scenarios.
+Use a prepared test device and review these gaps against your expected screen list.
+
+## App-specific navigation controls
+
+Set `crawler.screenMapNavigation` in a trusted local config for additional
+controls you have confirmed only navigate. Entries are grouped by the baseline
+package or bundle ID. Use a stable accessibility ID or Android resource ID.
+`${APP_ID}` substitutes the target package when the scenario replays.
+
+```json
+{
+  "crawler": {
+    "screenMapNavigation": {
+      "com.example.app": [
+        {"strategy": "id", "value": "${APP_ID}:id/catalog_tab"}
+      ],
+      "org.example.ios": [
+        {"strategy": "accessibility_id", "value": "section-catalog"}
+      ]
+    }
+  }
+}
+```
+
+Deny rules still apply. App-specific controls must be unique, enabled, displayed,
+and inside the target app. Existing crawler screen, depth, action, and path limits
+also apply. See [configuration](CONFIGURATION.md) for these settings.

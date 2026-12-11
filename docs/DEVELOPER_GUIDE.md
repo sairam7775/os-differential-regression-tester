@@ -22,6 +22,7 @@ such as "hardened" or a feature flag in the informational manifest.
 | `osdiff/market.py` | Physical probes, provenance gate, preinstalled runtimes | `probe_*_market_device`, `validate_market_pair`, `market_runtime` |
 | `osdiff/runner.py` | Shared Appium capabilities and explicit scenarios | `_options`, `run_scenario`, `run_target` |
 | `osdiff/crawler.py` | Discovery, reset/replay, native actions, graph artifacts | `crawl_baseline`, `replay_candidate_graph`, `coverage_summary` |
+| `osdiff/screen_map.py` | Baseline screen map, reviewed scenario, guarded replay | `crawl`, `draft_scenario`, `Playback` |
 | `osdiff/compare.py` | Checkpoint/execution comparison and reporting | `compare_platform`, `write_report` |
 | `osdiff/fsutil.py` | Artifact writing, POSIX permissions, masks/redaction | `write_json`, `write_text`, `mask_image_regions` |
 
@@ -77,6 +78,12 @@ signing, real Appium transport, printer safety, or simulator runtime behavior.
 The stabilized suite uses real Appium option classes and scoped mocks for driver
 construction. All seven modules pass individually. Current review fixes passed
 79 tests in the project virtual environment with zero failures, errors, or skips.
+
+The screen mapping change passed 90 tests in the project virtual environment
+with zero failures, errors, or skips. Separate Appium checks used installed
+test apps on an iOS Simulator and Android emulator. The iOS check exercised
+dashboard approval, replay, and PDF output. The Android check saved the map and
+screenshots and paused for review. These checks provide virtual device evidence.
 
 The documentation update verified unchanged executable ASTs in all 11 Python
 files, added 135 top-level function contract docstrings, preserved runtime

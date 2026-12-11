@@ -27,6 +27,9 @@ The candidate preserves those names so comparison can join corresponding paths.
   screenshot in the captures folder without a paired comparison.
 
 Automatic modes add coverage.json; market mode adds device-provenance.json.
+The dashboard [screen map](SCREEN_MAPPING.md) creates a separate `-screen-map`
+run folder with a draft scenario and screenshots. An approved comparison uses
+the reviewed snapshot and includes its partial coverage in `coverage.json`.
 Run timestamps/epochs use local time/time.time respectively, not a guaranteed UTC
 identifier. Durations currently use wall clock and configured settling sleeps.
 

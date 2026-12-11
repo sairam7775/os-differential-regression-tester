@@ -128,8 +128,12 @@ loopback URL. Keep that terminal running while using the dashboard. Add
    phones and choose the store app by name from the baseline phone, or enter
    its ID. Both phones need the same app version and
    build and a verified difference in OS release, build, or patch.
-3. Add one or more local scenario JSON files. Paths may be absolute or relative
-   to the repository. Review the scenario actions before starting a test.
+3. Add one or more local scenario JSON files, or choose **Map app screens** to
+   generate a draft scenario from the baseline. You can review the reached screens,
+   screenshots, controls, and gaps, then approve the generated scenario from the
+   dashboard. [Screen mapping and approval](SCREEN_MAPPING.md)
+   Local scenario paths may be absolute or relative to the repository. Review
+   scenario actions before starting a test.
    All three dashboard workflows use explicit scenarios. The physical workflow
    relaunches the preinstalled apps while preserving app data.
 4. Select **Check readiness** to test device access, installation, native
