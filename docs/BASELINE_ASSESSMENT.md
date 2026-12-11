@@ -94,7 +94,9 @@ commands to comparison dependencies.
 
    **Status.** Safe-mode replay now checks the live control's identity, enabled
    state, visibility, and deny policy. Synthetic tests cover shared locators,
-   ambiguous matches, disabled controls, and click errors.
+   ambiguous matches, disabled controls, and click errors. Android live lookups
+   also account for UiAutomator2 returning `null` for absent resource IDs and
+   accessibility descriptions that it omits from the hierarchy.
 2. **Critical on Windows: the run-lock liveness probe can kill a process.**
    `_pid_alive` calls `os.kill(pid, 0)`. Python documents that Windows uses
    `TerminateProcess` for signals other than its two console-control signals.

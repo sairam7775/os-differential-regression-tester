@@ -39,6 +39,10 @@ The generated scenario checks paths to newly discovered states and the alternate
 routes it successfully observed.
 
 The mapper relaunches between paths while preserving app data and permissions.
+It waits up to 20 seconds by default for the startup screen to clear and native
+controls to appear. A startup timeout blocks that path. If the first launch times
+out, the dashboard reports the reason and disables approval.
+On Android, keep the baseline device unlocked and its screen awake during mapping.
 It checks control identity, foreground app, and the destination screen during
 replay. If a reviewed path fails, the runner records that failure and tries the
 remaining paths. Readable labels and stable locators help distinguish controls.

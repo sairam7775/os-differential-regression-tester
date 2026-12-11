@@ -101,6 +101,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `crawler.maxTotalPaths` | `800` | Limit attempted baseline paths, including duplicates and failures. |
 | `crawler.enableScrolling` | `true` | Queue one whole-window downward swipe when native scrollable content is recognized; no container/back/upward traversal proof. |
 | `crawler.screenMapNavigation` | `{}` when omitted | Additional verified navigation locators by baseline app ID for the dashboard screen map. The deny policy still applies. [Screen mapping](SCREEN_MAPPING.md#app-specific-navigation-controls) |
+| `crawler.screenMapLaunchTimeoutSeconds` | `20` when omitted | Time the screen map and approved replay wait after relaunch for the app's native controls. A launch that stays on a splash screen or has no native controls is blocked. |
 | `crawler.settleSeconds` | `0.6` | Fixed waits around launch/action/capture; included in current wall-clock action measurements. |
 | `crawler.afterInputSettleSeconds` | `0.3` | Pause after filling inputs before refreshing source for discovered/candidate checkpoint capture. |
 | `crawler.denyKeywords` | array (21 entries); see shipped JSON | Case-insensitive Python regexes checked against selected labels/locator values; deny takes precedence over allow metadata. |
