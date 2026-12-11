@@ -189,3 +189,9 @@ same checkout.
 Agent instructions are in [AGENTS.md](AGENTS.md); Claude-specific orientation is in
 [CLAUDE.md](CLAUDE.md). Follow [automatic discovery](docs/AUTO_DISCOVERY.md) and
 [scenario format](docs/SCENARIOS.md) when extending existing behavior.
+
+## Credits
+
+sairam7775 created the OS Differential Regression Tester. OpenAI Codex assisted
+with screen mapping, scenario review, and verification.
+[Creator’s GitHub profile](https://github.com/sairam7775)
