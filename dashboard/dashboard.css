@@ -79,6 +79,7 @@ button:disabled { cursor: default; opacity: .53; }
 .badge[data-status=RUNNING] { background: #e5efff; color: #124da9; }
 .badge[data-status=FAIL], .badge[data-status=ERROR] { background: #fee8eb; color: #9c2342; }
 .badge[data-status=REVIEW], .badge[data-status=INVALID] { background: #fff1d3; color: #7b5008; }
+.badge[data-status=AWAITING_REVIEW] { background: #fff1d3; color: #7b5008; }
 .badge[data-status=READY] { background: #e1f6ea; color: #14663e; }
 .badge[data-status=BLOCKED] { background: #fee8eb; color: #9c2342; }
 .readiness-results { margin: 0 0 12px; }
@@ -92,6 +93,17 @@ button:disabled { cursor: default; opacity: .53; }
 .store-actions, .result-links { display: flex; gap: 7px; flex-wrap: wrap; }
 .results { margin-top: 18px; }
 .results .field { max-width: 600px; }
+.map-detail { display: grid; grid-template-columns: minmax(0, 235px) minmax(0, 1fr); gap: 18px; align-items: start; }
+#map-capture-link { display: block; }
+#map-capture { display: block; max-width: 100%; max-height: 470px; border: 1px solid var(--line); border-radius: 8px; }
+#map-path { font-size: .84rem; margin: 0 0 10px; overflow-wrap: anywhere; }
+.map-table { overflow: auto; max-height: 460px; }
+.map-table table { border-collapse: collapse; width: 100%; text-align: left; font-size: .83rem; }
+.map-table th, .map-table td { border-bottom: 1px solid var(--line); padding: 9px 8px; vertical-align: top; overflow-wrap: anywhere; }
+.map-table th { background: #eef3fa; position: sticky; top: 0; }
+.map-table small { display: block; margin-top: 3px; }
+.map-destination { padding: 0; border: 0; background: transparent; color: #164ba9; text-align: left; text-decoration: underline; }
+#map-error { margin-top: 12px; }
 iframe { display: block; width: 100%; min-height: 620px; border: 1px solid var(--line); background: #fff; border-radius: 7px; margin-top: 12px; }
 :focus-visible { outline: 2px solid #3873e4; outline-offset: 2px; }
 @media (max-width: 850px) { .workspace-grid { grid-template-columns: 1fr; } }
@@ -103,6 +115,7 @@ iframe { display: block; width: 100%; min-height: 620px; border: 1px solid var(-
   .hero { align-items: start; flex-direction: column; }
   .panel { padding: 14px; }
   .modes, .fields { grid-template-columns: 1fr; }
+  .map-detail { grid-template-columns: 1fr; }
   .mode { min-height: 0; }
   .fields > .wide { grid-column: auto; }
 }

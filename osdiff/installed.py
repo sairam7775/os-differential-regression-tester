@@ -11,6 +11,7 @@ from osdiff.compare import DEFAULT_HIERARCHY_ATTRIBUTES
 from osdiff.fsutil import write_json
 from osdiff.report_metadata import installed_details
 from osdiff.runner import _options, run_scenario, webdriver
+from osdiff.screen_map import validate_review
 
 _APP_ID_TOKEN = "${APP_ID}"
 _PATH_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -44,6 +45,7 @@ def load_scenarios(paths, platform):
     asset_names = set()
     for path in paths:
         scenario = json.loads(Path(path).read_text(encoding="utf-8"))
+        validate_review(scenario)
         name = scenario["name"]
         if not _PATH_COMPONENT.fullmatch(name) or name.endswith(".") or name.casefold() in names:
             raise ValueError(f"Invalid or duplicate scenario name: {name!r}")

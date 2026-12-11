@@ -1,0 +1,515 @@
+"""Map reachable native UI states and record guarded scenarios for review."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+from collections import Counter, deque
+from dataclasses import dataclass
+from pathlib import Path
+from xml.etree import ElementTree
+
+from osdiff import crawler
+from osdiff.fsutil import redact_values, write_json
+from osdiff.runner import _launch_installed, _save_verified_screenshot, _stop_installed
+
+_APP = "${APP_ID}"
+_NAVIGATION = re.compile(
+    r"(?:(?:open|show|view|go to) )?(?:home|settings|preferences|about(?: us)?|help(?: center)?|faq|"
+    r"information|info|news|notifications|menu|navigation|back|navigate up|close|cancel|"
+    r"library|gallery|photos|images|history|profile|dashboard|search|browse|explore|favorites|"
+    r"details|overview|tutorial|accessibility|appearance|privacy policy|terms(?: of service| and conditions)?|"
+    r"(?:open source |oss )?licen[cs]es?|legal|advanced|display|general|options)"
+)
+_EXTRA_DENIES = (
+    r"\b(?:agree|accept|allow|confirm|save|apply|add|enable|disable|send|submit|subscribe|checkout|"
+    r"order|upgrade|install|sign\s*(?:in|out|up)|log\s*(?:in|out)|upload|share|sync|shutter|"
+    r"camera|capture|transfer|reprint|payment|disconnect|unpair|finish|done)\b",
+)
+_IOS_TAPS = {"XCUIElementTypeButton", "XCUIElementTypeCell", "XCUIElementTypeLink", "XCUIElementTypeTab"}
+_IOS_SCROLLS = {"XCUIElementTypeTable", "XCUIElementTypeScrollView", "XCUIElementTypeCollectionView"}
+_IOS_OTHER = {"XCUIElementTypeSwitch", "XCUIElementTypeSlider", "XCUIElementTypePickerWheel",
+              "XCUIElementTypeSegmentedControl", "XCUIElementTypeImage"}
+_ANDROID_CHROME = {"com.android.systemui"}
+_STATE_ATTRS = ("class", "type", "resource-id", "content-desc", "name", "label", "text", "value",
+                "selected", "checked", "enabled", "clickable", "scrollable")
+_COVERAGE_NOTE = (
+    "Comparison of reviewed navigation paths from a partial screen map. Relaunch preserves app data. "
+    "Screens outside the observed device state and blocked or unexplored controls remain unverified."
+)
+
+
+class MappingBlocked(RuntimeError):
+    """A navigation or screen check that cannot be verified safely."""
+
+
+@dataclass
+class Snapshot:
+    fingerprint: str
+    markers: dict[str, int]
+    headings: tuple[str, ...]
+    controls: list[dict]
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def scenario_digest(scenario):
+    return _digest({key: value for key, value in scenario.items() if key != "review"})
+
+
+def validate_review(scenario):
+    """Fail before device actions if a generated scenario lacks matching approval."""
+    mapped_step = any(step.get("type") in {"mapped_relaunch", "mapped_action"} or "mappedScreen" in step
+                      for step in scenario.get("steps", []) if isinstance(step, dict))
+    if "screenMap" not in scenario and not mapped_step:
+        return
+    review = scenario.get("review")
+    mapping = scenario.get("screenMap")
+    if (not isinstance(mapping, dict) or mapping.get("version") != 1 or not mapping.get("screens")
+            or not isinstance(review, dict) or review.get("status") != "approved"
+            or review.get("digest") != scenario_digest(scenario)):
+        raise ValueError("Generated scenario needs a matching screen map approval in the dashboard.")
+
+
+def _portable(attrs, app_id):
+    attrs = dict(attrs)
+    if attrs.get("package") == app_id:
+        attrs["package"] = _APP
+    if attrs.get("resource-id", "").startswith(app_id + ":id/"):
+        attrs["resource-id"] = _APP + attrs["resource-id"][len(app_id):]
+    return attrs
+
+
+def _words(value):
+    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", value)
+    return " ".join(re.sub(r"[^\w]+|_", " ", value.lower()).split())
+
+
+def _navigation_label(value):
+    words = _words(value).split()
+    decorations = {"btn", "button", "icon", "tab", "row", "item", "link", "cell", "nav"}
+    while words and words[0] in decorations:
+        words.pop(0)
+    while words and words[-1] in decorations:
+        words.pop()
+    return bool(_NAVIGATION.fullmatch(" ".join(words)))
+
+
+def _labels(platform, attrs):
+    if platform == "ios":
+        return [attrs.get("label", ""), attrs.get("name", ""), attrs.get("value", "")]
+    return [attrs.get("text", ""), attrs.get("content-desc", ""), attrs.get("resource-id", "").rsplit(":id/", 1)[-1]]
+
+
+def _app_policy(cfg, app_id):
+    return {**cfg, "reviewedNavigation": cfg.get("screenMapNavigation", {}).get(app_id, [])}
+
+
+def _denied(labels, cfg):
+    return crawler._danger_reason(" ".join(map(_words, labels)), {
+        "denyKeywords": [*cfg.get("denyKeywords", []), *_EXTRA_DENIES],
+    }) or crawler._danger_reason(" ".join(labels), cfg)
+
+
+def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=()):
+    label = crawler._label(platform, attrs) or "Unnamed control"
+    locators = [locator for locator in crawler._locators(platform, attrs)
+                if locator["strategy"] != "class_name"]
+    bounds = crawler._bounds_android(attrs.get("bounds")) if platform == "android" else crawler._bounds_ios(attrs)
+    labels = _labels(platform, attrs)
+    if kind == "tap" and not blocked:
+        visible_labels = labels[:2] if platform == "android" else labels[:1]
+        navigation_labels = [value for value in visible_labels if value] or labels
+        explicitly_allowed = any(
+            locator["strategy"] in {"id", "accessibility_id"} and locator in cfg.get("reviewedNavigation", [])
+            for locator in locators
+        )
+        if _denied([*labels, *descendants], cfg):
+            blocked = "Action is excluded by the navigation policy"
+        elif not explicitly_allowed and not any(_navigation_label(value) for value in navigation_labels):
+            blocked = "Navigation intent could not be verified"
+        elif not locators:
+            blocked = "No stable locator"
+    if not blocked and (not bounds or attrs.get("enabled") == "false"):
+        blocked = "Control is disabled or outside the visible area"
+    safe_locators = [loc for loc in locators if redact_values(loc["value"], secrets) == loc["value"]]
+    if not blocked and kind == "tap" and not safe_locators:
+        blocked = "Locator contains a configured private value"
+    if kind == "scroll_down":
+        label = "Scroll down · " + label
+    return {
+        "label": redact_values(label, secrets)[:200], "kind": kind, "bounds": bounds,
+        "locators": safe_locators, "identity": crawler._control_identity(platform, attrs),
+        "status": "blocked" if blocked else "unexplored", "reason": blocked,
+    }
+
+
+def _foreground(driver, platform, app_id):
+    context = crawler._foreground_context(driver, platform)
+    if context.get("package" if platform == "android" else "bundleId") != app_id:
+        raise MappingBlocked("Selected app lost the foreground. Check for a system prompt or another app.")
+    activity = context.get("activity") or ""
+    return activity.removeprefix(app_id + ".") if platform == "android" else ""
+
+
+def _nodes(root, platform, app_id):
+    """Track ownership and surfaces without acting on the system or inside opaque views."""
+    ios_apps = sum(node.get("type", node.tag) == "XCUIElementTypeApplication" for node in root.iter())
+    system_overlay = False
+    if platform == "android":
+        packages = {node.get("package") for node in root.iter() if node.get("package")}
+        system_overlay = bool(packages - {app_id} - _ANDROID_CHROME)
+    elif ios_apps > 1:
+        system_overlay = True
+
+    def visit(node, depth, owner, surface):
+        attrs = node.attrib
+        owner = attrs.get("package") or owner
+        if attrs.get("visible") == "false" or attrs.get("displayed") == "false":
+            return
+        role = attrs.get("class") or attrs.get("type") or node.tag
+        if re.search(r"WebView|SurfaceView|TextureView|GLSurfaceView", role):
+            surface = "Web or custom rendered surface"
+        if role == "XCUIElementTypeAlert":
+            surface = "Alert requires review"
+        if platform == "ios" or owner == app_id:
+            yield node, depth, role, surface
+        for child in node:
+            yield from visit(child, depth + 1, owner, surface)
+
+    overlay = "System or external controls are present" if system_overlay else None
+    return visit(root, 0, None, overlay), overlay
+
+
+def snapshot(driver, platform, app_id, cfg, secrets):
+    activity = _foreground(driver, platform, app_id)
+    root = crawler._xml_root(driver.page_source)
+    if root is None:
+        raise MappingBlocked("Native hierarchy could not be read.")
+    if _foreground(driver, platform, app_id) != activity:
+        raise MappingBlocked("App screen changed while the hierarchy was read.")
+    nodes, overlay = _nodes(root, platform, app_id)
+    patterns = [re.compile(pattern) for pattern in cfg.get("fingerprintIgnorePatterns", [])]
+    rows, controls, headings, markers = [], [], [], {}
+    if overlay:
+        controls.append({"kind": "surface", "label": "System or external UI", "status": "blocked", "reason": overlay})
+    if activity:
+        markers[_digest(("activity", activity))] = 3
+
+    for node, depth, role, surface in nodes:
+        attrs = _portable(node.attrib, app_id)
+        if platform == "ios" and role in {"AppiumAUT", "XCUIElementTypeApplication"}:
+            continue
+        input_field = crawler._is_input(platform, attrs) or role in {"XCUIElementTypeTextView", "XCUIElementTypeSearchField"}
+        if input_field:
+            attrs = {key: value for key, value in attrs.items() if key not in {"text", "value"}}
+        values = {}
+        for key in _STATE_ATTRS:
+            if attrs.get(key):
+                value = redact_values(attrs[key], secrets)
+                for pattern in patterns:
+                    value = pattern.sub("<dynamic>", value)
+                values[key] = value
+        rows.append((depth, role, values))
+        nav_state = attrs.get("selected") == "true" or attrs.get("checked") == "true"
+        for key in ("resource-id", "name", "content-desc", "label", "text"):
+            value = values.get(key)
+            if value and not input_field and not surface and "<REDACTED>" not in value:
+                markers[_digest((key, value, nav_state))] = 2 if key == "resource-id" else 1
+        title = values.get("text") or values.get("label") or values.get("name")
+        if title and not input_field and ("Text" in role or "NavigationBar" in role):
+            title_id = attrs.get("resource-id", "").lower()
+            priority = 0 if "title" in title_id or "NavigationBar" in role else 1
+            if title_id.startswith("android:id/action_bar"):
+                priority = 2
+            headings.append((priority, title))
+
+        if input_field:
+            controls.append(_control(platform, attrs, "input", cfg, secrets,
+                                     blocked=surface or "Input requires prepared test data"))
+            continue
+        android_click = platform == "android" and crawler._truthy(attrs.get("clickable"))
+        android_other = platform == "android" and any(crawler._truthy(attrs.get(key)) for key in ("checkable", "long-clickable"))
+        ios_click = platform == "ios" and role in _IOS_TAPS
+        if android_click or ios_click or android_other or role in _IOS_OTHER:
+            blocked = surface
+            if (not (android_click or ios_click) or crawler._truthy(attrs.get("checkable"))):
+                blocked = blocked or "Control may change data or needs a different gesture"
+            descriptors = [label for child in node.iter() if child is not node and not crawler._is_input(platform, child.attrib)
+                           for label in _labels(platform, child.attrib) if label]
+            controls.append(_control(platform, attrs, "tap", cfg, secrets, blocked=blocked, descendants=descriptors))
+
+        scrollable = crawler._is_scrollable(platform, attrs) if platform == "android" else role in _IOS_SCROLLS
+        if scrollable:
+            blocked = surface or (None if cfg.get("enableScrolling", True) else "Scrolling is disabled")
+            controls.append(_control(platform, attrs, "scroll_down", cfg, secrets, blocked=blocked))
+        elif surface and re.search(r"WebView|SurfaceView|TextureView|GLSurfaceView|XCUIElementTypeAlert", role):
+            controls.append(_control(platform, attrs, "surface", cfg, secrets, blocked=surface))
+
+    if not rows:
+        raise MappingBlocked(overlay or "No native hierarchy for the selected app was exposed.")
+    identities = Counter((control["kind"], control.get("identity")) for control in controls)
+    for control in controls:
+        if control["status"] == "unexplored" and identities[(control["kind"], control["identity"])] > 1:
+            control.update(status="blocked", reason="More than one control has the same identity")
+    titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
+    return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls)
+
+
+def _tap(driver, platform, app_id, control, cfg):
+    for locator in control["locators"]:
+        value = locator["value"]
+        if platform == "android" and locator["strategy"] == "id" and value.startswith(_APP + ":id/"):
+            value = app_id + value[len(_APP):]
+        bound = {**locator, "value": value}
+        matches = []
+        for element in crawler._find_elements(driver, bound):
+            attrs = {key: str(element.get_attribute(key) or "") for key in crawler.CONTROL_ATTRIBUTES[platform]}
+            if crawler._control_identity(platform, _portable(attrs, app_id)) == control["identity"]:
+                matches.append((element, attrs))
+        if len(matches) > 1:
+            break
+        if matches:
+            element, attrs = matches[0]
+            if (not element.is_displayed() or not element.is_enabled() or _denied(_labels(platform, attrs), cfg)
+                    or (platform == "android" and not crawler._truthy(element.get_attribute("clickable")))):
+                break
+            _foreground(driver, platform, app_id)
+            element.click()
+            return
+    raise MappingBlocked("Live control was missing, ambiguous, disabled, or excluded by policy.")
+
+
+def _scroll(driver, control):
+    size = driver.get_window_size()
+    bounds = control["bounds"]
+    x0, y0 = max(0, bounds["x"]), max(0, bounds["y"])
+    x1 = min(size["width"], bounds["x"] + bounds["width"])
+    y1 = min(size["height"], bounds["y"] + bounds["height"])
+    if x1 - x0 < 20 or y1 - y0 < 32:
+        raise MappingBlocked("Scroll container has no usable visible area.")
+    x = (x0 + x1) // 2
+    driver.swipe(x, y0 + int((y1 - y0) * .78), x, y0 + int((y1 - y0) * .25), 450)
+
+
+def _move(driver, platform, app_id, current, reviewed, cfg):
+    controls = [item for item in current.controls
+                if item["kind"] == reviewed["kind"] and item.get("identity") == reviewed["identity"]]
+    if len(controls) != 1 or controls[0]["status"] != "unexplored":
+        raise MappingBlocked("Reviewed control could not be verified on this screen.")
+    control = controls[0]
+    _foreground(driver, platform, app_id)
+    if control["kind"] == "tap":
+        _tap(driver, platform, app_id, {**control, "locators": reviewed["locators"]}, cfg)
+    elif control["kind"] == "scroll_down":
+        _scroll(driver, control)
+    else:
+        raise MappingBlocked("The reviewed action is outside the navigation policy.")
+    time.sleep(float(cfg.get("settleSeconds", .6)))
+
+
+def _relaunch(driver, platform, app_id, cfg, activity=None):
+    _stop_installed(driver, app_id)
+    _launch_installed(driver, platform, app_id, activity=activity)
+    time.sleep(float(cfg.get("settleSeconds", .6)))
+
+
+def _screen_spec(current, others):
+    """Pick positive markers that distinguish the screen among observed states."""
+    candidates = set(current.markers)
+    remaining = list(others)
+    chosen = []
+    while remaining and candidates and len(chosen) < 4:
+        marker = max(candidates, key=lambda value: (
+            sum(value not in other.markers for other in remaining), current.markers[value], value,
+        ))
+        if all(marker in other.markers for other in remaining):
+            break
+        chosen.append(marker)
+        remaining = [other for other in remaining if marker in other.markers]
+        candidates.remove(marker)
+    return {"fingerprint": current.fingerprint, "markers": [] if remaining else chosen}
+
+
+def _screen_title(current, others):
+    shared = {title for other in others for title in other.headings}
+    return next((title for title in current.headings if title not in shared), current.headings[0])[:120]
+
+
+def _steps(screens):
+    def journey(path, checkpoint, destination):
+        return [
+            {"type": "mapped_relaunch"},
+            *({"type": "mapped_action", **ref} for ref in path),
+            {"type": "checkpoint", "id": checkpoint, "mappedScreen": destination, "settleSeconds": 0},
+        ]
+
+    steps = []
+    canonical = {tuple((ref["screen"], ref["control"]) for ref in screen["path"]) for screen in screens}
+    for screen in screens:
+        steps.extend(journey(screen["path"], screen["id"], screen["id"]))
+        for index, control in enumerate(screen["controls"]):
+            if not control.get("destination"):
+                continue
+            path = [*screen["path"], {"screen": screen["id"], "control": index, "label": control["label"]}]
+            if tuple((ref["screen"], ref["control"]) for ref in path) not in canonical:
+                steps.extend(journey(path, f"{screen['id']}_control_{index + 1:03d}", control["destination"]))
+    return steps
+
+
+def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print):
+    """Breadth-first exploration with data-preserving relaunch and explicit branch outcomes."""
+    cfg = _app_policy(cfg, app_id)
+    limits = {key: max(1, int(cfg.get(key, default))) for key, default in (
+        ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
+    )}
+    screens, seen, states = {}, {}, {}
+    queue = deque([[]])
+    attempted = 0
+    error = None
+    while queue and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
+        path = queue.popleft()
+        attempted += 1
+        if attempted % 10 == 0:
+            progress(f"Trying path {attempted}. {len(screens)} screen(s) mapped.")
+        incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
+        try:
+            _relaunch(driver, platform, app_id, cfg, activity)
+            current = snapshot(driver, platform, app_id, cfg, secrets)
+            for ref in path:
+                source = screens[ref["screen"]]
+                if current.fingerprint != states[source["id"]].fingerprint:
+                    raise MappingBlocked("Earlier screen changed after relaunch or during navigation.")
+                _move(driver, platform, app_id, current, source["controls"][ref["control"]], cfg)
+                current = snapshot(driver, platform, app_id, cfg, secrets)
+            destination = seen.get(current.fingerprint)
+            if not destination:
+                destination = f"screen_{len(screens) + 1:04d}"
+                capture = f"screens/{destination}.png"
+
+                def confirm_capture():
+                    observed = snapshot(driver, platform, app_id, cfg, secrets)
+                    if observed.fingerprint != current.fingerprint:
+                        raise MappingBlocked("App screen changed while its screenshot was captured.")
+
+                _save_verified_screenshot(driver, out_root / capture, regions, strict=True,
+                                          confirm=confirm_capture)
+                screen = {"id": destination, "path": path,
+                          "capture": capture, "controls": current.controls}
+                screens[destination] = screen
+                seen[current.fingerprint] = destination
+                states[destination] = current
+                progress(f"Mapped {len(screens)} screen(s) after {attempted} path attempt(s).")
+                scheduled = 0
+                for index, control in enumerate(current.controls):
+                    if control["status"] == "blocked":
+                        continue
+                    if len(path) >= limits["maxDepth"] or scheduled >= limits["maxActionsPerScreen"]:
+                        control["reason"] = "Depth or per-screen action limit reached"
+                        continue
+                    scheduled += 1
+                    queue.append([*path, {"screen": destination, "control": index, "label": control["label"]}])
+            if incoming is not None:
+                outcome = "unchanged" if destination == path[-1]["screen"] else "mapped"
+                incoming.update(status=outcome, destination=destination, reason=None)
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, MappingBlocked) else f"Appium action or capture failed ({type(exc).__name__})"
+            if incoming is None:
+                error = reason
+                break
+            incoming.update(status="blocked" if isinstance(exc, MappingBlocked) else "failed", reason=reason)
+
+    for screen in screens.values():
+        for control in screen["controls"]:
+            if control["status"] == "unexplored" and not control.get("reason"):
+                control["reason"] = "Screen or path limit reached"
+        current = states[screen["id"]]
+        others = [other for key, other in states.items() if key != screen["id"]]
+        screen["title"] = _screen_title(current, others)
+        screen["match"] = _screen_spec(current, others)
+    return {
+        "version": 1, "appId": app_id, "platform": platform, "screens": list(screens.values()), "error": error,
+        "coverageStatus": "PARTIAL", "coverageNote": _COVERAGE_NOTE, "attemptedPaths": attempted,
+        "limits": limits, "resetIsolationStatus": "NON_DETERMINISTIC",
+    }
+
+
+def draft_scenario(run_id, mapping):
+    return {
+        "name": "mapped_" + run_id,
+        "description": "Generated from an observed native UI map. Review the paths and coverage before comparison.",
+        "platforms": [mapping["platform"]], "screenMap": mapping,
+        "steps": _steps(mapping["screens"]), "review": {"status": "draft"},
+    }
+
+
+class Playback:
+    """Use the reviewed graph as the source of executable actions and screen checks."""
+
+    def __init__(self, driver, platform, runtime, app_id, scenario):
+        self.driver = driver
+        self.platform = platform
+        mapping = scenario["screenMap"]
+        self.app_id = app_id or runtime.get("appPackage" if platform == "android" else "bundleId") or mapping["appId"]
+        self.cfg = _app_policy(runtime.get("screenMapPolicy", {}), mapping["appId"])
+        self.activity = runtime.get("appActivity")
+        self.secrets = [runtime["udid"], *(os.getenv(name) for name in runtime.get("sensitiveEnvNames", []))]
+        self.screens = {screen["id"]: screen for screen in mapping["screens"]}
+        self.by_fingerprint = {screen["match"]["fingerprint"]: screen["id"] for screen in self.screens.values()}
+
+    def relaunch(self):
+        _relaunch(self.driver, self.platform, self.app_id, self.cfg, self.activity)
+
+    def require_screen(self, screen_id):
+        current = snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
+        exact = self.by_fingerprint.get(current.fingerprint)
+        if exact is None:
+            matches = [screen["id"] for screen in self.screens.values()
+                       if screen["match"]["markers"] and current.markers.keys() >= set(screen["match"]["markers"])]
+        else:
+            matches = [exact]
+        if matches == [screen_id]:
+            return current
+        raise MappingBlocked(f"Could not verify arrival at {screen_id} from the reviewed map.")
+
+    def action(self, step):
+        current = self.require_screen(step["screen"])
+        control = self.screens[step["screen"]]["controls"][step["control"]]
+        if control["status"] not in {"mapped", "unchanged"} or not control.get("destination"):
+            raise MappingBlocked("Only observed actions in the reviewed map can run.")
+        _move(self.driver, self.platform, self.app_id, current, control, self.cfg)
+
+
+def write_coverage(report_root, scenarios, results, *, platforms=None):
+    """Carry precheck gaps into the eventual comparison verdict and reports."""
+    coverage = {}
+    for scenario in scenarios:
+        mapping = scenario.get("screenMap")
+        if not mapping or (platforms is not None and mapping["platform"] not in platforms):
+            continue
+        platform = mapping["platform"]
+        item = coverage.setdefault(platform, {
+            "mode": "reviewed_screen_map", "coverageStatus": "PARTIAL", "coverageNote": _COVERAGE_NOTE,
+            "resetIsolationStatus": "NON_DETERMINISTIC", "discoveredBaselineScreens": 0,
+            "candidateScreensReproduced": 0, "candidatePathFailures": 0, "blockedUnsafeActions": 0,
+            "blockedInputs": 0, "baselineReplayFailures": 0, "unexploredActions": 0,
+        })
+        screens = mapping["screens"]
+        controls = [control for screen in screens for control in screen["controls"]]
+        captures = {row["checkpoint"] for row in results if row.get("platform") == platform
+                    and row.get("scenario") == scenario["name"] and row.get("images", {}).get("candidate")}
+        item["discoveredBaselineScreens"] += len(screens)
+        item["candidateScreensReproduced"] += sum(screen["id"] in captures for screen in screens)
+        item["candidatePathFailures"] += sum(step["id"] not in captures for step in scenario["steps"] if step["type"] == "checkpoint")
+        item["blockedUnsafeActions"] += sum(control["status"] == "blocked" and control["kind"] != "input" for control in controls)
+        item["blockedInputs"] += sum(control["kind"] == "input" for control in controls)
+        item["baselineReplayFailures"] += sum(control["status"] == "failed" for control in controls)
+        item["unexploredActions"] += sum(control["status"] == "unexplored" for control in controls)
+    if coverage:
+        write_json(Path(report_root) / "coverage.json", coverage)
+    return coverage or None

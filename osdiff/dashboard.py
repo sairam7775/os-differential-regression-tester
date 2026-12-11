@@ -22,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 from osdiff import app_catalog, devices
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
+from osdiff.screen_map import scenario_digest, validate_review
 
 _EVIDENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}(?:-[a-z-]+)?")
@@ -156,7 +157,7 @@ def _target(spec, key, candidates, *, physical=False):
     return selected
 
 
-def _configure_virtual(spec, platform_name, choices, cfg, root):
+def _configure_virtual(spec, platform_name, choices, cfg, root, *, baseline_only=False):
     platform_cfg = cfg[platform_name]
     app_path = _required(spec, "appPath", "the local app path")
     platform_cfg["appPath"] = _path(root, app_path, ".apk" if platform_name == "android" else ".app",
@@ -165,8 +166,9 @@ def _configure_virtual(spec, platform_name, choices, cfg, root):
     if app_id and (not isinstance(app_id, str) or not _APP_ID.fullmatch(app_id)):
         raise ValueError("Enter a valid package or bundle ID, or leave the field blank.")
     old = _required(spec, "baselineOS", "a baseline OS version")
-    new = _required(spec, "candidateOS", "a candidate OS version")
-    if old == new:
+    new = None if baseline_only else _required(spec, "candidateOS", "a candidate OS version")
+    versions = (old,) if baseline_only else (old, new)
+    if new == old:
         raise ValueError("Select two different OS versions.")
     platform_cfg["enabled"] = True
     platform_cfg["recreateDeviceEachRun"] = True
@@ -174,32 +176,32 @@ def _configure_virtual(spec, platform_name, choices, cfg, root):
     if platform_name == "android":
         if not choices["virtualTools"]:
             raise ValueError("Android virtual tests require local ADB, emulator, and Android command-line tools.")
-        if old.split(".")[0] == new.split(".")[0]:
+        if new and old.split(".")[0] == new.split(".")[0]:
             raise ValueError("Select images with distinct Android API levels.")
         tag = _required(spec, "imageTag", "an installed image variant")
         abi = _required(spec, "abi", "an installed image architecture")
-        for version in (old, new):
+        for version in versions:
             if {"version": version, "tag": tag, "abi": abi} not in choices["images"]:
-                raise ValueError("Both Android versions need locally installed images of the selected variant.")
+                raise ValueError("Select locally installed Android OS images of the chosen variant.")
         platform_cfg.update(imageTag=tag, abi=abi, localOnly=True, appPackage=app_id or None, appActivity=None)
         version_field, device_field = "apiLevel", "avdName"
     else:
-        if old not in choices["versions"] or new not in choices["versions"]:
-            raise ValueError("Both iOS Simulator runtimes must be installed locally.")
+        if not set(versions) <= set(choices["versions"]):
+            raise ValueError("The selected iOS Simulator runtimes must be installed locally.")
         model = _required(spec, "simulatorModel", "a Simulator model")
         if model not in choices["profiles"]:
             raise ValueError("Select an available Simulator model.")
         compatible = choices.get("profileVersions", {}).get(model, choices["versions"])
-        if old not in compatible or new not in compatible:
-            raise ValueError("Select two installed OS versions supported by this Simulator model.")
+        if not set(versions) <= set(compatible):
+            raise ValueError("Select installed OS versions supported by this Simulator model.")
         platform_cfg.update(deviceType=model, bundleId=app_id or None)
         version_field, device_field = "runtimeVersion", "simulatorName"
-    for role, version in (("baseline", old), ("candidate", new)):
+    for role, version in zip(("baseline", "candidate"), versions):
         platform_cfg[role][version_field] = version
         platform_cfg[role][device_field] = f"OSDIFF_DASH_{platform_name.upper()}_{role.upper()}"
 
 
-def build_job(spec, available, base, root):
+def build_job(spec, available, base, root, *, reviewed=None):
     """Validate dashboard choices and produce an allowlisted CLI invocation."""
     mode = _required(spec, "mode", "a test workflow")
     platform_name = _required(spec, "platform", "a platform")
@@ -215,11 +217,15 @@ def build_job(spec, available, base, root):
     for scenario in scenarios:
         if not isinstance(scenario, str) or not scenario.strip():
             raise ValueError("Choose valid scenario JSON files.")
-        path = _path(root, scenario, ".json")
-        data = _read_json(Path(path).read_text(encoding="utf-8"), None)
+        if reviewed and scenario == str(reviewed[0]):
+            path, data = scenario, reviewed[1]
+        else:
+            path = _path(root, scenario, ".json")
+            data = _read_json(Path(path).read_text(encoding="utf-8"), None)
         label = Path(path).name
         if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
             raise ValueError(f"{label} requires a scenario name and a step list.")
+        validate_review(data)
         name = data.get("name")
         if (not isinstance(name, str) or not _EVIDENCE_ID.fullmatch(name)
                 or name.endswith(".") or name.casefold() in names):
@@ -270,6 +276,32 @@ def build_job(spec, available, base, root):
             args.append("--ios-app-store-confirmed")
 
     return cfg, args, identifiers
+
+
+def build_mapping_job(spec, available, base, root):
+    """Select exactly one baseline independently of the comparison's candidate."""
+    mode = _required(spec, "mode", "a test workflow")
+    system = _required(spec, "platform", "a platform")
+    if mode not in _MODES or system not in {"android", "ios"} or not available[system]["supported"]:
+        raise ValueError("That workflow or platform is unavailable.")
+    cfg = copy.deepcopy(base)
+    choices = available[system]
+    args = ["map-screens", "--platform", system]
+    binding = {"mode": mode, "platform": system}
+    if mode == "run":
+        _configure_virtual(spec, system, choices, cfg, root, baseline_only=True)
+        args.append("--virtual-baseline")
+        app_id = cfg[system].get("appPackage" if system == "android" else "bundleId")
+        if app_id:
+            args.extend(["--app-id", app_id])
+        keys = ("appPath", "imageTag", "abi", "deviceType", "baseline")
+        return cfg, args, [], {**binding, "appId": app_id, **{key: cfg[system].get(key) for key in keys}}
+
+    physical = mode == "market-run"
+    device = _target(spec, "baselineDevice" if physical else "device", choices["devices"], physical=physical)
+    app_id = _app_id(spec, "appId" if physical else "baselineAppId", "the baseline app")
+    args.extend(["--device", device, "--app-id", app_id])
+    return cfg, args, [device], {**binding, "appId": app_id, "device": device}
 
 
 def _job_env():
@@ -370,6 +402,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.job = None
         self.worker = None
+        self._review = None
 
     def snapshot(self):
         with self.lock:
@@ -377,10 +410,31 @@ class Dashboard:
                 return None
             return {**self.job, "log": list(self.job["log"]), "checks": list(self.job["checks"])}
 
+    def map_status(self):
+        with self.lock:
+            if not self._review:
+                return None
+            return {key: self._review[key] for key in ("id", "digest", "canApprove", "approved")}
+
+    def map_document(self, run_id):
+        with self.lock:
+            if self._review and self._review["id"] == run_id:
+                return self._review["document"]
+
+    def _require_idle(self):
+        if self.job and self.job["status"] == "RUNNING":
+            raise ValueError("Wait for the active job to finish.")
+
+    def _begin(self, spec, phase, message, target, arguments):
+        self.job = {"status": "RUNNING", "mode": spec["mode"], "platform": spec["platform"],
+                    "phase": phase, "exitCode": None, "report": None, "checks": [],
+                    "log": deque([message], maxlen=250)}
+        self.worker = threading.Thread(target=target, args=arguments, daemon=True)
+        self.worker.start()
+
     def start(self, spec, *, readiness_only=False):
         with self.lock:
-            if self.job and self.job["status"] == "RUNNING":
-                raise ValueError("A readiness check or comparison is already running.")
+            self._require_idle()
             available = inventory(self.root)
             if readiness_only:
                 cfg, args = copy.deepcopy(self.config), None
@@ -389,13 +443,43 @@ class Dashboard:
             readiness_args, identifiers = build_readiness_job(
                 spec, available, cfg, self.root, virtual_configured=not readiness_only,
             )
-            self.job = {"status": "RUNNING", "mode": spec["mode"], "platform": spec["platform"],
-                        "phase": "readiness", "exitCode": None, "report": None, "checks": [],
-                        "log": deque(["Checking readiness…"], maxlen=250)}
-            self.worker = threading.Thread(
-                target=self._execute, args=(cfg, args, readiness_args, identifiers), daemon=True,
+            self._begin(spec, "readiness", "Checking readiness…", self._execute,
+                        (cfg, args, readiness_args, identifiers))
+
+    def start_mapping(self, spec):
+        with self.lock:
+            self._require_idle()
+            cfg, args, identifiers, binding = build_mapping_job(spec, inventory(self.root), self.config, self.root)
+            self._review = None
+            self._begin(spec, "mapping", "Mapping screens on the baseline…", self._execute_mapping,
+                        (cfg, args, identifiers, binding))
+
+    def approve_mapping(self, spec):
+        with self.lock:
+            self._require_idle()
+            review = self._review
+            if (not review or not review["canApprove"] or spec.get("mapId") != review["id"]
+                    or spec.get("mapDigest") != review["digest"]):
+                raise ValueError("Open the current screen map before approving its scenario.")
+
+            available = inventory(self.root)
+            _, _, _, binding = build_mapping_job(spec, available, self.config, self.root)
+            if binding != review["binding"]:
+                raise ValueError("The baseline selection changed. Restore it or map the new baseline first.")
+            path = self.root / "runs" / review["id"] / "mapping" / "approved-scenario.json"
+            if not path.parent.is_dir() or not path.resolve().is_relative_to(self.root / "runs"):
+                raise ValueError("The screen map folder is unavailable. Map the app again.")
+            document = {**review["document"], "review": {"status": "approved", "digest": review["digest"]}}
+            approved = {**spec, "scenarios": [str(path)]}
+            cfg, args, _ = build_job(approved, available, self.config, self.root, reviewed=(path, document))
+            readiness_args, identifiers = build_readiness_job(
+                approved, available, cfg, self.root, virtual_configured=True,
             )
-            self.worker.start()
+            with TemporaryDirectory(prefix=".approval-", dir=path.parent) as directory:
+                write_json(Path(directory) / path.name, document).replace(path)
+            review["approved"] = True
+            self._begin(approved, "readiness", "Scenario approved. Checking readiness…", self._execute,
+                        (cfg, args, readiness_args, identifiers))
 
     def _command(self, args, config, values):
         with subprocess.Popen(
@@ -404,6 +488,12 @@ class Dashboard:
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
         ) as process:
             for line in process.stdout:
+                if args[0] == "map-screens" and line.startswith("Screen map ID: "):
+                    run_id = line.removeprefix("Screen map ID: ").strip()
+                    if _RUN_ID.fullmatch(run_id) and run_id.endswith("-screen-map"):
+                        with self.lock:
+                            self.job["mapId"] = run_id
+                        continue
                 safe = redact_values(line.rstrip(), values)
                 if args[0] == "check-readiness" and safe.startswith(_READINESS_PREFIX):
                     event = _read_json(safe.removeprefix(_READINESS_PREFIX), None)
@@ -417,6 +507,44 @@ class Dashboard:
                         safe = "HTML report saved." if line.startswith("Report:") else "PDF report saved."
                     self.job["log"].append(safe[:1200])
             return process.wait()
+
+    def _execute_mapping(self, cfg, args, identifiers, binding):
+        code = 1
+        review = None
+        values = identifiers + [os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", [])]
+        try:
+            with TemporaryDirectory(prefix="osdiff-dashboard-") as directory:
+                config = write_json(Path(directory) / "config.json", cfg)
+                code = self._command(args, config, values)
+            with self.lock:
+                run_id = self.job.get("mapId")
+            if run_id:
+                path = self.root / "runs" / run_id / "mapping" / "scenario.json"
+                if not path.resolve().is_relative_to(self.root / "runs"):
+                    raise ValueError("The screen map is outside the runs folder.")
+                document = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(document, dict) or not isinstance(document.get("screenMap"), dict):
+                    raise ValueError("Screen mapping returned an unreadable draft.")
+                mapping = document.get("screenMap", {})
+                if (mapping.get("version") != 1 or binding["platform"] != mapping.get("platform")
+                        or (binding["appId"] and binding["appId"] != mapping.get("appId"))):
+                    raise ValueError("Screen map does not match the selected baseline.")
+                can_approve = code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
+                review = {"id": run_id, "document": document, "digest": scenario_digest(document),
+                          "binding": binding, "canApprove": can_approve, "approved": False}
+            if code == 0 and (not review or not review["canApprove"]):
+                raise ValueError("No reviewable screen map was produced.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            code = 1
+            with self.lock:
+                self.job["log"].append(redact_values(str(exc), values))
+        finally:
+            with self.lock:
+                self._review = review
+                self.job["exitCode"] = code
+                self.job["status"] = "AWAITING_REVIEW" if code == 0 else (
+                    "BLOCKED" if code == 3 else _EXIT_STATUS.get(code, "ERROR")
+                )
 
     def _execute(self, cfg, args, readiness_args, identifiers):
         code = 1
@@ -540,9 +668,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"inventory": inventory(self.dashboard.root),
                              "token": self.dashboard.token})
         elif path == "/api/state":
-            self._json(200, {"job": self.dashboard.snapshot()})
+            self._json(200, {"job": self.dashboard.snapshot(), "mapping": self.dashboard.map_status()})
         elif path == "/api/history":
             self._json(200, {"runs": _history(self.dashboard.root)})
+        elif path.startswith("/maps/"):
+            parts = path.split("/", 3)
+            if len(parts) == 4 and _RUN_ID.fullmatch(parts[2]) and parts[2].endswith("-screen-map"):
+                root = self.dashboard.root / "runs" / parts[2] / "mapping"
+                target = (root / parts[3]).resolve()
+                if (root.resolve().is_relative_to(self.dashboard.root / "runs")
+                        and target.is_relative_to(root.resolve())
+                        and (parts[3] in {"scenario.json", "approved-scenario.json"}
+                             or re.fullmatch(r"screens/screen_\d+\.png", parts[3]))):
+                    if parts[3] == "scenario.json" and (draft := self.dashboard.map_document(parts[2])):
+                        self._json(200, draft)
+                    else:
+                        self._file(target)
+                    return
+            self._json(404, {"error": "Screen map file not found."})
         elif path.startswith("/reports/"):
             parts = path.split("/", 3)
             if len(parts) == 4 and _RUN_ID.fullmatch(parts[2]):
@@ -576,6 +719,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.dashboard.start(spec)
             elif self.path == "/api/readiness":
                 self.dashboard.start(spec, readiness_only=True)
+            elif self.path == "/api/map-screens":
+                self.dashboard.start_mapping(spec)
+            elif self.path == "/api/approve-map":
+                self.dashboard.approve_mapping(spec)
             elif self.path == "/api/apps":
                 self._json(200, {"apps": self.dashboard.list_apps(spec)})
                 return

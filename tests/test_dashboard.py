@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from osdiff import dashboard
+from osdiff import dashboard, screen_map
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,6 +111,75 @@ class DashboardTests(unittest.TestCase):
             dashboard.build_job({**spec, "candidateDevice": "test-a"}, AVAILABLE, self.cfg, self.root)
         with self.assertRaisesRegex(ValueError, "scenario"):
             dashboard.build_job({**spec, "scenarios": []}, AVAILABLE, self.cfg, self.root)
+
+    def test_mapping_needs_only_the_baseline_for_each_workflow(self):
+        examples = (
+            ({"mode": "market-run", "platform": "android", "baselineDevice": "test-a", "appId": "example.market"},
+             ["--device", "test-a", "--app-id", "example.market"]),
+            ({"mode": "compare-installed", "platform": "ios", "device": "test-sim", "baselineAppId": "example.baseline"},
+             ["--device", "test-sim", "--app-id", "example.baseline"]),
+            ({"mode": "run", "platform": "ios", "baselineOS": "18.0", "appPath": "Sample.app", "simulatorModel": "iPhone 16"},
+             ["--virtual-baseline"]),
+        )
+        for spec, expected in examples:
+            with self.subTest(workflow=spec["mode"]):
+                _, args, _, _ = dashboard.build_mapping_job(spec, AVAILABLE, self.cfg, self.root)
+                self.assertEqual(args, ["map-screens", "--platform", spec["platform"], *expected])
+
+    def test_only_reviewed_snapshot_reaches_comparison(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        spec = {
+            "mode": "compare-installed", "platform": "android", "device": "test-a",
+            "baselineAppId": "example.baseline", "candidateAppId": "example.candidate",
+        }
+        map_id = "20261211-110000-000001-ad1fc000-screen-map"
+        folder = self.root / "runs" / map_id / "mapping"
+        mapping = {"version": 1, "platform": "android", "appId": spec["baselineAppId"], "screens": [
+            {"id": "screen_0001", "controls": [], "path": []},
+        ]}
+        draft = screen_map.draft_scenario(map_id, mapping)
+
+        def command(args, _config, _secrets):
+            if args[0] == "map-screens":
+                self.assertNotIn("--candidate-app-id", args)
+                dashboard.write_json(folder / "scenario.json", draft)
+                with workspace.lock:
+                    workspace.job["mapId"] = map_id
+            elif args[0] == "check-readiness":
+                with workspace.lock:
+                    workspace.job["checks"].append({"status": "PASS"})
+            elif args[0] == "compare-installed":
+                path = Path(args[args.index("--scenario") + 1])
+                approved = json.loads(path.read_text())
+                self.assertEqual(path.name, "approved-scenario.json")
+                screen_map.validate_review(approved)
+                self.assertEqual(approved["steps"], draft["steps"])
+                return 3
+            return 0
+
+        with patch.object(dashboard, "inventory", return_value=AVAILABLE), patch.object(
+            workspace, "_command", side_effect=command,
+        ) as execute:
+            workspace.start_mapping(spec)
+            workspace.worker.join(3)
+            self.assertEqual(workspace.snapshot()["status"], "AWAITING_REVIEW")
+            execute.assert_called_once()
+            active = {**spec, "mapId": map_id, "mapDigest": workspace.map_status()["digest"]}
+            with self.assertRaisesRegex(ValueError, "approval"):
+                workspace.start({**spec, "scenarios": [str(folder / "scenario.json")]})
+            with self.assertRaisesRegex(ValueError, "current screen map"):
+                workspace.approve_mapping({**active, "mapDigest": "stale"})
+            with self.assertRaisesRegex(ValueError, "baseline selection changed"):
+                workspace.approve_mapping({**active, "baselineAppId": "example.other"})
+            execute.assert_called_once()
+            dashboard.write_json(folder / "scenario.json", {**draft, "steps": []})
+            self.assertEqual(workspace.map_document(map_id)["steps"], draft["steps"])
+            workspace.approve_mapping(active)
+            workspace.worker.join(3)
+        self.assertEqual([call.args[0][0] for call in execute.call_args_list],
+                         ["map-screens", "check-readiness", "compare-installed"])
+        self.assertTrue(workspace.map_status()["approved"])
+        self.assertEqual(workspace.snapshot()["status"], "INVALID")
 
     def test_scripted_market_run_preserves_the_preinstalled_app(self):
         from osdiff import crawler, installed, market

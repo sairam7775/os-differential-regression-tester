@@ -153,6 +153,9 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
                 (.12, .21, .17, .17, .13, .20),
             ),
         ])
+        for facts in coverage.values():
+            if facts.get("mode") == "reviewed_screen_map":
+                story.append(_paragraph(facts["coverageNote"]))
     story.append(_paragraph("Checkpoint and execution results", "heading"))
     if results:
         story.append(_table(

@@ -1,0 +1,223 @@
+"""Exercise reviewed discovery with deterministic native hierarchy and driver fixtures."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from PIL import Image
+
+from osdiff import runner, screen_map
+
+
+class AndroidApp:
+    def __init__(self, app_id="example.baseline", *, mismatched_destination=False):
+        self.app_id = app_id
+        self.screen = "home"
+        self.current_package = app_id
+        self.current_activity = ".MainActivity"
+        self.clicked = []
+        self.mismatched_destination = mismatched_destination
+
+    def query_app_state(self, app_id):
+        return 4 if self.current_package == app_id else 1
+
+    def terminate_app(self, _app_id):
+        self.current_package = None
+        return True
+
+    def activate_app(self, app_id):
+        self.current_package = app_id
+        self.screen = "home"
+
+    @property
+    def page_source(self):
+        doc = ET.Element("hierarchy")
+        root = ET.SubElement(doc, "node", {
+            "package": self.app_id, "class": "android.widget.FrameLayout", "bounds": "[0,0][100,100]",
+        })
+        ET.SubElement(root, "node", {
+            "package": self.app_id, "class": "android.widget.TextView", "text": "Fixture app title",
+            "bounds": "[0,0][100,10]",
+        })
+        ET.SubElement(root, "node", {
+            "package": self.app_id, "class": "android.widget.TextView", "text": self.screen.title(),
+            "resource-id": self.app_id + ":id/" + self.screen + "Title", "bounds": "[0,0][100,20]",
+        })
+        rows = {"home": [("navigation", "Print"), ("navigation", "Settings"), ("help", "Help"), ("icon", "?")],
+                "settings": [("back", "Back")], "help": [("back", "Back")]}
+        for control_id, text in rows[self.screen]:
+            ET.SubElement(root, "node", {
+                "package": self.app_id, "class": "android.widget.Button", "text": text,
+                "resource-id": self.app_id + ":id/" + control_id, "enabled": "true", "clickable": "true",
+                "bounds": "[0,20][100,50]",
+            })
+        return ET.tostring(doc, encoding="unicode")
+
+    def find_elements(self, strategy, value):
+        return [FixtureElement(self, node.attrib) for node in ET.fromstring(self.page_source).iter("node")
+                if (strategy == "id" and node.get("resource-id") == value)
+                or (strategy == "accessibility id" and node.get("content-desc") == value)]
+
+    def get_window_size(self):
+        return {"width": 100, "height": 100}
+
+    def save_screenshot(self, path):
+        Image.new("RGB", (100, 100)).save(path)
+        return True
+
+
+class FixtureElement:
+    def __init__(self, app, attrs):
+        self.app = app
+        self.attrs = attrs
+
+    def get_attribute(self, name):
+        if name == "resource-id" and not self.attrs.get(name):
+            return "null"
+        return self.attrs.get(name)
+
+    def is_displayed(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def click(self):
+        label = self.attrs["text"]
+        self.app.clicked.append(label)
+        if label == "Settings" and self.app.mismatched_destination:
+            self.app.screen = "help"
+        else:
+            self.app.screen = {"Settings": "settings", "Help": "help", "Back": "home"}[label]
+
+
+class ScreenMapTests(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.cfg = {"settleSeconds": 0, "safeMode": False}
+
+    def map(self, driver, **limits):
+        return screen_map.crawl(driver, "android", driver.app_id, self.root, {**self.cfg, **limits},
+                                progress=lambda _message: None)
+
+    def test_crawl_records_destinations_cycles_clickables_and_unverified_controls(self):
+        driver = AndroidApp()
+        graph = self.map(driver)
+        screens = {screen["title"]: screen for screen in graph["screens"]}
+        self.assertEqual(set(screens), {"Home", "Settings", "Help"})
+        home = {control["label"]: control for control in screens["Home"]["controls"]}
+        self.assertEqual(home["Settings"]["destination"], screens["Settings"]["id"])
+        self.assertEqual(home["Print"]["status"], "blocked")
+        self.assertEqual(home["?"]["status"], "blocked")
+        self.assertNotIn("Print", driver.clicked)
+        self.assertEqual(screens["Settings"]["controls"][0]["destination"], screens["Home"]["id"])
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+        self.assertEqual(graph["resetIsolationStatus"], "NON_DETERMINISTIC")
+        self.assertTrue((self.root / screens["Home"]["capture"]).is_file())
+        scenario = screen_map.draft_scenario("test", graph)
+        self.assertEqual(sum(step["type"] == "checkpoint" for step in scenario["steps"]), 5)
+        with self.assertRaisesRegex(ValueError, "approval"):
+            runner.run_scenario("unused", {}, "android", scenario, self.root)
+
+    def test_bounded_map_leaves_frontier_containing_clickables(self):
+        driver = AndroidApp()
+        graph = self.map(driver, maxTotalPaths=1)
+        self.assertEqual(len(graph["screens"]), 1)
+        controls = graph["screens"][0]["controls"]
+        self.assertEqual({item["label"] for item in controls if item["status"] == "unexplored"}, {"Settings", "Help"})
+        self.assertFalse(driver.clicked)
+
+    def test_app_specific_locator_does_not_override_deny_policy(self):
+        driver = AndroidApp()
+        locators = [{"strategy": "id", "value": "${APP_ID}:id/" + name} for name in ("navigation", "icon")]
+        graph = self.map(driver, maxTotalPaths=1, screenMapNavigation={driver.app_id: locators})
+        controls = {item["label"]: item for item in graph["screens"][0]["controls"]}
+        self.assertEqual(controls["?"]["status"], "unexplored")
+        self.assertEqual(controls["Print"]["status"], "blocked")
+
+    def test_android_accessibility_control_with_no_resource_id_can_be_mapped(self):
+        class NoResourceIds(AndroidApp):
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                for node in doc.iter("node"):
+                    if node.get("clickable") == "true":
+                        node.attrib.pop("resource-id")
+                        node.set("content-desc", node.get("text"))
+                return ET.tostring(doc, encoding="unicode")
+
+        driver = NoResourceIds()
+        graph = self.map(driver)
+        self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+        self.assertNotIn("Print", driver.clicked)
+
+    def test_screen_change_during_capture_leaves_no_mapped_checkpoint(self):
+        class ChangesDuringCapture(AndroidApp):
+            def save_screenshot(self, path):
+                self.screen = "help"
+                return super().save_screenshot(path)
+
+        graph = self.map(ChangesDuringCapture())
+        self.assertFalse(graph["screens"])
+        self.assertIn("changed", graph["error"])
+        self.assertFalse(list(self.root.rglob("*.png")))
+
+    def test_replay_binds_android_locator_to_variant_and_checks_destination(self):
+        scenario = screen_map.draft_scenario("test", self.map(AndroidApp()))
+        scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+        runtime = {"udid": "fixture", "screenMapPolicy": self.cfg, "checkpointSettleSeconds": 0}
+        candidate = AndroidApp("example.candidate", mismatched_destination=True)
+        results = runner.run_scenario("unused", runtime, "android", scenario, self.root, session=candidate,
+                                      installed_app_id=candidate.app_id)
+        self.assertEqual(results["status"], "failed")
+        self.assertIn("Settings", candidate.clicked)
+        self.assertIn("Help", candidate.clicked)
+        settings = next(s for s in scenario["screenMap"]["screens"] if s["title"] == "Settings")
+        help_screen = next(s for s in scenario["screenMap"]["screens"] if s["title"] == "Help")
+        self.assertIn(settings["id"], results["mappedPathFailures"])
+        self.assertIn(help_screen["id"], results["checkpointsCaptured"])
+        self.assertEqual(screen_map.write_coverage(self.root, [scenario], [])["android"]["coverageStatus"], "PARTIAL")
+        scenario["steps"][0]["type"] = "tap"
+        with self.assertRaisesRegex(ValueError, "approval"):
+            screen_map.validate_review(scenario)
+
+    def test_permission_window_blocks_controls_and_live_external_app_stops_replay(self):
+        class WithOverlay(AndroidApp):
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                ET.SubElement(doc, "node", {"package": "com.android.permissioncontroller", "text": "Allow"})
+                return ET.tostring(doc, encoding="unicode")
+
+        driver = WithOverlay()
+        graph = self.map(driver)
+        self.assertFalse(driver.clicked)
+        self.assertTrue(all(control["status"] == "blocked" for control in graph["screens"][0]["controls"]))
+        driver.current_package = "example.external"
+        with self.assertRaisesRegex(screen_map.MappingBlocked, "foreground"):
+            screen_map.snapshot(driver, "android", driver.app_id, self.cfg, [])
+
+    def test_named_ios_screen_identity_ignores_process_id(self):
+        class IOSApp:
+            pid = 50
+            page_source = ('<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication">'
+                           '<XCUIElementTypeButton type="XCUIElementTypeButton" name="info" label="About" '
+                           'enabled="true" visible="true" x="1" y="2" width="35" height="41"/>'
+                           '</XCUIElementTypeApplication></AppiumAUT>')
+
+            def execute_script(self, _command, _args):
+                self.pid += 1
+                return {"bundleId": "example.ios", "pid": self.pid}
+
+        driver = IOSApp()
+        first = screen_map.snapshot(driver, "ios", "example.ios", self.cfg, [])
+        second = screen_map.snapshot(driver, "ios", "example.ios", self.cfg, [])
+        self.assertEqual(first.fingerprint, second.fingerprint)
+        self.assertEqual(first.controls[0]["status"], "unexplored")
+
+
+if __name__ == "__main__":
+    unittest.main()

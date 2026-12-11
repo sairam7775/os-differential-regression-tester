@@ -364,6 +364,7 @@ def runtime_for(cfg, platform_name, target, info):
             "sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]
         ),
         "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+        "screenMapPolicy": cfg.get("crawler", {}),
         "resetStrategy": platform_cfg.get(
             "autoResetStrategy",
             "android_clear_data" if platform_name == "android" else "ios_simulator_reinstall",
@@ -955,6 +956,8 @@ def open_report(args):
 
 def run_cmd(args):
     """Run explicit scenarios on enabled virtual platforms and return comparison exit status."""
+    from osdiff import screen_map
+
     cfg = load_config(args.config)
     scenarios = scenario_files(args)
     if not scenarios:
@@ -962,6 +965,9 @@ def run_cmd(args):
     missing_scenarios = [path for path in scenarios if not Path(path).exists()]
     if missing_scenarios:
         raise RuntimeError("Scenario file(s) not found: " + ", ".join(missing_scenarios))
+    documents = [json.loads(Path(path).read_text(encoding="utf-8")) for path in scenarios]
+    for document in documents:
+        screen_map.validate_review(document)
 
     details = {"mode": "run", "platform": args.platform, "targets": []}
     with _test_run(cfg, "", details) as (run_root, report_root):
@@ -988,7 +994,8 @@ def run_cmd(args):
                 run_root, platform_name, cfg["comparison"], report_root
             )
         summary = write_report(
-            report_root, results, cfg.get("projectName", "Mobile App"), run_details=details
+            report_root, results, cfg.get("projectName", "Mobile App"), run_details=details,
+            coverage=screen_map.write_coverage(report_root, documents, results, platforms=executed),
         )
         print("\nCompleted.")
         _print_run_summary(summary)
@@ -1008,7 +1015,7 @@ def run_cmd(args):
 
 def compare_installed_cmd(args):
     """Compare two preinstalled apps using the same scenarios on one device."""
-    from osdiff import installed
+    from osdiff import installed, screen_map
 
     app_ids = (args.baseline_app_id, args.candidate_app_id)
     if any(not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", app_id) for app_id in app_ids):
@@ -1029,6 +1036,7 @@ def compare_installed_cmd(args):
         "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
         "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
         "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+        "screenMapPolicy": cfg.get("crawler", {}),
     }
 
     details = {
@@ -1047,7 +1055,8 @@ def compare_installed_cmd(args):
         if cleanup_error := comparison.get("sessionCleanupError"):
             results.append(_invalid_run_result(platform_name, cleanup_error, "__session_cleanup__"))
         summary = write_report(
-            report_root, results, cfg.get("projectName", "Mobile App"), installed_apps=comparison, run_details=details
+            report_root, results, cfg.get("projectName", "Mobile App"), installed_apps=comparison, run_details=details,
+            coverage=screen_map.write_coverage(report_root, scenarios, results),
         )
         _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
@@ -1144,7 +1153,7 @@ def market_run_cmd(args):
     
     No app binary is supplied by the normal market runtime. Preflight identity
     checks and policy-derived coverage still have the gaps in the baseline assessment."""
-    from osdiff import market
+    from osdiff import market, screen_map
     from osdiff.crawler import crawl_baseline, replay_candidate_graph, coverage_summary
 
     cfg = load_config(args.config)
@@ -1265,6 +1274,7 @@ def market_run_cmd(args):
                     "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
                     "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
                     "sensitiveRegions": crawler_cfg["sensitiveRegions"],
+                    "screenMapPolicy": cfg.get("crawler", {}),
                 }
                 if platform_name == "android":
                     runtime["appActivity"] = device.get("appActivity")
@@ -1318,6 +1328,8 @@ def market_run_cmd(args):
             run_root, platform_name, comparison_cfg, report_root
         )
         results.extend(cleanup_results)
+        if scenarios:
+            coverage = screen_map.write_coverage(report_root, scenarios, results)
         summary = write_report(
             report_root,
             results,
@@ -1329,7 +1341,7 @@ def market_run_cmd(args):
 
         print("\nReal-device market comparison completed.")
         _print_run_summary(summary)
-        if coverage:
+        if coverage and not scenarios:
             print(
                 f"Coverage: {coverage_item.get('coverageStatus')} | "
                 f"baseline discovered={coverage_item.get('discoveredBaselineScreens')} | "
@@ -1345,6 +1357,90 @@ def market_run_cmd(args):
         if summary["highRisk"]:
             return 2
         return 0
+
+@contextmanager
+def _mapping_runtime(cfg, args):
+    """Use a selected installed app, or provision only the configured virtual baseline."""
+    if args.device is not None:
+        yield {"udid": args.device, "preinstalled": True, "noReset": True}, args.app_id
+        return
+
+    system = args.platform
+    block = cfg[system]
+    baseline = block["baseline"]
+    app_path = resolve_path(cfg, block["appPath"])
+    ensure_app(app_path, system)
+    inferred = report_metadata.binary_details(system, app_path).get("appId")
+    app_id = args.app_id or inferred
+    if not app_id or (inferred and inferred != app_id):
+        raise ValueError("Enter the package or bundle ID of the selected virtual app.")
+    if system == "android":
+        info = devices.prepare_android(
+            baseline["apiLevel"], "OSDIFF_MAP_ANDROID", block.get("imageTag", "google_apis"),
+            block.get("abi", "x86_64"), block.get("deviceProfile", "pixel"), local_only=True,
+        )
+        stop = devices.stop_android
+    else:
+        info = devices.prepare_ios(baseline["runtimeVersion"], block["deviceType"], "OSDIFF_MAP_IOS")
+        stop = devices.stop_ios
+    try:
+        runtime = runtime_for(cfg, system, "baseline", info)
+        runtime.update(noReset=True, autoGrantPermissions=False)
+        runtime["appPackage" if system == "android" else "bundleId"] = app_id
+        yield runtime, app_id
+    finally:
+        stop(info)
+
+
+def map_screens_cmd(args):
+    """Save a screen map and draft scenario without launching any comparison."""
+    from osdiff import crawler, readiness, screen_map
+
+    if args.device is not None and not args.device.strip():
+        raise ValueError("Select a connected device for the installed app.")
+    if (args.device is not None or args.app_id) and not readiness.APP_ID.fullmatch(args.app_id or ""):
+        raise ValueError("Enter the package or bundle ID of the selected app.")
+    cfg = load_config(args.config)
+    cfg["appium"]["saveServerLog"] = False
+    folder = _new_run_root("-screen-map", cfg)
+    output = folder / "mapping"
+    policy = cfg.get("crawler", {})
+    server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+    mapping = {"version": 1, "appId": args.app_id, "platform": args.platform, "screens": [],
+               "coverageStatus": "PARTIAL", "resetIsolationStatus": "NON_DETERMINISTIC"}
+    handle = None
+    try:
+        print("Opening the baseline app to map its native screens…", flush=True)
+        handle = start_appium(cfg, folder)
+        with _mapping_runtime(cfg, args) as (runtime, app_id):
+            driver = crawler._new_driver(server, runtime, args.platform)
+            try:
+                if not driver.is_app_installed(app_id):
+                    raise screen_map.MappingBlocked("The selected app is missing from the baseline device.")
+                mapping = screen_map.crawl(
+                    driver, args.platform, app_id, output, policy, activity=runtime.get("appActivity"),
+                    secrets=[runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
+                    regions=cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
+                    progress=lambda message: print(message, flush=True),
+                )
+            finally:
+                driver.quit()
+    except (screen_map.MappingBlocked, ValueError) as exc:
+        mapping["error"] = str(exc)
+    except Exception as exc:
+        mapping["error"] = f"Screen mapping setup or cleanup failed ({type(exc).__name__}). Check your device and Appium setup."
+    finally:
+        stop_appium(handle, cfg)
+
+    write_json(output / "scenario.json", screen_map.draft_scenario(folder.name, mapping))
+    print(f"Screen map ID: {folder.name}")
+    print(f"Draft scenario: {output / 'scenario.json'}")
+    if mapping.get("error"):
+        print(mapping["error"])
+        return 3
+    print(f"Ready for review. {len(mapping['screens'])} screen(s) mapped.")
+    return 0
+
 
 def dashboard_cmd(args):
     from osdiff.dashboard import serve
@@ -1398,6 +1494,13 @@ def main():
     readiness_parser.add_argument("--candidate-device")
     readiness_parser.add_argument("--ios-app-store-confirmed", action="store_true")
     readiness_parser.set_defaults(func=check_readiness_cmd)
+    map_parser = sub.add_parser("map-screens", help="Map one baseline app and save a draft scenario for review")
+    map_parser.add_argument("--platform", choices=["android", "ios"], required=True)
+    mapping_target = map_parser.add_mutually_exclusive_group(required=True)
+    mapping_target.add_argument("--device", help="Connected device with the baseline app installed")
+    mapping_target.add_argument("--virtual-baseline", action="store_true", help="Provision the configured virtual baseline")
+    map_parser.add_argument("--app-id", help="Package or bundle ID of the selected app")
+    map_parser.set_defaults(func=map_screens_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)
     run_parser = sub.add_parser("run", help="Run baseline and candidate OS comparison")
@@ -1503,7 +1606,7 @@ def main():
     args = parser.parse_args()
     lock = None
     try:
-        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "check-readiness"}:
+        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "check-readiness", "map-screens"}:
             lock = _acquire_run_lock()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
