@@ -1413,6 +1413,7 @@ def map_screens_cmd(args):
         print("Opening the baseline app to map its native screens…", flush=True)
         handle = start_appium(cfg, folder)
         with _mapping_runtime(cfg, args) as (runtime, app_id):
+            runtime["skipUnlock"] = True
             driver = crawler._new_driver(server, runtime, args.platform)
             try:
                 if not driver.is_app_installed(app_id):

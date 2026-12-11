@@ -126,6 +126,8 @@ def _options(runtime, platform):
             opt.app_activity = runtime["appActivity"]
         opt.auto_grant_permissions = bool(runtime.get("autoGrantPermissions", False))
         opt.no_reset = bool(runtime.get("noReset", preinstalled))
+        if runtime.get("skipUnlock"):
+            opt.skip_unlock = True
         return opt
 
     opt = XCUITestOptions()

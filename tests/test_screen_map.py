@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from PIL import Image
@@ -21,6 +22,9 @@ class AndroidApp:
 
     def query_app_state(self, app_id):
         return 4 if self.current_package == app_id else 1
+
+    def is_locked(self):
+        return False
 
     def terminate_app(self, _app_id):
         self.current_package = None
@@ -73,7 +77,7 @@ class FixtureElement:
         self.attrs = attrs
 
     def get_attribute(self, name):
-        if name == "resource-id" and not self.attrs.get(name):
+        if name in {"resource-id", "content-desc"} and not self.attrs.get(name):
             return "null"
         return self.attrs.get(name)
 
@@ -90,6 +94,21 @@ class FixtureElement:
             self.app.screen = "help"
         else:
             self.app.screen = {"Settings": "settings", "Help": "help", "Back": "home"}[label]
+
+
+class SlowLaunchApp(AndroidApp):
+    def activate_app(self, app_id):
+        super().activate_app(app_id)
+        self.current_activity = ".SplashActivity"
+        self.splash_reads = 2
+
+    @property
+    def page_source(self):
+        if self.splash_reads:
+            self.splash_reads -= 1
+            return f'<hierarchy><node package="{self.app_id}" class="android.widget.ImageView"/></hierarchy>'
+        self.current_activity = ".MainActivity"
+        return super().page_source
 
 
 class ScreenMapTests(unittest.TestCase):
@@ -121,6 +140,37 @@ class ScreenMapTests(unittest.TestCase):
         self.assertEqual(sum(step["type"] == "checkpoint" for step in scenario["steps"]), 5)
         with self.assertRaisesRegex(ValueError, "approval"):
             runner.run_scenario("unused", {}, "android", scenario, self.root)
+
+    def test_waits_past_a_splash_on_each_relaunch_during_mapping_and_replay(self):
+        with patch.object(screen_map.time, "sleep"):
+            driver = SlowLaunchApp()
+            graph = self.map(driver)
+            self.assertIsNone(graph["error"])
+            self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+            self.assertIn("Settings", driver.clicked)
+            scenario = screen_map.draft_scenario("test", graph)
+            scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+            candidate = SlowLaunchApp("example.candidate")
+            result = runner.run_scenario(
+                "unused", {"udid": "fixture", "screenMapPolicy": self.cfg}, "android", scenario, self.root,
+                session=candidate, installed_app_id=candidate.app_id,
+            )
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("Help", candidate.clicked)
+
+    def test_splash_timeout_leaves_no_executable_scenario(self):
+        graph = self.map(SlowLaunchApp(), screenMapLaunchTimeoutSeconds=0)
+        self.assertIn("App stayed on the splash screen", graph["error"])
+        self.assertFalse(graph["screens"])
+        self.assertFalse(screen_map.draft_scenario("test", graph)["steps"])
+
+    def test_locked_android_device_blocks_mapping_before_launch(self):
+        driver = AndroidApp()
+        with patch.object(driver, "is_locked", return_value=True), patch.object(driver, "terminate_app") as stop:
+            graph = self.map(driver)
+        self.assertIn("Unlock it", graph["error"])
+        self.assertFalse(graph["screens"])
+        stop.assert_not_called()
 
     def test_bounded_map_leaves_frontier_containing_clickables(self):
         driver = AndroidApp()

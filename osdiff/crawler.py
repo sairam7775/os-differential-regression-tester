@@ -181,9 +181,12 @@ def _danger_reason(text, cfg):
 def _control_identity(platform, attrs, *, input_field=False):
     """Hash native identity attributes without adding raw values to traces."""
     ignored = {"text", "value"} if input_field else set()
-    if platform == "android" and attrs.get("resource-id") == "null":
-        # UiAutomator2 can return the string "null" for the missing resource ID on a live element.
-        attrs = {**attrs, "resource-id": ""}
+    if platform == "android":
+        # UiAutomator2 reports these missing attributes as "null" in live lookups and omits them in XML.
+        attrs = dict(attrs)
+        for key in ("resource-id", "content-desc"):
+            if attrs.get(key) == "null":
+                attrs[key] = ""
     values = tuple(
         str(attrs.get(key) or "").strip()
         for key in CONTROL_ATTRIBUTES[platform] if key not in ignored

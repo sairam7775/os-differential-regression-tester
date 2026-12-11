@@ -19,7 +19,7 @@ from osdiff.runner import _launch_installed, _save_verified_screenshot, _stop_in
 _APP = "${APP_ID}"
 _NAVIGATION = re.compile(
     r"(?:(?:open|show|view|go to) )?(?:home|settings|preferences|about(?: us)?|help(?: center)?|faq|"
-    r"information|info|news|notifications|menu|navigation|back|navigate up|close|cancel|"
+    r"information|info|news|notifications?|menu|navigation|back|navigate up|close|cancel|"
     r"library|gallery|photos|images|history|profile|dashboard|search|browse|explore|favorites|"
     r"details|overview|tutorial|accessibility|appearance|privacy policy|terms(?: of service| and conditions)?|"
     r"(?:open source |oss )?licen[cs]es?|legal|advanced|display|general|options)"
@@ -46,12 +46,17 @@ class MappingBlocked(RuntimeError):
     """A navigation or screen check that cannot be verified safely."""
 
 
+class _HierarchyPending(MappingBlocked):
+    """The selected app is active, but its hierarchy is still changing or empty."""
+
+
 @dataclass
 class Snapshot:
     fingerprint: str
     markers: dict[str, int]
     headings: tuple[str, ...]
     controls: list[dict]
+    splash: bool
 
 
 def _digest(value):
@@ -149,9 +154,15 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
     }
 
 
+def _require_unlocked(driver, platform):
+    if platform == "android" and driver.is_locked():
+        raise MappingBlocked("Android device is locked. Unlock it and keep the screen awake before retrying.")
+
+
 def _foreground(driver, platform, app_id):
     context = crawler._foreground_context(driver, platform)
     if context.get("package" if platform == "android" else "bundleId") != app_id:
+        _require_unlocked(driver, platform)
         raise MappingBlocked("Selected app lost the foreground. Check for a system prompt or another app.")
     activity = context.get("activity") or ""
     return activity.removeprefix(app_id + ".") if platform == "android" else ""
@@ -190,9 +201,9 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     activity = _foreground(driver, platform, app_id)
     root = crawler._xml_root(driver.page_source)
     if root is None:
-        raise MappingBlocked("Native hierarchy could not be read.")
+        raise _HierarchyPending("Native hierarchy could not be read.")
     if _foreground(driver, platform, app_id) != activity:
-        raise MappingBlocked("App screen changed while the hierarchy was read.")
+        raise _HierarchyPending("App screen changed while the hierarchy was read.")
     nodes, overlay = _nodes(root, platform, app_id)
     patterns = [re.compile(pattern) for pattern in cfg.get("fingerprintIgnorePatterns", [])]
     rows, controls, headings, markers = [], [], [], {}
@@ -252,13 +263,17 @@ def snapshot(driver, platform, app_id, cfg, secrets):
             controls.append(_control(platform, attrs, "surface", cfg, secrets, blocked=surface))
 
     if not rows:
-        raise MappingBlocked(overlay or "No native hierarchy for the selected app was exposed.")
+        _require_unlocked(driver, platform)
+        if overlay:
+            raise MappingBlocked(overlay)
+        raise _HierarchyPending("No native hierarchy for the selected app was exposed.")
     identities = Counter((control["kind"], control.get("identity")) for control in controls)
     for control in controls:
         if control["status"] == "unexplored" and identities[(control["kind"], control["identity"])] > 1:
             control.update(status="blocked", reason="More than one control has the same identity")
     titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
-    return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls)
+    splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
+    return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash)
 
 
 def _tap(driver, platform, app_id, control, cfg):
@@ -313,10 +328,28 @@ def _move(driver, platform, app_id, current, reviewed, cfg):
     time.sleep(float(cfg.get("settleSeconds", .6)))
 
 
-def _relaunch(driver, platform, app_id, cfg, activity=None):
+def _relaunch(driver, platform, app_id, cfg, secrets, activity=None):
+    """Wait for native controls after relaunch so a startup splash cannot become the root."""
+    _require_unlocked(driver, platform)
     _stop_installed(driver, app_id)
     _launch_installed(driver, platform, app_id, activity=activity)
     time.sleep(float(cfg.get("settleSeconds", .6)))
+    timeout = max(0.0, float(cfg.get("screenMapLaunchTimeoutSeconds", 20)))
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            current = snapshot(driver, platform, app_id, cfg, secrets)
+        except _HierarchyPending as exc:
+            reason = str(exc).rstrip(".")
+        else:
+            if not current.splash and current.controls:
+                return current
+            reason = ("App stayed on the splash screen" if current.splash
+                      else "App exposed no native controls after launch")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MappingBlocked(f"{reason} during the {timeout:g}-second startup wait.")
+        time.sleep(min(.4, remaining))
 
 
 def _screen_spec(current, others):
@@ -379,8 +412,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             progress(f"Trying path {attempted}. {len(screens)} screen(s) mapped.")
         incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
         try:
-            _relaunch(driver, platform, app_id, cfg, activity)
-            current = snapshot(driver, platform, app_id, cfg, secrets)
+            current = _relaunch(driver, platform, app_id, cfg, secrets, activity)
             for ref in path:
                 source = screens[ref["screen"]]
                 if current.fingerprint != states[source["id"]].fingerprint:
@@ -463,10 +495,12 @@ class Playback:
         self.by_fingerprint = {screen["match"]["fingerprint"]: screen["id"] for screen in self.screens.values()}
 
     def relaunch(self):
-        _relaunch(self.driver, self.platform, self.app_id, self.cfg, self.activity)
+        _relaunch(self.driver, self.platform, self.app_id, self.cfg, self.secrets, self.activity)
 
     def require_screen(self, screen_id):
         current = snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
+        if current.splash:
+            raise MappingBlocked("App is still on its splash screen.")
         exact = self.by_fingerprint.get(current.fingerprint)
         if exact is None:
             matches = [screen["id"] for screen in self.screens.values()
