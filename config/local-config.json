@@ -92,6 +92,12 @@
   },
   "crawler": {
     "safeMode": true,
+    "screenMapNavigation": {
+      "com.fujifilm.instaxminiLink": [
+        {"strategy": "id", "value": "${APP_ID}:id/btnPhotoBooth"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnMatchTest"}
+      ]
+    },
     "maxScreens": 120,
     "maxDepth": 12,
     "maxActionsPerScreen": 24,
