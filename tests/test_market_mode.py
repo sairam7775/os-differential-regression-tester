@@ -76,6 +76,14 @@ class MarketModeTests(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertIn("os_identity_must_differ", result["errors"])
 
+    def test_android_model_prefix_does_not_establish_os_difference(self):
+        baseline = device(buildFingerprint="example/phone/phone:15/BUILD.1/123:user/release-keys")
+        candidate = device("candidate", osVersion="15", apiLevel="35",
+                           buildFingerprint="example/fold/fold:15/BUILD.1/123:user/release-keys")
+        self.assertIn("os_identity_must_differ", validate_market_pair(baseline, candidate)["errors"])
+        candidate["buildFingerprint"] = "example/fold/fold:15/BUILD.1/124:user/release-keys"
+        self.assertTrue(validate_market_pair(baseline, candidate)["valid"])
+
     def test_hardware_mismatch_warning_or_error(self):
         b = device("baseline")
         c = device("candidate", model="Pixel 10")

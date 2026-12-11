@@ -294,7 +294,12 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
 def _os_identity(device):
     """Form a version/API/patch/build tuple with a consistent marker for unknowns."""
     fields = ("osVersion", "apiLevel", "securityPatch", "buildFingerprint")
-    values = (str(device.get(key) or "").strip() for key in fields)
+    values = [str(device.get(key) or "").strip() for key in fields]
+    if device.get("platform") == "android":
+        # Android fingerprints include brand/product/device before the OS build.
+        # A different phone with the same release, build ID and increment is not a new OS.
+        build = re.fullmatch(r"[^:/]+/[^:/]+/[^:/]+:([^:/]+/[^:/]+/[^:/]+):[^:/]+/[^:/]+", values[-1])
+        values[-1] = build.group(1) if build else ""
     unknown = {"", "unknown", "unavailable", "n/a", "none", "null"}
     return tuple("" if value.lower() in unknown else value for value in values)
 
