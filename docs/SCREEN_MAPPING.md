@@ -35,10 +35,13 @@ It works from the launch state available on the selected baseline. It records
 distinct observed UI states, captures a screenshot of each, and records where
 each attempted control leads. Dialogs and scroll positions can produce separate
 states. A control can lead back to an existing state or leave the state unchanged.
+The same page can have multiple states when its visible controls change.
 The generated scenario checks paths to newly discovered states and the alternate
 routes it successfully observed.
 
 The mapper relaunches between paths while preserving app data and permissions.
+Run activity lists each path from launch, so repeated visits to earlier screens
+are visible alongside the navigation being checked.
 It waits up to 20 seconds by default for the startup screen to clear and native
 controls to appear. A startup timeout blocks that path. If the first launch times
 out, the dashboard reports the reason and disables approval.
