@@ -368,6 +368,42 @@ def _relaunch(driver, platform, app_id, cfg, secrets, activity=None):
         time.sleep(min(.4, remaining))
 
 
+def _read_after_transition(driver, platform, app_id, cfg, secrets):
+    """Retry hierarchy reads interrupted by a transition inside the selected app."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return snapshot(driver, platform, app_id, cfg, secrets)
+        except _HierarchyPending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(.4, remaining))
+
+
+def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation):
+    """Discard an unstable capture and read the destination again without another tap."""
+    attempts = 3 if after_navigation else 1
+    for attempt in range(attempts):
+        if current.fingerprint in seen:
+            return current
+
+        def confirm_capture():
+            observed = snapshot(driver, platform, app_id, cfg, secrets)
+            if observed.fingerprint != current.fingerprint:
+                raise _HierarchyPending("App screen changed while its screenshot was captured.")
+
+        try:
+            _save_verified_screenshot(driver, screenshot, regions, strict=True, confirm=confirm_capture)
+        except _HierarchyPending:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(float(cfg.get("settleSeconds", .6)))
+            current = _read_after_transition(driver, platform, app_id, cfg, secrets)
+        else:
+            return current
+
+
 def _screen_spec(current, others):
     """Pick positive markers that distinguish the screen among observed states."""
     candidates = set(current.markers)
@@ -434,19 +470,14 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 if current.fingerprint != states[source["id"]].fingerprint:
                     raise MappingBlocked("Earlier screen changed after relaunch or during navigation.")
                 _move(driver, platform, app_id, current, source["controls"][ref["control"]], cfg)
-                current = snapshot(driver, platform, app_id, cfg, secrets)
+                current = _read_after_transition(driver, platform, app_id, cfg, secrets)
+            checkpoint = f"screen_{len(screens) + 1:04d}"
+            capture = f"screens/{checkpoint}.png"
+            current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
+                                           out_root / capture, current, seen, after_navigation=bool(path))
             destination = seen.get(current.fingerprint)
             if not destination:
-                destination = f"screen_{len(screens) + 1:04d}"
-                capture = f"screens/{destination}.png"
-
-                def confirm_capture():
-                    observed = snapshot(driver, platform, app_id, cfg, secrets)
-                    if observed.fingerprint != current.fingerprint:
-                        raise MappingBlocked("App screen changed while its screenshot was captured.")
-
-                _save_verified_screenshot(driver, out_root / capture, regions, strict=True,
-                                          confirm=confirm_capture)
+                destination = checkpoint
                 screen = {"id": destination, "path": path,
                           "capture": capture, "controls": current.controls}
                 screens[destination] = screen
@@ -513,8 +544,9 @@ class Playback:
     def relaunch(self):
         _relaunch(self.driver, self.platform, self.app_id, self.cfg, self.secrets, self.activity)
 
-    def require_screen(self, screen_id):
-        current = snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
+    def require_screen(self, screen_id, *, wait_for_transition=False):
+        read_screen = _read_after_transition if wait_for_transition else snapshot
+        current = read_screen(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
         if current.splash:
             raise MappingBlocked("App is still on its splash screen.")
         exact = self.by_fingerprint.get(current.fingerprint)
@@ -528,7 +560,7 @@ class Playback:
         raise MappingBlocked(f"Could not verify arrival at {screen_id} from the reviewed map.")
 
     def action(self, step):
-        current = self.require_screen(step["screen"])
+        current = self.require_screen(step["screen"], wait_for_transition=True)
         control = self.screens[step["screen"]]["controls"][step["control"]]
         if control["status"] not in {"mapped", "unchanged"} or not control.get("destination"):
             raise MappingBlocked("Only observed actions in the reviewed map can run.")

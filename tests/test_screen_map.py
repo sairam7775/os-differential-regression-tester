@@ -268,6 +268,55 @@ class ScreenMapTests(unittest.TestCase):
         self.assertIn("changed", graph["error"])
         self.assertFalse(list(self.root.rglob("*.png")))
 
+    def test_activity_transition_retries_the_read_without_repeating_the_tap(self):
+        class ChangesDuringRead(AndroidApp):
+            def activate_app(self, app_id):
+                super().activate_app(app_id)
+                self.current_activity = ".MainActivity"
+
+            @property
+            def page_source(self):
+                source = super().page_source
+                if self.screen == "settings":
+                    self.current_activity = ".SettingsActivity"
+                return source
+
+        device = ChangesDuringRead()
+        with patch.object(screen_map.time, "sleep"):
+            graph = self.map(device, maxDepth=1)
+            settings = next(s for s in graph["screens"] if s["title"] == "Settings")
+            self.assertEqual(device.clicked.count("Settings"), 1)
+
+            scenario = screen_map.draft_scenario("test", graph)
+            scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+            candidate = ChangesDuringRead()
+            runtime = {"udid": "fixture", "screenMapPolicy": self.cfg}
+            result = runner.run_scenario("unused", runtime, "android", scenario, self.root,
+                                         session=candidate, installed_app_id=candidate.app_id)
+            self.assertIn(settings["id"], result["checkpointsCaptured"])
+            self.assertEqual(candidate.clicked.count("Settings"), 1)
+
+    def test_destination_capture_discards_the_old_frame_without_repeating_the_tap(self):
+        class ChangesDuringDestinationCapture(AndroidApp):
+            def save_screenshot(self, path):
+                color = (0, 255, 0)
+                if self.screen == "settings":
+                    color = (255, 0, 0)
+                    self.screen = "help"
+                Image.new("RGB", (100, 100), color).save(path)
+                return True
+
+        device = ChangesDuringDestinationCapture()
+        graph = self.map(device, maxDepth=1)
+        home, help_screen = graph["screens"]
+        self.assertEqual(help_screen["title"], "Help")
+        routes = {control["label"]: control for control in home["controls"]}
+        self.assertEqual(routes["Settings"]["destination"], help_screen["id"])
+        self.assertEqual(routes["Help"]["destination"], help_screen["id"])
+        self.assertEqual(device.clicked.count("Settings"), 1)
+        with Image.open(self.root / help_screen["capture"]) as screenshot:
+            self.assertEqual(screenshot.getpixel((50, 50)), (0, 255, 0))
+
     def test_replay_binds_android_locator_to_variant_and_checks_destination(self):
         scenario = screen_map.draft_scenario("test", self.map(AndroidApp()))
         scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}

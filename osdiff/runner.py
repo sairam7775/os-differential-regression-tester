@@ -368,7 +368,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                     confirm_screen = None
                     if playback:
                         confirm_screen = lambda: playback.require_screen(step["mappedScreen"])
-                        confirm_screen()
+                        playback.require_screen(step["mappedScreen"], wait_for_transition=True)
                     assertions = _checkpoint(
                         driver,
                         platform,
