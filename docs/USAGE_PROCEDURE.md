@@ -11,10 +11,13 @@ automatic comparisons.
 ## 1. Set up and check prerequisites
 
 Run the commands from the repository root. Use Python 3.10+, Node
-`^20.19.0 || ^22.12.0 || >=24`, and npm 10+. For virtual Android, install
-Java, set `JAVA_HOME`, and install the Android SDK command-line tools, platform
-tools, and emulator. Put `adb` on PATH. For iOS, use macOS with Xcode and install
-the two Simulator runtimes you intend to compare.
+`^20.19.0 || ^22.12.0 || >=24`, and npm 10+. For virtual Android, install a JDK
+and the Android SDK command-line tools, platform-tools, and emulator. If you
+installed the SDK outside the Android Studio default location, set
+`ANDROID_SDK_ROOT` or `ANDROID_HOME`. On macOS the CLI and dashboard look up an
+installed JDK when `JAVA_HOME` is unset. On other hosts, configure `JAVA_HOME`.
+For iOS, use macOS with Xcode and install the two Simulator runtimes you intend
+to compare.
 
 Check the interpreter selected by your shell before running setup. The shell
 script uses `python3`, so adjust PATH if `python3 --version` shows an older
@@ -38,8 +41,10 @@ On Windows:
 
 Check the setup output for Python, npm, and Appium driver installation errors.
 Resolve missing prerequisites identified by `doctor` before continuing. On
-macOS, use `--platform ios` to check the iOS tooling. For subsequent Windows
-examples, use `.\scripts\osdiff.ps1` and enter each command on one line.
+macOS, use `--platform ios` to check that Xcode works and the XCUITest driver is
+installed. Use the dashboard's readiness check with the physical iOS target to
+verify connectivity and WebDriverAgent signing. For subsequent Windows examples,
+use `.\scripts\osdiff.ps1` and enter each command on one line.
 [Quick start](QUICKSTART.md) · [Baseline assessment](BASELINE_ASSESSMENT.md)
 
 ## Compare two installed apps on one device

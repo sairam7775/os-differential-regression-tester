@@ -175,9 +175,9 @@ commands to comparison dependencies.
 
 ### Priority 2: real-device readiness
 
-- Standardize ADB lookup. `devices.adb_path` honors SDK environment variables,
-  whereas `market` and market resets primarily require ADB on PATH. Doctor
-  can find ADB while market-run cannot use it.
+- Doctor, device listing, and market device probes now share SDK-aware ADB
+  lookup. Verify reset behavior with a physical Android device during market-run
+  acceptance testing.
 - Add subprocess timeouts to virtual target listing; verify Appium readiness
   payloads rather than only HTTP 200. Validate base paths, address, and scheme
   before local startup, and clean up processes after startup failure.

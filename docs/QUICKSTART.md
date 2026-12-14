@@ -7,9 +7,10 @@ The following describes setup and command shapes; it is not device test evidence
 ## 1. Install prerequisites
 
 Use Python 3.10+, supported Node/npm as listed in README, and network/package
-access for installation. Android needs Java/`JAVA_HOME` and Android SDK platform
-tools with `adb` on PATH. Virtual Android also needs SDK command-line tools and
-an emulator. iOS needs macOS/Xcode, installed simulator runtimes for virtual
+access for installation. Android needs a JDK and Android SDK platform-tools.
+Set `JAVA_HOME` on Windows or Linux. On macOS the tool can resolve an installed
+JDK automatically. Virtual Android also needs SDK command-line tools and an
+emulator. iOS needs macOS/Xcode, installed simulator runtimes for virtual
 testing, or trusted real iPhones with Developer Mode and WDA signing for market mode.
 
 Windows:
