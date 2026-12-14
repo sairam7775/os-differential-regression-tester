@@ -1,22 +1,23 @@
 # Map app screens and approve a comparison
 
 Start the [local dashboard](USAGE_PROCEDURE.md#local-dashboard), choose Android
-or iOS, and select a baseline. Use the baseline app on a connected device for
-**Two installed apps** or **Physical devices**. For **Virtual OS versions**, select a
-local APK or Simulator `.app`, its baseline OS, and the image or Simulator model.
+or iOS in **Test type**, and open **Apps and devices**. Select an installed
+baseline app or choose a local APK or Simulator `.app` and its baseline OS.
 
-1. Choose **Map app screens**. Mapping needs one app and one baseline. You can
-   fill in the candidate afterward. The mapper opens the baseline app and follows
-   native controls it can identify as navigation.
-2. Open **Review map**. Select any screen to see its screenshot, the path from
+1. In **Scenario**, choose **Map the baseline app** and select **Map baseline
+   screens**. Mapping needs one app and one baseline. You can fill in the
+   candidate afterward. The mapper opens the baseline app and follows native
+   controls it can identify as navigation.
+2. When the draft appears, select a screen to see its screenshot, the path from
    launch, and the controls the app exposed. Select a destination in the control
-   table to see that screen. Review controls listed as blocked, failed, or
-   unexplored. Download **Draft JSON** to inspect all paths and checkpoints.
-3. Finish choosing the comparison targets in **Configure**. Keep the mapped
-   baseline selection. Choose **Approve scenario and start comparison** to run the
-   reviewed paths. The normal readiness checks run first. Physical OS comparisons
-   still need a matching app version and build and a verified OS difference.
-4. Follow **Run activity**, then open the HTML or PDF under **Run results**.
+   table to see that screen. Review blocked, failed, and unexplored controls.
+   Download **Draft JSON** to inspect all paths and checkpoints.
+3. Choose **Continue to run**. Use **Edit apps and devices** if you still need to
+   choose a candidate. Keep the mapped baseline selection. Check the summary,
+   then choose **Approve scenario and run**. Readiness runs before the comparison.
+   Physical OS comparisons need a matching app version and build and a verified
+   OS difference.
+4. Follow **Run activity**, then open the HTML or PDF under **Results**.
    Reports show the results from the approved paths and keep the map's coverage
    marked **PARTIAL**. An incomplete map cannot yield a compatibility PASS.
 

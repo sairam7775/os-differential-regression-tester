@@ -122,35 +122,36 @@ On Windows, run `.\scripts\osdiff.ps1 dashboard --open`. The command prints the
 loopback URL. Keep that terminal running while using the dashboard. Add
 `--port 8766` if the default port 8765 is already in use.
 
-1. Select **Android** or **iOS** and choose the comparison workflow.
-2. For **Two installed apps**, choose a connected or booted device, then start
-   typing an installed app name in **Baseline app** or **Candidate app**. The
-   suggestions show the actual app ID beside the name when needed. You can
-   also enter either ID directly. Both apps use the device’s current OS.
-   For **Virtual OS versions**, choose two installed OS images or Simulator
-   runtimes and enter a local APK or Simulator `.app` path. Both Android OS images
-   must use the same image variant. For **Physical devices**, select two connected
-   phones and choose the store app by name from the baseline phone, or enter
-   its ID. Both phones need the same app version and
-   build and a verified difference in OS release, build, or patch.
-3. Add one or more local scenario JSON files, or choose **Map app screens** to
-   generate a draft scenario from the baseline. You can review the reached screens,
-   screenshots, controls, and gaps, then approve the generated scenario from the
-   dashboard. [Screen mapping and approval](SCREEN_MAPPING.md)
-   Local scenario paths may be absolute or relative to the repository. Review
-   scenario actions before starting a test.
-   All three dashboard workflows use explicit scenarios. The physical workflow
-   relaunches the preinstalled apps while preserving app data.
-4. Select **Check readiness** to test device access, installation, native
-   launch, and Appium on the selected devices. To diagnose one app, use **Two
-   installed apps** with a single app ID. A readiness check does not need a
-   scenario. The physical-device workflow checks app version and build parity
-   and verified OS difference. For virtual OS versions, readiness checks
-   local inputs and tooling, then defers app launch until the run provisions
-   the devices.
-5. Select **Start comparison**. The dashboard repeats readiness on the current
-   selection and stops at any setup blocker. Follow **Run activity** for status
-   and messages. **Run results** opens completed reports and PDFs.
+1. In **Test type**, select **Android** or **iOS** and choose the kind of
+   comparison.
+2. In **Apps and devices**, select the baseline and candidate. For **Two apps on
+   one device**, choose a connected or booted device and select both installed
+   variants. For **One store app on two phones**, choose the phones and the app
+   from the baseline phone. Both phones need the same app version and build and
+   a verified difference in OS release, build, or patch. For **One app on two
+   virtual OS versions**, select two installed OS images or Simulator runtimes
+   and enter a local APK or Simulator `.app` path. Both Android images must use
+   the same image variant. You can choose an installed app by name or enter its
+   package or bundle ID.
+3. In **Scenario**, choose **Map the baseline app** to capture screens and
+   review the draft, or **Use scenario files** to choose existing JSON. You can
+   map before choosing a candidate. Local paths may be absolute or relative to
+   the repository. Review the actions before running them on a test device.
+   [Screen mapping and approval](SCREEN_MAPPING.md)
+4. In **Run**, confirm the selected apps, devices, and scenario. Choose
+   **Approve scenario and run** for a new map or **Start comparison** for a
+   previously approved map or scenario file. The dashboard checks readiness on
+   the current selection and stops at any setup blocker. Physical comparisons
+   relaunch the preinstalled app while preserving app data.
+5. Follow the readiness checks and activity log. The dashboard opens **Results**
+   when a report is available. Open the HTML or PDF there. Use **Saved results**
+   to revisit older reports.
+
+Use **Check setup only** in **Apps and devices** to diagnose device access,
+installation, native launch, and Appium without choosing a scenario. To test one
+installed app, choose **Two apps on one device** and fill in the baseline app.
+For virtual OS versions, readiness checks local inputs and tooling and defers app
+launch until provisioning.
 
 Readiness can bring a selected installed app to the foreground. It does not
 install the tested app or interact with its controls. If iOS blocks native
@@ -173,7 +174,7 @@ tests need the SDK command-line tools to create tool-owned AVDs. iOS requires
 macOS and Xcode. Pass a trusted local `--config` before `dashboard` to use
 custom Appium and report settings.
 
-**Prepare a store app** opens the official listing when internet access is
+**Install an app from the store** opens the official listing when internet access is
 available. On Android it can also open the listing on a selected device where
 Google Play is available. On iOS, use the numeric App Store listing ID and open
 the link on the target iPhone. Complete any sign-in and installation in the

@@ -34,13 +34,12 @@ Start the dashboard from the repository root.
 ./scripts/osdiff.sh dashboard --open
 ```
 
-Choose **Android** or **iOS**, select two installed apps on one device, one app
-across two installed virtual OS versions, or a matched store app across two
-physical devices. Select installed apps by name or enter their IDs. Use
-**Check readiness** to diagnose device and app setup.
-Use **Map app screens** to discover reachable native screens on the baseline,
-review their screenshots and controls, and approve a generated scenario. You can
-also add your own scenario. Follow the run log and open the results and PDF.
+Follow **Test type**, **Apps and devices**, **Scenario**, **Run**, and **Results**.
+Choose **Android** or **iOS** and compare two installed apps on the same device,
+one app across two virtual OS versions, or the same store build on two phones
+with different OS identities. Select installed apps by name or enter their IDs.
+Map and review baseline screens or choose existing scenario files. The dashboard
+checks readiness before running the scenario and opens the results when it finishes.
 The server listens on `127.0.0.1:8765` by default.
 Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
 [Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard) · [Screen mapping and approval](docs/SCREEN_MAPPING.md)
