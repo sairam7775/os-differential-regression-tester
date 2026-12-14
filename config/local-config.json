@@ -95,6 +95,7 @@
     "screenMapNavigation": {
       "com.fujifilm.instaxminiLink": [
         {"strategy": "id", "value": "${APP_ID}:id/btnPhotoBooth"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnKomadori"},
         {"strategy": "id", "value": "${APP_ID}:id/btnMatchTest"}
       ]
     },
