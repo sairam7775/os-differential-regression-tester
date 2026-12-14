@@ -30,6 +30,8 @@ def _bind_app(scenario, app_id):
     for step in bound["steps"]:
         if "locator" in step:
             _bind_locator(step["locator"], app_id)
+        if "marker" in step.get("system", {}):
+            _bind_locator(step["system"]["marker"], app_id)
         for assertion in step.get("assertions", []):
             _bind_locator(assertion["locator"], app_id)
         if step["type"] in {"activate_app", "terminate_app"}:

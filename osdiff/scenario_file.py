@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from zipfile import BadZipFile
 
+from osdiff.system_ui import validate_scenario
+
 SCENARIO_EXTENSIONS = {".json", ".xlsx"}
 ACTIONS = ("checkpoint", "tap", "wait_for", "type_text", "back", "sleep")
 LOCATORS = ("id", "accessibility_id", "xpath", "class_name", "android_uiautomator", "ios_predicate", "ios_class_chain")
@@ -119,6 +121,7 @@ def _load_excel(path):
 
 def read_scenario(path):
     path = Path(path)
-    if path.suffix.lower() == ".xlsx":
-        return _load_excel(path)
-    return json.loads(path.read_text(encoding="utf-8"))
+    scenario = _load_excel(path) if path.suffix.lower() == ".xlsx" else json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(scenario, dict) and isinstance(scenario.get("steps"), list):
+        validate_scenario(scenario)
+    return scenario

@@ -19,6 +19,7 @@ from xml.etree import ElementTree
 from PIL import Image
 
 from osdiff.scenario_file import read_scenario
+from osdiff.system_ui import SystemUI, SystemUIBlocked, is_system_step, validate_scenario
 
 from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_values, write_json, write_text
 
@@ -189,7 +190,7 @@ def _require_foreground(driver, app_id):
         raise RuntimeError(f"Expected {app_id} in the foreground")
 
 
-def _launch_installed(driver, platform, app_id, *, activity=None):
+def _launch_installed(driver, platform, app_id, *, activity=None, wait_for_foreground=True):
     if platform == "ios":
         # XCUITest's activateApp requires a running process.
         driver.execute_script("mobile: launchApp", {"bundleId": app_id})
@@ -208,7 +209,8 @@ def _launch_installed(driver, platform, app_id, *, activity=None):
             raise RuntimeError("Android did not confirm the requested activity launch")
     else:
         driver.activate_app(app_id)
-    WebDriverWait(driver, 10).until(lambda session: session.query_app_state(app_id) == 4)
+    if wait_for_foreground:
+        WebDriverWait(driver, 10).until(lambda session: session.query_app_state(app_id) == 4)
 
 
 def _stop_installed(driver, app_id):
@@ -256,7 +258,7 @@ def _save_verified_screenshot(driver, screenshot, regions, *, confirm=None, stri
 
 def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle_seconds,
                 sensitive_env_names=None, sensitive_regions=None, *, installed_app_id=None, device_id=None,
-                strict_evidence=False, confirm_screen=None):
+                strict_evidence=False, confirm_screen=None, system_checkpoint=False):
     """Evaluate readiness assertions, settle, and persist screenshot/source/state artifacts.
     
     Assertions returning false do not stop capture. recentActions covers steps since
@@ -265,6 +267,8 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
     folder = private_dir(out_root / scenario_name / step["id"])
     if installed_app_id:
         _require_foreground(driver, installed_app_id)
+    if system_checkpoint:
+        confirm_screen()
 
     # Assertions act as readiness checks. Capture only after they have completed,
     # otherwise the screenshot/source can represent a transitional screen.
@@ -289,11 +293,13 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
         raise CheckpointCaptureError(f"Checkpoint screenshot unavailable ({type(exc).__name__})") from exc
 
     try:
-        source = driver.page_source or ""
+        source = (f'<system-ui kind="{step["system"]["kind"]}"/>' if system_checkpoint else driver.page_source or "")
     except Exception as exc:
         raise CheckpointCaptureError(f"Checkpoint hierarchy unavailable ({type(exc).__name__})") from exc
     if installed_app_id:
         _require_foreground(driver, installed_app_id)
+    if system_checkpoint:
+        confirm_screen()
     secrets = [os.getenv(name) for name in (sensitive_env_names or []) if os.getenv(name)]
     try:
         if strict_evidence:
@@ -327,11 +333,14 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
     from osdiff import screen_map
 
     screen_map.validate_review(scenario)
+    validate_scenario(scenario)
+    active_steps = [step for step in scenario["steps"] if not step.get("platforms") or platform in step["platforms"]]
+    tests_system_ui = any(is_system_step(step) for step in active_steps)
     driver = session
     launch_activity = runtime.get("appActivity") if installed_app_id else None
     env_names = runtime.get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"])
     mapped = "screenMap" in scenario
-    strict_evidence = mapped or bool(installed_app_id) or runtime.get("strictScenarioEvidence", False)
+    strict_evidence = tests_system_ui or mapped or bool(installed_app_id) or runtime.get("strictScenarioEvidence", False)
     device_id = runtime["udid"] if strict_evidence else None
     secrets = [os.getenv(name) for name in env_names] + [device_id] if strict_evidence else []
     run = {
@@ -345,18 +354,26 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
     recent = []
     try:
         if session is None:
-            driver = webdriver.Remote(server_url, options=_options(runtime, platform))
+            options_runtime = {**runtime, "autoGrantPermissions": False} if tests_system_ui else runtime
+            driver = webdriver.Remote(server_url, options=_options(options_runtime, platform))
         playback = screen_map.Playback(driver, platform, runtime, installed_app_id, scenario) if mapped else None
+        test_app = installed_app_id or runtime.get("appPackage" if platform == "android" else "bundleId")
+        system_ui = SystemUI(driver, platform, test_app, _loc) if tests_system_ui else None
+        system_pending = False
         if installed_app_id and not playback:
             _stop_installed(driver, installed_app_id)
-            _launch_installed(driver, platform, installed_app_id, activity=launch_activity)
+            if active_steps and is_system_step(active_steps[0]):
+                _launch_installed(driver, platform, installed_app_id, activity=launch_activity, wait_for_foreground=False)
+            else:
+                _launch_installed(driver, platform, installed_app_id, activity=launch_activity)
         path_failed = False
         path_error = None
         if playback:
             run["mappedPathFailures"] = {}
-        for step in scenario["steps"]:
-            if step.get("platforms") and platform not in step["platforms"]:
-                continue
+        for step in active_steps:
+            system_step = is_system_step(step)
+            if system_pending and not system_step:
+                raise SystemUIBlocked("Verify return to the app before continuing with regular scenario steps.")
             if playback and step["type"] == "mapped_relaunch":
                 path_failed = False
                 path_error = None
@@ -367,7 +384,11 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                     continue
                 try:
                     confirm_screen = None
-                    if playback:
+                    if system_step:
+                        system_ui.wait_for_screen(step)
+                        confirm_screen = lambda: system_ui.confirm(step)
+                        system_pending = True
+                    elif playback:
                         confirm_screen = lambda: playback.require_screen(step["mappedScreen"])
                         playback.require_screen(step["mappedScreen"], wait_for_transition=True)
                     assertions = _checkpoint(
@@ -380,10 +401,11 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                         runtime.get("checkpointSettleSeconds", 0.25),
                         env_names,
                         runtime.get("sensitiveRegions", {}),
-                        installed_app_id=playback.app_id if playback else installed_app_id,
+                        installed_app_id=None if system_step else playback.app_id if playback else installed_app_id,
                         device_id=device_id,
                         strict_evidence=strict_evidence,
                         confirm_screen=confirm_screen,
+                        **({"system_checkpoint": True} if system_step else {}),
                     )
                 except Exception as exc:
                     if playback:
@@ -411,6 +433,9 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                     playback.relaunch()
                 elif playback and step["type"] == "mapped_action":
                     playback.action(step)
+                elif system_step:
+                    system_ui.execute(step)
+                    system_pending = step["type"] != "return_to_app"
                 elif installed_app_id and step["type"] == "activate_app":
                     _launch_installed(driver, platform, installed_app_id, activity=launch_activity)
                 else:
@@ -436,6 +461,8 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 run["actions"].append(rec)
                 recent.append(rec)
                 run["completedSteps"] += 1
+        if system_pending:
+            raise SystemUIBlocked("The scenario ended before returning to the test app.")
         if playback and run["mappedPathFailures"]:
             raise RuntimeError(f"{len(run['mappedPathFailures'])} reviewed path(s) could not be verified")
         if strict_evidence and any(action["status"] != "passed" for action in run["actions"]):
@@ -443,6 +470,8 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
         run["status"] = "passed"
     except Exception as exc:
         run["status"] = "failed"
+        if isinstance(exc, SystemUIBlocked):
+            run["blockedSystemUI"] = True
         run["error"] = f"{type(exc).__name__}: {exc}"
         if strict_evidence:
             run["error"] = redact_values(run["error"], secrets)

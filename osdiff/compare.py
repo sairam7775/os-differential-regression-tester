@@ -395,6 +395,8 @@ def _execution_results(results_root, platform):
         if b.get("status") != "passed":
             capture_failure = b.get("captureFailedCheckpoint")
             reason = "baseline_evidence_unavailable" if capture_failure else "baseline_execution_failed"
+            if b.get("blockedSystemUI"):
+                reason = "baseline_system_ui_blocked"
             output.append(
                 {
                     "platform": platform,
@@ -439,14 +441,17 @@ def _execution_results(results_root, platform):
         if c.get("status") != "passed":
             capture_failure = c.get("captureFailedCheckpoint")
             reason = "candidate_evidence_unavailable" if capture_failure else "candidate_execution_failed"
+            if c.get("blockedSystemUI"):
+                reason = "candidate_system_ui_blocked"
+            invalid = bool(capture_failure or c.get("blockedSystemUI"))
             output.append(
                 {
                     "platform": platform,
                     "scenario": scenario,
                     "checkpoint": "__execution__",
-                    "comparisonStatus": "INVALID" if capture_failure else "FAIL",
-                    "riskScore": 100 if capture_failure else 98,
-                    "severity": "Invalid" if capture_failure else "Critical",
+                    "comparisonStatus": "INVALID" if invalid else "FAIL",
+                    "riskScore": 100 if invalid else 98,
+                    "severity": "Invalid" if invalid else "Critical",
                     "reasons": [reason],
                     **({"captureFailedCheckpoint": capture_failure} if capture_failure else {}),
                     "behaviorRegressions": [
