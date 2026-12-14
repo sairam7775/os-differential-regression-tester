@@ -36,6 +36,11 @@ _IOS_TAPS = {"XCUIElementTypeButton", "XCUIElementTypeCell", "XCUIElementTypeLin
 _IOS_SCROLLS = {"XCUIElementTypeTable", "XCUIElementTypeScrollView", "XCUIElementTypeCollectionView"}
 _IOS_OTHER = {"XCUIElementTypeSwitch", "XCUIElementTypeSlider", "XCUIElementTypePickerWheel",
               "XCUIElementTypeSegmentedControl", "XCUIElementTypeImage"}
+_RADIO_ROLES = {"android.widget.RadioButton", "XCUIElementTypeRadioButton"}
+_CONTINUE_CHOICES = {"next", "continue", "proceed", "ok", "done", "confirm", "save"}
+_CONSENT_CHOICE = re.compile(r"\b(?:agree|consent|accept|decline|allow (?:log|data) collection)\b")
+_PRIVACY_HEADING = re.compile(r"\b(?:privacy (?:policy|notice|settings)|terms (?:and conditions|of use|of service))\b")
+_REGION_HEADING = re.compile(r"\b(?:set|choose|select) (?:your )?(?:location|region|country)\b")
 _ANDROID_CHROME = {"com.android.systemui"}
 _ANDROID_PAGERS = {"androidx.viewpager.widget.ViewPager", "android.support.v4.view.ViewPager"}
 _ANDROID_HORIZONTAL = _ANDROID_PAGERS | {"android.widget.HorizontalScrollView"}
@@ -60,6 +65,10 @@ class _HierarchyPending(MappingBlocked):
 class _UserActionRequired(MappingBlocked):
     """The baseline device needs an operator before navigation can continue."""
 
+    def __init__(self, message, gate=None):
+        super().__init__(message)
+        self.gate = gate
+
 
 class _OutsideBaseline(_UserActionRequired):
     """The baseline is not the active app, including during launch."""
@@ -75,6 +84,7 @@ class Snapshot:
     pager_pages: dict[str, str]
     pager_buttons: dict[tuple[str, str], str]
     user_action: str | None = None
+    user_gate: str | None = None
 
 
 def _digest(value):
@@ -255,6 +265,27 @@ def _pager_buttons(controls, navigator):
     return {key: button for key, button in pairs.items() if counts[button] == 1}
 
 
+def _choice_gate(nodes, platform):
+    """Recognize a visible consent or onboarding choice without choosing a value."""
+    visible = [(node.attrib, role) for node, _, role, _ in nodes]
+    choices = [attrs for attrs, role in visible if role in _RADIO_ROLES]
+    # A disabled continuation button still describes the action this screen requires.
+    buttons = [attrs for attrs, role in visible
+               if role in _IOS_TAPS or role == "android.widget.Button" or crawler._truthy(attrs.get("clickable"))]
+    button_labels = {_words(label) for attrs in buttons for label in _labels(platform, attrs) if label}
+    has_continue = bool(button_labels & _CONTINUE_CHOICES)
+    labels = [_words(label) for attrs, _ in visible for label in _labels(platform, attrs)[:2] if label]
+    has_consent = any(_CONSENT_CHOICE.search(label) for label in button_labels)
+    if any(_PRIVACY_HEADING.search(label) for label in labels) and (has_consent or (choices and has_continue)):
+        return "privacy", "Review the privacy or terms choices on the baseline device and select the response you intend to test."
+    if choices and has_continue and any(_REGION_HEADING.search(label) for label in labels):
+        return "region", "Choose the test region on the baseline device and use the app’s Next button."
+    if choices and has_continue and not any(_navigation_label(label) for label in button_labels):
+        choice_key = _digest([_labels(platform, attrs) for attrs in choices])
+        return choice_key, "This screen needs a selection. Choose the intended option on the baseline device and continue in the app."
+    return None, None
+
+
 def snapshot(driver, platform, app_id, cfg, secrets):
     activity = _foreground(driver, platform, app_id)
     root = crawler._xml_root(driver.page_source)
@@ -265,13 +296,17 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     nodes, overlay = _nodes(root, platform, app_id)
     nodes = list(nodes)
     user_action = None
+    user_gate = None
     permission_window = any(node.get("package", "").endswith(".permissioncontroller") for node in root.iter())
     native_alert = any(role == "XCUIElementTypeAlert" or node.get("resource-id") == "android:id/alertTitle"
                        for node, _, role, _ in nodes)
     if permission_window:
+        user_gate = "permission"
         user_action = "A permission prompt needs your response. Choose the intended option on the baseline device."
-    elif overlay or native_alert:
-        user_action = "A dialog or system screen needs your input. Complete or dismiss it on the baseline device, then return to the app."
+    else:
+        user_gate, user_action = _choice_gate(nodes, platform)
+        if not user_action and (overlay or native_alert):
+            user_action = "A dialog or system screen needs your input. Complete or dismiss it on the baseline device, then return to the app."
     visible_pagers = {_portable(node.attrib, app_id).get("resource-id") for node, _, role, surface in nodes
                       if role in _ANDROID_PAGERS and not surface and crawler._is_scrollable(platform, node.attrib)}
     cfg = {**cfg, "reviewedNavigation": [entry for entry in cfg.get("reviewedNavigation", [])
@@ -316,6 +351,10 @@ def snapshot(driver, platform, app_id, cfg, secrets):
             controls.append(_control(platform, attrs, "input", cfg, secrets,
                                      blocked=surface or "Input requires prepared test data"))
             continue
+        if role in _RADIO_ROLES:
+            controls.append(_control(platform, attrs, "radio", cfg, secrets,
+                                     blocked=surface or "Radio choice requires operator input"))
+            continue
         android_click = platform == "android" and crawler._truthy(attrs.get("clickable"))
         android_other = platform == "android" and any(crawler._truthy(attrs.get(key)) for key in ("checkable", "long-clickable"))
         ios_click = platform == "ios" and role in _IOS_TAPS
@@ -341,7 +380,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     if not rows:
         _require_unlocked(driver, platform)
         if user_action:
-            raise _UserActionRequired(user_action)
+            raise _UserActionRequired(user_action, user_gate)
         if overlay:
             raise MappingBlocked(overlay)
         raise _HierarchyPending("No native hierarchy for the selected app was exposed.")
@@ -353,7 +392,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
     return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash,
                     _pager_pages(activity, rows, pagers), _pager_buttons(controls, cfg.get("pagerNavigation", {})),
-                    user_action)
+                    user_action, user_gate)
 
 
 def _tap(driver, platform, app_id, control, cfg):
@@ -472,14 +511,14 @@ def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screen
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
         if interactive and current.user_action:
-            raise _UserActionRequired(current.user_action)
+            raise _UserActionRequired(current.user_action, current.user_gate)
         if current.fingerprint in seen:
             return current
 
         def confirm_capture():
             observed = snapshot(driver, platform, app_id, cfg, secrets)
             if interactive and observed.user_action:
-                raise _UserActionRequired(observed.user_action)
+                raise _UserActionRequired(observed.user_action, observed.user_gate)
             if observed.fingerprint != current.fingerprint:
                 raise _HierarchyPending("App screen changed while its screenshot was captured.")
 
@@ -567,6 +606,26 @@ def _pager_attempt(path, screens, states, control):
     return (route, identity, page, kind), len(directions) > 1
 
 
+def _operator_retry(driver, platform, app_id, cfg, secrets, issue, seen, prompt, route, can_skip):
+    """Let consecutive onboarding gates finish before retrying the route from launch."""
+    if issue.gate in seen:
+        return False, "Device input was still required when the route was retried. " + str(issue)
+    while True:
+        seen.add(issue.gate)
+        if not prompt(str(issue), route, can_skip):
+            return False, "User skipped a route that required device input. " + str(issue)
+        try:
+            current = snapshot(driver, platform, app_id, cfg, secrets)
+            next_issue = _UserActionRequired(current.user_action, current.user_gate) if current.user_action else None
+        except _UserActionRequired as exc:
+            next_issue = exc
+        except MappingBlocked:
+            next_issue = None
+        if not next_issue or not next_issue.gate or next_issue.gate in seen:
+            return True, str(issue)
+        issue = next_issue
+
+
 def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print,
           request_input=None):
     """Explore native taps before gestures with data-preserving relaunch and branch outcomes."""
@@ -576,7 +635,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
     )}
     screens, seen, states = {}, {}, {}
     tested_pager_actions = set()
-    prompted_routes = set()
+    prompted_routes = {}
     taps, gestures = deque([[]]), deque()
     attempted = 0
     error = None
@@ -602,14 +661,14 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             current = _relaunch(driver, platform, app_id, cfg, secrets, activity, interactive=request_input is not None)
             for ref in path:
                 if request_input and current.user_action:
-                    raise _UserActionRequired(current.user_action)
+                    raise _UserActionRequired(current.user_action, current.user_gate)
                 source = screens[ref["screen"]]
                 if current.fingerprint != states[source["id"]].fingerprint:
                     raise MappingBlocked("Earlier screen changed after relaunch or during navigation.")
                 _move(driver, platform, app_id, current, source["controls"][ref["control"]], cfg)
                 current = _read_after_transition(driver, platform, app_id, cfg, secrets)
             if request_input and current.user_action:
-                raise _UserActionRequired(current.user_action)
+                raise _UserActionRequired(current.user_action, current.user_gate)
             checkpoint = f"screen_{len(screens) + 1:04d}"
             capture = f"screens/{checkpoint}.png"
             current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
@@ -644,17 +703,13 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             reason = str(exc) if isinstance(exc, MappingBlocked) else f"Appium action or capture failed ({type(exc).__name__})"
             if request_input and isinstance(exc, _UserActionRequired):
                 key = tuple((ref["screen"], ref["control"]) for ref in path)
-                if key not in prompted_routes:
-                    prompted_routes.add(key)
-                    if request_input(reason, route, bool(path)):
-                        if attempted < limits["maxTotalPaths"]:
-                            queue.appendleft(path)
-                            continue
-                        reason = "Path limit reached before the route could be verified after user input."
-                    else:
-                        reason = "User skipped a route that required device input. " + reason
-                else:
-                    reason = "Device input was still required when the route was retried. " + reason
+                retry, reason = _operator_retry(driver, platform, app_id, cfg, secrets, exc,
+                                                prompted_routes.setdefault(key, set()), request_input, route, bool(path))
+                if retry:
+                    if attempted < limits["maxTotalPaths"]:
+                        queue.appendleft(path)
+                        continue
+                    reason = "Path limit reached before the route could be verified after user input."
             if incoming is None:
                 error = reason
                 break

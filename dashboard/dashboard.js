@@ -618,7 +618,7 @@ function initialiseDashboard() {
       cell.textContent = "No native controls were exposed on this screen.";
     }
     const statuses = { mapped: "Reached", unchanged: "No change", blocked: "Blocked", failed: "Failed", unexplored: "Unexplored" };
-    const labels = { tap: "Tap", scroll_down: "Scroll", swipe_left: "Swipe", swipe_right: "Swipe",
+    const labels = { tap: "Tap", radio: "Radio button", scroll_down: "Scroll", swipe_left: "Swipe", swipe_right: "Swipe",
       surface: "Surface", input: "Input" };
     for (const control of screen.controls) {
       const row = list.insertRow();

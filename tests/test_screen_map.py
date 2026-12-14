@@ -478,6 +478,62 @@ class ScreenMapTests(unittest.TestCase):
                     self.assertIn("still required" if decision else "User skipped", settings["reason"])
                 self.assertEqual(graph["coverageStatus"], "PARTIAL")
 
+    def test_region_then_privacy_prompt_before_replaying_launch(self):
+        class OnboardingApp(AndroidApp):
+            gate = "region"
+
+            @property
+            def page_source(self):
+                if self.gate == "home":
+                    return super().page_source
+                doc = ET.Element("hierarchy")
+                title, choice, button = (("Set location", "Europe", "Next") if self.gate == "region"
+                                         else ("Privacy Policy", "I agree to the privacy policy", "OK"))
+                for role, label, extra in (
+                    ("TextView", title, {}),
+                    ("RadioButton", choice, {"checkable": "true", "clickable": "true"}),
+                    ("Button", button, {"clickable": "true", "enabled": "false"}),
+                ):
+                    ET.SubElement(doc, "node", {"package": self.app_id, "class": "android.widget." + role,
+                                               "text": label, "bounds": "[0,0][100,40]", **extra})
+                return ET.tostring(doc, encoding="unicode")
+
+        driver = OnboardingApp()
+        observed = screen_map.snapshot(driver, "android", driver.app_id, self.cfg, [])
+        self.assertEqual([(c["label"], c["status"]) for c in observed.controls if c["kind"] == "radio"],
+                         [("Europe", "blocked")])
+        prompts = []
+
+        def respond(message, route, can_skip):
+            prompts.append(message)
+            self.assertEqual(route, "Launch")
+            self.assertFalse(can_skip)
+            self.assertFalse(driver.clicked)
+            driver.gate = "privacy" if driver.gate == "region" else "home"
+            return True
+
+        graph = screen_map.crawl(driver, "android", driver.app_id, self.root, self.cfg,
+                                 progress=lambda _: None, request_input=respond)
+        self.assertIsNone(graph["error"])
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("test region", prompts[0])
+        self.assertIn("privacy", prompts[1])
+        self.assertEqual(graph["screens"][0]["title"], "Home")
+
+    def test_read_only_privacy_page_does_not_require_consent(self):
+        class PrivacyDocument(AndroidApp):
+            @property
+            def page_source(self):
+                return (f'<hierarchy><node package="{self.app_id}" class="android.widget.TextView" '
+                        'text="Privacy Policy"/>'
+                        f'<node package="{self.app_id}" class="android.widget.Button" '
+                        'clickable="true" text="Close" bounds="[0,10][100,50]"/></hierarchy>')
+
+        driver = PrivacyDocument()
+        snapshot = screen_map.snapshot(driver, "android", driver.app_id, self.cfg, [])
+        self.assertIsNone(snapshot.user_action)
+        self.assertEqual(snapshot.controls[0]["status"], "unexplored")
+
     def test_named_ios_screen_identity_ignores_process_id(self):
         class IOSApp:
             pid = 50
