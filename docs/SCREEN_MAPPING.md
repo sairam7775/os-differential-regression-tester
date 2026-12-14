@@ -56,6 +56,9 @@ mapping**. The mapper starts at the current screen and checks each return using
 an available Back or Close control, or the opposite swipe in the same pager.
 If it cannot verify the previous screen, return there on the device when prompted.
 If the return remains unverified, the mapper saves the screens already observed.
+To skip an in-app decision, dismiss the prompt and return to the previous screen
+on the device before choosing **Skip this route**. Mapping resumes after it
+verifies that screen. The skipped route remains a coverage gap.
 
 Keep-open maps and their Excel exports are for review. Clear the option and
 map again when you need a scenario with verified routes from launch. For the
