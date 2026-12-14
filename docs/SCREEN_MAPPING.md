@@ -37,6 +37,8 @@ distinct observed UI states, captures a screenshot of each, and records where
 each attempted control leads. Dialogs and scroll positions can produce separate
 states. A control can lead back to an existing state or leave the state unchanged.
 The same page can have multiple states when its visible controls change.
+The mapper checks eligible taps before queued scrolls or swipes so menus and
+other button-driven paths are explored before deeper gesture paths.
 The generated scenario checks paths to newly discovered states and the alternate
 routes it successfully observed.
 
@@ -95,8 +97,13 @@ Deny rules still apply. App-specific controls must be unique, enabled, displayed
 and inside the target app. Existing crawler screen, depth, action, and path limits
 also apply. See [configuration](CONFIGURATION.md) for these settings.
 
-The local config includes the Android mini Link entries for INSTAX AiR Studio
-(`btnPhotoBooth`), Click to Collage (`btnKomadori`), and Match Test
-(`btnMatchTest`). The mapper can open these entries without approval for each
-tap. Complete the app's permission setup on the test device before mapping
-beyond those prompts. The mapper records the prompt if it appears.
+An entry can include a `label` for the review screen and a `pager` resource ID
+to require that Android ViewPager to be visible. Use `crawler.screenMapPagerButtons`
+to associate the arrows of a known pager with its swipe directions. The mapper
+tries the native buttons first and uses an equivalent swipe when a button is
+unavailable or fails to reach another state.
+
+The local mini Link config includes Settings, the walkthrough's Skip and arrow
+buttons, open-source licenses, terms of use, INSTAX AiR Studio, Click to Collage,
+and Match Test. Complete the app's permission setup on the test device before
+mapping beyond those prompts. The mapper records the prompt if it appears.
