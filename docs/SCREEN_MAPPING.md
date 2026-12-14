@@ -61,6 +61,10 @@ An app can have screens that require a prepared account, particular data, a
 feature flag, or hardware. Mapping cannot establish that it has found every
 screen. The mapper scrolls within visible native containers. On Android it also
 swipes left and right inside classic ViewPager and horizontal scroll views.
+When reversing through a classic ViewPager reveals the same page content with
+different controls outside it, the map records the newly observed state. It
+checks new navigation controls and labels a swipe as unexplored if it already
+tested that page content and direction along the same route into the pager.
 Other horizontal gestures, custom views, and WebViews may need explicit scenarios.
 Use a prepared test device and review these gaps against your expected screen list.
 
