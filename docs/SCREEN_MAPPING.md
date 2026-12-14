@@ -76,6 +76,11 @@ same route once from launch to check that it can be replayed. If the route
 still needs input, it stays blocked. Choose **Skip this route** to continue with
 other routes. At launch the equivalent action is **Stop mapping**, since there
 is no baseline screen yet. Approval and comparison follow the usual workflow.
+The same dialog covers recognized region, privacy and terms consent screens,
+and radio-button pages that require a choice to continue. If one onboarding
+decision leads to another, complete each on the device. The mapper checks for
+the next decision before relaunching and verifying the route. Radio buttons
+also appear by name in the map when they are visible on ordinary screens.
 It checks control identity, foreground app, and the destination screen during
 replay. If a reviewed path fails, the runner records that failure and tries the
 remaining paths. Readable labels and stable locators help distinguish controls.
