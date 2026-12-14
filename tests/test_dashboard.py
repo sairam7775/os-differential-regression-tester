@@ -51,6 +51,21 @@ class DashboardTests(unittest.TestCase):
         (self.root / "sample.apk").touch()
         (self.root / "Sample.app").mkdir()
 
+    def test_android_inventory_reports_unusable_connections_without_ids(self):
+        with (
+            patch.object(dashboard.devices, "adb_path", return_value="adb"),
+            patch.object(dashboard, "_ios_inventory", return_value=AVAILABLE["ios"]),
+            patch.object(dashboard, "_optional_command", side_effect=[
+                "List of devices attached\nprivate-offline\toffline\nprivate-unauthorized\tunauthorized\nready\tdevice",
+                "[ro.product.model]: [Test phone]",
+            ]) as command,
+        ):
+            android = dashboard.inventory(self.root)["android"]
+        self.assertEqual(android["connectionIssues"], {"offline": 1, "unauthorized": 1})
+        self.assertEqual([device["id"] for device in android["devices"]], ["ready"])
+        self.assertNotIn("private-", json.dumps(android))
+        command.assert_called_with(["adb", "-s", "ready", "shell", "getprop"])
+
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
             "mode": "run", "platform": "android", "scenarios": ["flow.json"],

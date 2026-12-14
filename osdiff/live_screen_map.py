@@ -60,27 +60,30 @@ class OpenScreenMap:
                 if not self.request_input or issue.gate in prompted:
                     raise
                 prompted.add(issue.gate)
-                if not self.request_input(str(issue), route, bool(self.screens)):
+                can_skip = bool(self.screens)
+                message = str(issue)
+                if can_skip:
+                    message += " To skip this route, return to the previous screen on the device first."
+                if not self.request_input(message, route, can_skip):
                     raise mapping.MappingBlocked("Operator skipped the device action.") from issue
 
-    def _save(self, current, path):
+    def _observe(self, current, path):
         checkpoint = f"screen_{len(self.screens) + 1:04d}"
         capture = f"screens/{checkpoint}.png"
 
-        def confirm():
-            self._verify_foreground()
-            observed = mapping.snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
-            if observed.user_action or observed.fingerprint != current.fingerprint:
-                raise mapping.MappingBlocked("The screen changed while its screenshot was captured.")
-
-        mapping._save_verified_screenshot(self.driver, self.out_root / capture, self.regions,
-                                          strict=True, confirm=confirm)
+        current = mapping._capture_destination(
+            self.driver, self.platform, self.app_id, self.cfg, self.secrets, self.regions,
+            self.out_root / capture, current, self.seen, after_navigation=True, interactive=True,
+            verify_foreground=self._verify_foreground,
+        )
+        if destination := self.seen.get(current.fingerprint):
+            return self.screens[destination], False
         screen = {"id": checkpoint, "path": path, "capture": capture, "controls": current.controls}
         self.screens[checkpoint] = screen
         self.states[checkpoint] = current
         self.seen[current.fingerprint] = checkpoint
         self.progress(f"Mapped {len(self.screens)} screen state(s) without relaunching.")
-        return screen
+        return screen, True
 
     def _move(self, state, control):
         self._verify_foreground()
@@ -142,10 +145,7 @@ class OpenScreenMap:
                 if state.fingerprint != self.states[screen["id"]].fingerprint:
                     raise mapping.MappingBlocked("The expected source screen changed.")
                 self._move(state, control)
-                current = self._snapshot(route)
-                destination = self.seen.get(current.fingerprint)
-                new = destination is None
-                arrived = self._save(current, child_path) if new else self.screens[destination]
+                arrived, new = self._observe(self._snapshot(route), child_path)
                 destination = arrived["id"]
                 control.update(status="unchanged" if destination == screen["id"] else "mapped",
                                destination=destination, reason=None)
@@ -177,7 +177,7 @@ class OpenScreenMap:
     def run(self):
         error = None
         try:
-            root = self._save(self._snapshot("Open the baseline app"), [])
+            root, _ = self._observe(self._snapshot("Open the baseline app"), [])
             self._explore(root)
         except mapping.MappingBlocked as exc:
             error = str(exc)

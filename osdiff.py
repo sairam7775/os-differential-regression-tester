@@ -1445,7 +1445,9 @@ def map_screens_cmd(args):
 
     handle = None
     try:
-        print("Opening the baseline app to map its native screens…", flush=True)
+        message = ("Attaching to the open baseline app to map its native screens…" if keep_open
+                   else "Opening the baseline app to map its native screens…")
+        print(message, flush=True)
         handle = start_appium(cfg, folder)
         with _mapping_runtime(cfg, args) as (runtime, app_id):
             runtime["skipUnlock"] = True

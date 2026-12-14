@@ -508,7 +508,7 @@ def _read_after_transition(driver, platform, app_id, cfg, secrets):
 
 
 def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation,
-                         interactive=False):
+                         interactive=False, verify_foreground=None):
     """Discard an unstable capture and read the destination again without another tap."""
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
@@ -518,6 +518,8 @@ def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screen
             return current
 
         def confirm_capture():
+            if verify_foreground:
+                verify_foreground()
             observed = snapshot(driver, platform, app_id, cfg, secrets)
             if interactive and observed.user_action:
                 raise _UserActionRequired(observed.user_action, observed.user_gate)

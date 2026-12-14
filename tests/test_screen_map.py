@@ -175,6 +175,29 @@ class ScreenMapTests(unittest.TestCase):
         self.assertIn("previous screen", graph["stopReason"])
         self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings"})
 
+    def test_keep_open_recaptures_a_late_loading_destination_without_tapping_again(self):
+        class LateContent(AndroidApp):
+            settled = False
+
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "settings" and not self.settled:
+                    return xml.replace('text="Settings"', 'text="Loading"')
+                return xml
+
+            def save_screenshot(self, path):
+                if self.screen == "settings":
+                    self.settled = True
+                return super().save_screenshot(path)
+
+        driver = LateContent()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+        self.assertEqual(driver.clicked, ["Settings", "Back", "Help", "Back"])
+        self.assertIsNone(graph["stopReason"])
+
     def test_keep_open_ios_only_scopes_wda_to_a_foreground_app(self):
         driver = Mock()
         driver.query_app_state.side_effect = [4, 3]

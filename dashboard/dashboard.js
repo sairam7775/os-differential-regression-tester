@@ -311,7 +311,17 @@ function initialiseDashboard() {
       ready = targets.length >= 2;
       canMap = targets.length > 0;
       hint = ready ? "Both phones need the same app version and build and a verified OS difference." :
-        "Connect and authorize two physical phones, then refresh.";
+        canMap ? "You can map the baseline now. Connect a second phone for comparison." :
+          "Connect and authorize a baseline phone, then refresh.";
+    }
+    if (system === "android" && testType !== "run") {
+      const issues = available?.connectionIssues;
+      if (issues?.offline) {
+        hint += " ADB reports an offline Android device. Reconnect its USB cable, then refresh.";
+      }
+      if (issues?.unauthorized) {
+        hint += " Unlock the Android device and allow USB debugging, then refresh.";
+      }
     }
     start.dataset.ready = ready ? "yes" : "no";
     mapButton.dataset.ready = canMap ? "yes" : "no";

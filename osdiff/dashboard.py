@@ -50,14 +50,18 @@ def _read_json(value, fallback):
         return fallback
 
 
-def _android_devices():
+def _android_devices(connection_issues=None):
     adb = devices.adb_path()
     if not adb:
         return []
     found = []
     for line in _optional_command([adb, "devices"]).splitlines()[1:]:
         parts = line.split()
-        if len(parts) < 2 or parts[1] != "device":
+        if len(parts) < 2:
+            continue
+        if parts[1] != "device":
+            if connection_issues is not None and parts[1] in {"offline", "unauthorized"}:
+                connection_issues[parts[1]] += 1
             continue
         serial = parts[0]
         props = _optional_command([adb, "-s", serial, "shell", "getprop"])
@@ -118,12 +122,15 @@ def _version_key(value):
 
 def inventory(root):
     images = devices.android_system_images()
+    connection_issues = {"offline": 0, "unauthorized": 0}
+    android_targets = _android_devices(connection_issues)
     return {
         "mappedWorkbook": True,
         "keepOpenMapping": True,
         "android": {
             "supported": True,
-            "devices": _android_devices(),
+            "devices": android_targets,
+            "connectionIssues": connection_issues,
             "images": sorted(images, key=lambda image: _version_key(image["version"])),
             "virtualTools": bool(devices.sdk_tool("avdmanager") and devices.emulator_path() and devices.adb_path()),
         },
