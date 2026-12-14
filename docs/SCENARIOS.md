@@ -93,6 +93,49 @@ the previous checkpoint, window size, and capture epoch. Session startup/step
 exceptions return failed scenario details and attempt quit. Baseline assertion
 failures are not yet fully invalidated by the comparator; see the assessment.
 
+## OS prompts, camera screens, and file pickers
+
+Use an explicit JSON scenario for these steps. Open the surface through the
+app's normal entry point. Declare the foreground package or bundle ID that
+Appium reports and an observable marker for the intended screen. The mapper
+continues to record system surfaces for review during automatic discovery.
+
+| Step | Required evidence |
+| --- | --- |
+| `system_tap` | `system.kind`, `system.owner`, `system.marker`, and the `locator` of the button or test file to tap. Only one displayed, enabled target may match. |
+| `system_alert` | iOS permission alert. Specify `system.kind` as `permission`, `system.owner`, exact `alertText`, exact `buttonLabel`, and `response` as `accept` or `dismiss`. Scope the step to iOS. |
+| `checkpoint` with `system` | `id` and the same `system.kind`, `system.owner`, and `system.marker` used to identify the view. Records the screenshot and surface kind. OS hierarchy contents are omitted from the artifact. |
+| `return_to_app` | `locator` for a control or heading on the expected app screen after the OS flow. The runner verifies foreground identity and that this marker is displayed. |
+
+Choose `permission`, `camera`, `photo_picker`, or `file_picker` as the surface
+kind. For a camera within the app, or an iOS alert whose reported active bundle
+is the test app, set `owner` to `${APP_ID}`. In installed-app comparisons the
+runner substitutes each target's actual app ID in locators. System steps wait
+up to 10 seconds by default, with an optional `timeout` up to 60 seconds.
+
+For example, after opening Android's document picker, use a step like this.
+Replace the package and locators with values observed on your test device.
+
+```json
+{
+  "type": "system_tap",
+  "system": {
+    "kind": "file_picker",
+    "owner": "com.google.android.documentsui",
+    "marker": {"strategy": "id", "value": "com.google.android.documentsui:id/dir_list"}
+  },
+  "locator": {"strategy": "xpath", "value": "//*[@text='osdiff-fixture.txt']"}
+}
+```
+
+Place the same named synthetic file or image on both targets and verify the
+imported content after returning to the app. Use dedicated test devices and
+apply the project's screenshot masks when a system capture needs them. Camera
+capture requires a target that supports it and a consistent test scene. A run
+that cannot verify the intended surface, control, or return reports a system UI
+block with an INVALID comparison result. Excel can still be used for the
+standard scenario actions listed above.
+
 ## Credentials and OS-sensitive flows
 
 Use `${TEST_USER_EMAIL}`/`${TEST_USER_PASSWORD}` environment references in trusted
