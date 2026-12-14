@@ -29,6 +29,25 @@ approved file in a compatible comparison. An edit to its scenario content
 invalidates the approval. Generated files and screenshots belong in local run
 folders.
 
+## Download or reuse a map in Excel
+
+In **Scenario**, open the map review and select **Download Excel** to see the
+replay steps for all captured screens and recorded successful routes. Use
+**Approve for export** after reviewing the map if you want to prepare the
+workbook before starting a comparison. Download the approved version after
+approval. Draft workbooks can be reviewed in Excel and require approval before
+replay.
+
+In the approved workbook's **Extra checks** sheet, pick a checkpoint ID,
+choose an assertion and locator type, and enter the control's locator. You can
+add notes for reviewers. The runner applies the extra assertions at the
+checkpoint on both targets, using the original reviewed navigation. Add any
+new navigation steps in a separate explicit JSON or Excel scenario.
+
+Under **Use scenario files**, select the approved workbook on its own or add
+it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
+at once, or enter one local path per line. The path list sets execution order.
+
 ## What the map can find
 
 The mapper follows native Android and iOS accessibility hierarchies across apps.
