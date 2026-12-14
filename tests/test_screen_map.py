@@ -118,6 +118,8 @@ class PagerApp(AndroidApp):
 
     @property
     def page_source(self):
+        if self.screen != "home":
+            return super().page_source
         return (
             f'<hierarchy><node package="{self.app_id}" class="androidx.viewpager.widget.ViewPager" '
             f'resource-id="{self.app_id}:id/helpPager" scrollable="true" bounds="[10,35][90,95]">'
@@ -214,6 +216,39 @@ class ScreenMapTests(unittest.TestCase):
             self.root, session=driver, installed_app_id=driver.app_id,
         )
         self.assertEqual(result["status"], "passed")
+
+    def test_returning_to_a_known_pager_page_does_not_repeat_swipes_with_changed_footer(self):
+        class ChangingFooterPager(PagerApp):
+            def activate_app(self, app_id):
+                super().activate_app(app_id)
+                self.reached_end = False
+
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                if self.reached_end and self.screen == "home":
+                    ET.SubElement(doc, "node", {
+                        "package": self.app_id, "class": "android.widget.Button", "text": "Settings",
+                        "resource-id": self.app_id + ":id/settings", "clickable": "true", "bounds": "[0,95][100,100]",
+                    })
+                return ET.tostring(doc, encoding="unicode")
+
+            def swipe(self, *args):
+                super().swipe(*args)
+                self.reached_end |= self.page == 3
+
+        graph = self.map(ChangingFooterPager())
+        pages = [screen for screen in graph["screens"] if "Guide" in screen["title"]]
+        self.assertEqual(sorted(screen["title"] for screen in pages), ["Guide 1", "Guide 2", "Guide 2", "Guide 3"])
+        returned, = [screen for screen in pages if screen["title"] == "Guide 2" and len(screen["path"]) == 3]
+        for control in returned["controls"]:
+            if control["kind"].startswith("swipe_"):
+                self.assertEqual(control["status"], "unexplored")
+                self.assertIn("already tested", control["reason"])
+                self.assertNotIn("destination", control)
+        settings, = [control for control in returned["controls"] if control["label"] == "Settings"]
+        self.assertEqual(settings["status"], "mapped")
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
 
     def test_old_approved_vertical_gesture_can_still_be_verified_on_a_pager(self):
         driver = PagerApp()

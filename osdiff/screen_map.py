@@ -34,8 +34,9 @@ _IOS_SCROLLS = {"XCUIElementTypeTable", "XCUIElementTypeScrollView", "XCUIElemen
 _IOS_OTHER = {"XCUIElementTypeSwitch", "XCUIElementTypeSlider", "XCUIElementTypePickerWheel",
               "XCUIElementTypeSegmentedControl", "XCUIElementTypeImage"}
 _ANDROID_CHROME = {"com.android.systemui"}
-_ANDROID_HORIZONTAL = {"androidx.viewpager.widget.ViewPager", "android.support.v4.view.ViewPager",
-                       "android.widget.HorizontalScrollView"}
+_ANDROID_PAGERS = {"androidx.viewpager.widget.ViewPager", "android.support.v4.view.ViewPager"}
+_ANDROID_HORIZONTAL = _ANDROID_PAGERS | {"android.widget.HorizontalScrollView"}
+_PAGER_GESTURES = {"swipe_left", "swipe_right"}
 _GESTURES = {"scroll_down": "Scroll down", "swipe_left": "Swipe left", "swipe_right": "Swipe right"}
 _STATE_ATTRS = ("class", "type", "resource-id", "content-desc", "name", "label", "text", "value",
                 "selected", "checked", "enabled", "clickable", "scrollable")
@@ -60,6 +61,7 @@ class Snapshot:
     headings: tuple[str, ...]
     controls: list[dict]
     splash: bool
+    pager_pages: dict[str, str]
 
 
 def _digest(value):
@@ -201,6 +203,21 @@ def _nodes(root, platform, app_id):
     return visit(root, 0, None, overlay), overlay
 
 
+def _pager_pages(activity, rows, pagers):
+    """Identify visible pager content independently of controls outside the pager."""
+    pages = {}
+    for identity, start in pagers:
+        depth = rows[start][0]
+        children = []
+        for child in rows[start + 1:]:
+            if child[0] <= depth:
+                break
+            children.append(child)
+        if any(values.get("text") or values.get("content-desc") for _, _, values in children):
+            pages[identity] = _digest((activity, rows[start], children))
+    return pages
+
+
 def snapshot(driver, platform, app_id, cfg, secrets):
     activity = _foreground(driver, platform, app_id)
     root = crawler._xml_root(driver.page_source)
@@ -211,6 +228,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     nodes, overlay = _nodes(root, platform, app_id)
     patterns = [re.compile(pattern) for pattern in cfg.get("fingerprintIgnorePatterns", [])]
     rows, controls, headings, markers = [], [], [], {}
+    pagers = []
     if overlay:
         controls.append({"kind": "surface", "label": "System or external UI", "status": "blocked", "reason": overlay})
     if activity:
@@ -263,6 +281,8 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         if scrollable:
             blocked = surface or (None if cfg.get("enableScrolling", True) else "Scrolling is disabled")
             gestures = ("swipe_left", "swipe_right") if role in _ANDROID_HORIZONTAL else ("scroll_down",)
+            if role in _ANDROID_PAGERS and not blocked:
+                pagers.append((crawler._control_identity(platform, attrs), len(rows) - 1))
             for gesture in gestures:
                 controls.append(_control(platform, attrs, gesture, cfg, secrets, blocked=blocked))
         elif surface and re.search(r"WebView|SurfaceView|TextureView|GLSurfaceView|XCUIElementTypeAlert", role):
@@ -279,7 +299,8 @@ def snapshot(driver, platform, app_id, cfg, secrets):
             control.update(status="blocked", reason="More than one control has the same identity")
     titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
     splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
-    return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash)
+    return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash,
+                    _pager_pages(activity, rows, pagers))
 
 
 def _tap(driver, platform, app_id, control, cfg):
@@ -447,6 +468,28 @@ def _steps(screens):
     return steps
 
 
+def _pager_attempt(path, screens, states, control):
+    """Scope a swipe to its pager page and the route that entered that pager."""
+    kind = control["kind"]
+    if kind not in _PAGER_GESTURES:
+        return None, False
+    identity = control["identity"]
+    page = states[path[-1]["screen"]].pager_pages.get(identity)
+    if not page:
+        return None, False
+
+    directions = set()
+    entry = len(path) - 1
+    for ref in reversed(path[:entry]):
+        previous = screens[ref["screen"]]["controls"][ref["control"]]
+        if previous["kind"] not in _PAGER_GESTURES or previous["identity"] != identity:
+            break
+        directions.add(previous["kind"])
+        entry -= 1
+    route = tuple((ref["screen"], ref["control"]) for ref in path[:entry])
+    return (route, identity, page, kind), len(directions) > 1
+
+
 def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print):
     """Breadth-first exploration with data-preserving relaunch and explicit branch outcomes."""
     cfg = _app_policy(cfg, app_id)
@@ -454,15 +497,20 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
         ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
     )}
     screens, seen, states = {}, {}, {}
+    tested_pager_actions = set()
     queue = deque([[]])
     attempted = 0
     error = None
     while queue and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
         path = queue.popleft()
+        incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
+        pager_action, reversed_direction = _pager_attempt(path, screens, states, incoming) if incoming else (None, False)
+        if reversed_direction and pager_action in tested_pager_actions:
+            incoming["reason"] = "This pager content and swipe direction were already tested before returning here"
+            continue
         attempted += 1
         route = " → ".join(["Launch", *(ref["label"] for ref in path)])
         progress(f"Checking path {attempted} · {route}")
-        incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
         try:
             current = _relaunch(driver, platform, app_id, cfg, secrets, activity)
             for ref in path:
@@ -496,6 +544,8 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             if incoming is not None:
                 outcome = "unchanged" if destination == path[-1]["screen"] else "mapped"
                 incoming.update(status=outcome, destination=destination, reason=None)
+                if pager_action:
+                    tested_pager_actions.add(pager_action)
         except Exception as exc:
             reason = str(exc) if isinstance(exc, MappingBlocked) else f"Appium action or capture failed ({type(exc).__name__})"
             if incoming is None:
