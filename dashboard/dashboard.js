@@ -6,13 +6,12 @@ if (location.protocol === "http:") {
 
 function initialiseDashboard() {
   const byId = id => document.getElementById(id);
-  const form = byId("test-form");
+  const workflow = byId("workflow");
   const fields = byId("mode-fields");
   const platformField = byId("platform");
   const start = byId("start");
   const readinessButton = byId("check-readiness");
   const mapButton = byId("map-screens");
-  const approveButton = byId("approve-map");
   const savedFields = new Map();
   const appLists = new Map();
   let currentFormKey = "";
@@ -28,9 +27,16 @@ function initialiseDashboard() {
   let catalogRequest = 0;
   let review = null;
   let mapDocument = null;
+  let stage = 1;
+  let furthestStage = 1;
+  let restoredJob = false;
+  let activityPhase = "";
+  let mapBinding = null;
+  let pendingMapBinding = null;
 
   byId("file-notice").hidden = true;
   byId("workspace").hidden = false;
+  byId("saved-results").hidden = false;
 
   async function request(path, data) {
     const options = data === undefined ? {} : {
@@ -51,7 +57,35 @@ function initialiseDashboard() {
   }
 
   function mode() {
-    return form.elements.mode.value;
+    return workflow.querySelector("input:checked").value;
+  }
+
+  function scenarioSource() {
+    return byId("scenario-source").querySelector("input:checked").value;
+  }
+
+  function scenarioFiles() {
+    return byId("scenarios").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  }
+
+  function setText(id, message) {
+    const element = byId(id);
+    if (element.textContent !== message) element.textContent = message;
+  }
+
+  function setStage(step, focus = true) {
+    stage = step;
+    if (step < 5) furthestStage = Math.max(step, furthestStage);
+    for (const panel of document.querySelectorAll("[data-step-panel]")) {
+      const active = Number(panel.dataset.stepPanel) === step;
+      panel.hidden = !active;
+      if (active && focus) panel.querySelector("h2").focus();
+    }
+    if (step === 3 || step === 4) {
+      byId(step === 3 ? "mapping-activity" : "comparison-activity").append(byId("activity"));
+    }
+    showError();
+    updateButtons();
   }
 
   function formValues() {
@@ -126,6 +160,7 @@ function initialiseDashboard() {
         hint.textContent = apps.length ? "Start typing the name, or enter a package or bundle ID." :
           "No apps listed. Enter a package or bundle ID.";
       }
+      updateButtons();
     } catch (error) {
       if (appLists.get(key) === pending) appLists.delete(key);
       if (generation !== catalogRequest) return;
@@ -204,8 +239,8 @@ function initialiseDashboard() {
   function render() {
     if (currentFormKey) savedFields.set(currentFormKey, formValues());
     const system = platformField.value;
-    const workflow = mode();
-    currentFormKey = system + ":" + workflow;
+    const testType = mode();
+    currentFormKey = system + ":" + testType;
     const values = savedFields.get(currentFormKey) || {};
     fields.replaceChildren();
     catalog = [];
@@ -217,7 +252,7 @@ function initialiseDashboard() {
 
     if (available && !available.supported) {
       hint = "iOS testing requires macOS with Xcode.";
-    } else if (available && workflow === "compare-installed") {
+    } else if (available && testType === "compare-installed") {
       const targets = deviceChoices(available.devices, system, false);
       const device = control("device", "Device and OS version", values, { wide: true, choices: targets, placeholder: "Choose a device" });
       const selectors = [appSelector("baselineAppId", "Baseline app", values),
@@ -227,7 +262,7 @@ function initialiseDashboard() {
       ready = targets.length > 0;
       canMap = ready;
       hint = ready ? "Both apps must already be installed on the selected device." : "Connect a device or boot a simulator, then refresh.";
-    } else if (available && workflow === "run") {
+    } else if (available && testType === "run") {
       const android = system === "android";
       control("appPath", android ? "Local APK path" : "Local Simulator .app path", values,
         { wide: true, placeholder: android ? "apps/my-app.apk" : "apps/MyApp.app" });
@@ -263,7 +298,7 @@ function initialiseDashboard() {
         canMap = models.length > 0;
         hint = ready ? "Only installed Xcode Simulator runtimes are listed." : "For comparison, select a Simulator model with two installed runtimes.";
       }
-    } else if (available && workflow === "market-run") {
+    } else if (available && testType === "market-run") {
       const targets = deviceChoices(available.devices, system, true);
       const baseline = control("baselineDevice", "Baseline phone and OS", values, { choices: targets, placeholder: "Choose baseline phone" });
       control("candidateDevice", "Candidate phone and OS", values, { choices: targets, placeholder: "Choose candidate phone" });
@@ -278,16 +313,129 @@ function initialiseDashboard() {
     }
     start.dataset.ready = ready ? "yes" : "no";
     mapButton.dataset.ready = canMap ? "yes" : "no";
-    updateButtons();
     byId("form-hint").textContent = hint;
+    byId("store-tools").hidden = testType === "run";
     renderStore();
+    updateButtons();
+  }
+
+  function targetError(baselineOnly, diagnose = false) {
+    if (!inventory) return "Wait for the local device list to load.";
+    if (!inventory[platformField.value]?.supported) return byId("form-hint").textContent;
+    const testType = mode();
+    const values = formValues();
+    if (testType === "compare-installed") {
+      if (!values.device) return "Select the device that has the apps installed.";
+      if (!values.baselineAppId?.trim()) return "Choose the baseline app.";
+      if (!baselineOnly && !diagnose && !values.candidateAppId?.trim()) return "Choose the candidate app.";
+    } else if (testType === "market-run") {
+      if (!values.baselineDevice) return "Choose the baseline phone.";
+      if (!values.appId?.trim()) return "Choose the store app on the baseline phone.";
+      if (!baselineOnly && !values.candidateDevice) return "Choose the candidate phone.";
+      if (!baselineOnly && values.baselineDevice === values.candidateDevice) return "Choose two different phones.";
+      if (!baselineOnly && platformField.value === "ios" && !values.appStoreConfirmed) {
+        return "Confirm the app came from the App Store on both phones.";
+      }
+    } else {
+      if (mapButton.dataset.ready !== "yes") return byId("form-hint").textContent;
+      if (!values.appPath?.trim()) return "Enter the path to the local app.";
+      if (!values.baselineOS) return "Choose the baseline OS version.";
+      if (!baselineOnly && !values.candidateOS) return "Choose the candidate OS version.";
+      const osLevel = version => platformField.value === "android" ? version?.split(".")[0] : version;
+      if (!baselineOnly && (osLevel(values.baselineOS) === osLevel(values.candidateOS) || start.dataset.ready !== "yes")) {
+        return "Choose two different OS versions supported by the selected image or simulator model.";
+      }
+    }
+    try {
+      resolveAppNames(values, baselineOnly);
+    } catch (error) {
+      return error.message;
+    }
+    if (!baselineOnly && testType === "compare-installed" && values.baselineAppId === values.candidateAppId) {
+      return "Choose two different installed apps.";
+    }
+    return "";
+  }
+
+  function baselineKey(spec) {
+    const keys = { "compare-installed": ["device", "baselineAppId"], "market-run": ["baselineDevice", "appId"],
+      run: ["appPath", "appId", "variant", "simulatorModel", "baselineOS"] }[spec.mode];
+    return JSON.stringify([spec.mode, spec.platform, ...keys.map(key => String(spec[key] || "").trim())]);
+  }
+
+  function scenarioError() {
+    if (scenarioSource() === "file") return scenarioFiles().length ? "" : "Add at least one scenario file.";
+    if (!review?.canApprove || !mapDocument) return "Map the baseline app and review its draft first.";
+    if (mapBinding?.id === review.id) {
+      const values = { ...formValues(), mode: mode(), platform: platformField.value };
+      try {
+        resolveAppNames(values, true);
+      } catch (error) {
+        return error.message;
+      }
+      if (baselineKey(values) !== mapBinding.key) return "The baseline changed. Map it again or restore the original selection.";
+    }
+    return "";
+  }
+
+  function renderSelection() {
+    const summary = byId("run-selection");
+    summary.replaceChildren();
+    const values = formValues();
+    const chosen = key => {
+      const input = byId("field-" + key);
+      return values[key] && (input?.selectedOptions?.[0]?.textContent || values[key]);
+    };
+    const pairs = mode() === "compare-installed" ? [["Device", chosen("device")],
+      ["Baseline app", values.baselineAppId], ["Candidate app", values.candidateAppId]] :
+      mode() === "market-run" ? [["Baseline phone", chosen("baselineDevice")],
+        ["Candidate phone", chosen("candidateDevice")], ["Store app", values.appId]] :
+        [["App", values.appPath], ["Virtual target", chosen("simulatorModel") || chosen("variant")],
+          ["Baseline OS", chosen("baselineOS")], ["Candidate OS", chosen("candidateOS")]];
+    const scenario = scenarioSource() === "file" ? scenarioFiles().join(", ") :
+      mapDocument && "Screen map · " + mapDocument.screenMap.screens.length + " states · Partial coverage";
+    const platformName = platformField.value === "ios" ? "iOS" : "Android";
+    for (const [name, value] of [["Platform", platformName], ...pairs, ["Scenario", scenario]]) {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = name;
+      detail.textContent = value || "Not selected";
+      summary.append(term, detail);
+    }
   }
 
   function updateButtons() {
-    start.disabled = start.dataset.ready !== "yes" || running || submitting || !token;
-    readinessButton.disabled = start.disabled;
-    mapButton.disabled = mapButton.dataset.ready !== "yes" || running || submitting || !token;
-    approveButton.disabled = !review?.canApprove || !mapDocument || running || submitting || !token;
+    const busy = running || submitting || !token;
+    const mapping = scenarioSource() === "map";
+    const scenarioProblem = scenarioError();
+    const readinessProblem = targetError(false, true);
+    const runProblem = targetError(false) || scenarioProblem;
+    const hasDraft = !!review?.canApprove && !!mapDocument;
+    const baselineProblem = targetError(true);
+    byId("scenario-map").hidden = !mapping;
+    byId("scenario-files").hidden = mapping;
+    setText("scenario-hint", mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
+    mapButton.disabled = busy || !!baselineProblem;
+    mapButton.className = hasDraft ? "secondary" : "primary";
+    mapButton.textContent = hasDraft ? "Map baseline again" : "Map baseline screens";
+    byId("review-run").hidden = mapping && !hasDraft;
+    byId("review-run").disabled = busy;
+    byId("check-setup").disabled = busy || !!readinessProblem;
+    readinessButton.disabled = busy || !!readinessProblem;
+    start.textContent = mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
+    start.disabled = busy || !!runProblem;
+    if (stage === 4) {
+      renderSelection();
+      setText("run-hint", runProblem || (mapping && !review.approved ?
+        "Starting this comparison approves the reviewed draft." : ""));
+    }
+    byId("activity").hidden = (stage === 3 && activityPhase !== "mapping") || (stage === 4 && activityPhase === "mapping");
+    for (const button of document.querySelectorAll(".wizard-progress [data-go-step]")) {
+      const step = Number(button.dataset.goStep);
+      button.disabled = step !== 5 && step > furthestStage && !(step === 3 && mapDocument);
+      if (step === stage) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    }
     byId("open-on-device").disabled = running || submitting;
   }
 
@@ -352,14 +500,17 @@ function initialiseDashboard() {
     let delay = 1200;
     try {
       const { job, mapping } = await request("/api/state");
+      let showResult = false;
       if (job) {
+        const wasRunning = running;
         running = job.status === "RUNNING";
+        activityPhase = job.phase;
         const badge = byId("activity-status");
         badge.dataset.status = job.status;
-        badge.textContent = job.status === "AWAITING_REVIEW" ? "Ready for review" : job.status;
+        badge.textContent = { AWAITING_REVIEW: "Ready for review", RUNNING: "Running", READY: "Setup ready",
+          BLOCKED: "Setup blocked", ERROR: "Error" }[job.status] || job.status;
         const phase = { readiness: "Readiness", mapping: "Screen mapping", comparison: "Comparison" }[job.phase];
-        byId("activity-meta").textContent = phase + " · " + job.platform +
-          (job.exitCode === null ? "" : " · Exit " + job.exitCode);
+        byId("activity-meta").textContent = phase + " · " + (job.platform === "ios" ? "iOS" : "Android");
         renderChecks(job.checks || []);
         const log = byId("log");
         const content = job.log.join("\n");
@@ -373,8 +524,22 @@ function initialiseDashboard() {
           await refreshHistory(job.report);
           lastJob = key;
         }
+        showResult = wasRunning && !running && !!job.report && stage === 4;
       }
       await renderMap(mapping);
+      if (!restoredJob && stage === 1 && job && (running || job.status === "AWAITING_REVIEW")) {
+        const selected = [...workflow.querySelectorAll("input")].find(input => input.value === job.mode);
+        if (selected) selected.checked = true;
+        platformField.value = job.platform;
+        render();
+        setStage(job.phase === "mapping" ? 3 : 4, false);
+        if (job.phase === "mapping" && mapDocument) {
+          const app = byId("field-" + (mode() === "compare-installed" ? "baselineAppId" : "appId"));
+          if (app && !app.value) app.value = mapDocument.screenMap.appId;
+        }
+      }
+      restoredJob = true;
+      if (showResult) setStage(5);
       updateButtons();
     } catch (error) {
       showError("The local dashboard service is unavailable. " + error.message);
@@ -443,21 +608,22 @@ function initialiseDashboard() {
     if (changed) {
       mapDocument = null;
       panel.hidden = true;
-      byId("review-link").hidden = true;
       showMapError();
     }
     if (!mapping) return;
     const root = "/maps/" + encodeURIComponent(mapping.id);
     byId("map-approved").hidden = !mapping.approved;
     byId("map-approved").href = root + "/approved-scenario.json";
-    approveButton.textContent = mapping.approved ? "Start comparison with approved scenario" : "Approve scenario and start comparison";
     if (mapDocument) return;
     mapDocument = await request(root + "/scenario.json");
+    if (pendingMapBinding) {
+      mapBinding = { id: mapping.id, key: pendingMapBinding };
+      pendingMapBinding = null;
+    }
     const map = mapDocument.screenMap;
     const controls = map.screens.flatMap(screen => screen.controls);
     const gaps = controls.filter(control => ["blocked", "failed", "unexplored"].includes(control.status));
     panel.hidden = false;
-    byId("review-link").hidden = false;
     byId("map-draft").href = root + "/scenario.json";
     byId("map-summary").textContent = [map.appId, map.screens.length + " screen states", controls.length + " controls",
       gaps.length + " blocked, failed, or unexplored", "Partial coverage"].filter(Boolean).join(" · ");
@@ -499,39 +665,61 @@ function initialiseDashboard() {
     showError();
     const mappingOnly = path === "/api/map-screens";
     const approving = path === "/api/approve-map";
-    if (approving) showMapError();
+    const readinessOnly = path === "/api/readiness";
+    const problem = targetError(mappingOnly, readinessOnly) || (!mappingOnly && !readinessOnly ? scenarioError() : "");
+    if (problem) {
+      showError(problem);
+      return;
+    }
+    if (running || submitting || !token) return;
     submitting = true;
     updateButtons();
     const spec = { ...formValues(), mode: mode(), platform: platformField.value,
-      scenarios: byId("scenarios").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean) };
+      scenarios: scenarioSource() === "file" ? scenarioFiles() : [] };
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
     if (approving && review) [spec.mapId, spec.mapDigest] = [review.id, review.digest];
     try {
       resolveAppNames(spec, mappingOnly);
       await request(path, spec);
       running = true;
+      if (mappingOnly) pendingMapBinding = baselineKey(spec);
+      activityPhase = mappingOnly ? "mapping" : "readiness";
       renderChecks([]);
       const badge = byId("activity-status");
-      badge.textContent = "RUNNING";
+      badge.textContent = "Running";
       badge.dataset.status = "RUNNING";
-      byId("activity-meta").textContent = (mappingOnly ? "Screen mapping" : "Readiness") + " · " + spec.platform;
+      byId("activity-meta").textContent = mappingOnly ? "Screen mapping" : "Checking readiness";
       byId("log").textContent = mappingOnly ? "Mapping screens on the baseline…" : "Checking readiness…";
+      byId("activity").querySelector("details").open = true;
     } catch (error) {
-      if (approving) showMapError(error.message);
-      else showError(error.message);
+      showError(error.message);
     } finally {
       submitting = false;
       updateButtons();
     }
   }
 
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    launch("/api/start");
+  document.querySelectorAll("[data-go-step]").forEach(button => button.addEventListener("click", () => {
+    setStage(Number(button.dataset.goStep));
+  }));
+  byId("saved-results").addEventListener("click", () => setStage(5));
+  byId("choose-scenario").addEventListener("click", () => {
+    const problem = targetError(true);
+    if (problem) showError(problem);
+    else setStage(3);
   });
+  byId("review-run").addEventListener("click", () => {
+    const problem = scenarioError();
+    if (problem) showError(problem);
+    else setStage(4);
+  });
+  byId("check-setup").addEventListener("click", () => {
+    setStage(4);
+    launch("/api/readiness");
+  });
+  start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
   readinessButton.addEventListener("click", () => launch("/api/readiness"));
   mapButton.addEventListener("click", () => launch("/api/map-screens"));
-  approveButton.addEventListener("click", () => launch("/api/approve-map"));
   byId("map-screen-select").addEventListener("change", event => renderMapScreen(event.target.value));
 
   function storeIdentity() {
@@ -572,8 +760,12 @@ function initialiseDashboard() {
     }
   });
 
-  form.querySelectorAll("[name=mode]").forEach(input => input.addEventListener("change", render));
+  workflow.addEventListener("change", render);
   platformField.addEventListener("change", render);
+  fields.addEventListener("input", () => { showError(); updateButtons(); });
+  fields.addEventListener("change", updateButtons);
+  byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
+  byId("scenarios").addEventListener("input", () => { showError(); updateButtons(); });
   byId("refresh").addEventListener("click", refreshDevices);
   byId("add-scenario").addEventListener("click", () => {
     const value = byId("scenario-picker").value;
@@ -581,6 +773,7 @@ function initialiseDashboard() {
     if (value && !box.value.split(/\r?\n/).includes(value)) {
       box.value = [box.value.trim(), value].filter(Boolean).join("\n");
     }
+    updateButtons();
   });
   byId("run-select").addEventListener("change", event => selectRun(event.target.value));
   refreshDevices();

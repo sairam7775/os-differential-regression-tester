@@ -23,15 +23,31 @@ a { color: #164ba9; }
 nav { display: flex; gap: 20px; }
 nav a { color: #c9d5ed; text-decoration: none; font-size: .87rem; }
 nav a:hover { color: #fff; }
+.topbar nav button { padding: 5px 0; color: #dbe7ff; border: 0; background: transparent; font-size: .87rem; }
+.topbar nav button:hover { color: #fff; text-decoration: underline; }
 .connection { margin-left: auto; white-space: nowrap; color: #dae4f5; font-size: .8rem; }
 .connection i { background: #52d5a2; display: inline-block; height: 7px; width: 7px; border-radius: 100%; margin-right: 6px; }
 main { max-width: 1360px; margin: auto; padding: 28px 30px 40px; }
 .hero { display: flex; justify-content: space-between; gap: 18px; align-items: end; margin-bottom: 23px; }
-.eyebrow { font-size: .71rem; letter-spacing: .11em; font-weight: 800; color: #3059a2; margin: 0 0 5px; }
 h1 { font-size: clamp(1.75rem, 4vw, 2.45rem); letter-spacing: -.035em; margin: 0; line-height: 1.18; }
 h2 { font-size: 1.15rem; letter-spacing: -.018em; margin: 0; }
 p { color: var(--muted); margin: 5px 0 0; line-height: 1.48; }
-.workspace-grid { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.wizard-progress { display: block; margin-bottom: 18px; }
+.wizard-progress ol { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); list-style: none; gap: 6px; padding: 0; margin: 0; }
+.wizard-progress button {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 46px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: #304563;
+  text-align: left; font-size: .86rem; font-weight: 650;
+}
+.wizard-progress button span {
+  display: grid; place-items: center; min-width: 25px; height: 25px; border-radius: 50%; background: #e9eff8; font-size: .77rem;
+}
+.wizard-progress button[aria-current=step] { border-color: var(--accent); background: #ecf3ff; color: #164ba9; }
+.wizard-progress button[aria-current=step] span { background: var(--accent); color: white; }
+.wizard-progress button:hover:not(:disabled) { border-color: #6590e8; }
+.wizard-panel h2 { font-size: clamp(1.15rem, 3vw, 1.45rem); }
+.wizard-panel h2:focus { outline: none; }
+.compact-field { max-width: 330px; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 13px; padding: 20px; }
 .panel.notice { max-width: 750px; }
 .notice a { display: inline-block; margin-right: 18px; margin-top: 13px; }
@@ -41,7 +57,8 @@ p { color: var(--muted); margin: 5px 0 0; line-height: 1.48; }
 fieldset { border: 0; padding: 0; min-width: 0; margin: 0 0 14px; }
 legend, .field > label { display: block; font-size: .84rem; font-weight: 700; margin-bottom: 6px; }
 .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
-.mode { display: flex; gap: 6px; align-items: start; min-height: 74px; padding: 10px 8px; border: 1px solid #d7e1ef; border-radius: 8px; cursor: pointer; }
+.scenario-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mode { display: flex; gap: 9px; align-items: start; min-height: 74px; padding: 13px; border: 1px solid #d7e1ef; border-radius: 8px; cursor: pointer; }
 .mode:has(input:checked) { border-color: #6590e8; background: #eef4ff; }
 .mode input { margin: 3px 0 0; accent-color: var(--accent); flex-shrink: 0; }
 .mode strong { display: block; font-size: .83rem; line-height: 1.25; }
@@ -67,9 +84,17 @@ button:disabled { cursor: default; opacity: .53; }
 .secondary { background: var(--surface); color: #244977; border: 1px solid #cbd7e8; display: inline-block; }
 .secondary:hover:not(:disabled) { background: #edf3fd; }
 .form-footer { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; margin-top: 13px; }
+.text-button { padding: 8px 2px; border: 0; background: transparent; color: #164ba9; font-size: .83rem; text-decoration: underline; }
+.run-selection { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 9px 16px; margin: 0 0 15px; font-size: .86rem; }
+.run-selection dt { font-weight: 700; }
+.run-selection dd { margin: 0; overflow-wrap: anywhere; }
 #form-hint { color: var(--muted); font-size: .77rem; }
 .error { background: #fff0f0; border: 1px solid #f3c2c5; color: #912044; border-radius: 7px; padding: 8px 10px; font-size: .85rem; }
-.side { display: grid; gap: 18px; }
+#form-error { margin-bottom: 14px; }
+.activity, .map-review, .store { margin-top: 19px; padding-top: 17px; border-top: 1px solid var(--line); }
+.map-review h2, .activity h2 { font-size: 1.1rem; }
+summary { cursor: pointer; color: #244977; font-size: .87rem; font-weight: 680; }
+.log-details[open] summary { margin-bottom: 8px; }
 .activity pre {
   background: #14213a; color: #d4e0f5; min-height: 138px; max-height: 260px; margin: 0; border-radius: 8px;
   padding: 13px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; font: .76rem/1.55 ui-monospace, monospace;
@@ -91,8 +116,7 @@ button:disabled { cursor: default; opacity: .53; }
 .readiness-results .badge { flex: none; }
 .store form { margin-top: 13px; }
 .store-actions, .result-links { display: flex; gap: 7px; flex-wrap: wrap; }
-.results { margin-top: 18px; }
-.results .field { max-width: 600px; }
+#results .field { max-width: 600px; }
 .map-detail { display: grid; grid-template-columns: minmax(0, 235px) minmax(0, 1fr); gap: 18px; align-items: start; }
 #map-capture-link { display: block; }
 #map-capture { display: block; max-width: 100%; max-height: 470px; border: 1px solid var(--line); border-radius: 8px; }
@@ -106,7 +130,6 @@ button:disabled { cursor: default; opacity: .53; }
 #map-error { margin-top: 12px; }
 iframe { display: block; width: 100%; min-height: 620px; border: 1px solid var(--line); background: #fff; border-radius: 7px; margin-top: 12px; }
 :focus-visible { outline: 2px solid #3873e4; outline-offset: 2px; }
-@media (max-width: 850px) { .workspace-grid { grid-template-columns: 1fr; } }
 @media (max-width: 560px) {
   .top-content, main { padding-left: 13px; padding-right: 13px; }
   .top-content { gap: 12px; }
@@ -114,6 +137,8 @@ iframe { display: block; width: 100%; min-height: 620px; border: 1px solid var(-
   .connection { display: none; }
   .hero { align-items: start; flex-direction: column; }
   .panel { padding: 14px; }
+  .wizard-progress ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wizard-progress button { min-height: 41px; }
   .modes, .fields { grid-template-columns: 1fr; }
   .map-detail { grid-template-columns: 1fr; }
   .mode { min-height: 0; }
