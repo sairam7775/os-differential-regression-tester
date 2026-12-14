@@ -3,10 +3,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 from xml.etree import ElementTree as ET
 
 from PIL import Image
+from selenium.common.exceptions import NoAlertPresentException
 
 from osdiff import live_screen_map, runner, screen_map
 
@@ -173,6 +174,19 @@ class ScreenMapTests(unittest.TestCase):
         self.assertEqual(driver.clicked, ["Settings"])
         self.assertIn("previous screen", graph["stopReason"])
         self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings"})
+
+    def test_keep_open_ios_only_scopes_wda_to_a_foreground_app(self):
+        driver = Mock()
+        driver.query_app_state.side_effect = [4, 3]
+        driver.execute_script.return_value = {"bundleId": "com.apple.springboard"}
+        with patch.object(type(driver.switch_to), "alert", new_callable=PropertyMock, create=True,
+                          side_effect=NoAlertPresentException()):
+            mapper = live_screen_map.OpenScreenMap(driver, "ios", "example.ios", self.root, self.cfg,
+                                                  (), (), lambda _: None, None)
+            mapper._verify_foreground()
+        driver.update_settings.assert_called_once_with({"defaultActiveApplication": "example.ios"})
+        with self.assertRaisesRegex(screen_map.MappingBlocked, "foreground"):
+            mapper._verify_foreground()
 
     def test_crawl_records_destinations_cycles_clickables_and_unverified_controls(self):
         driver = AndroidApp()

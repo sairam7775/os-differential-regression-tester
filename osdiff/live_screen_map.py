@@ -1,5 +1,7 @@
 """Observe an installed app without terminating or relaunching it."""
 
+from selenium.common.exceptions import NoAlertPresentException
+
 from osdiff import screen_map as mapping
 
 
@@ -23,12 +25,31 @@ class OpenScreenMap:
         self.screens, self.states, self.seen = {}, {}, {}
         self.attempted = 0
         self.stop_reason = None
+        self.ios_scope = False
+
+    def _verify_foreground(self):
+        if self.platform != "ios":
+            mapping._require_unlocked(self.driver, self.platform)
+            return
+        if self.driver.query_app_state(self.app_id) != 4:
+            raise mapping._UserActionRequired("Bring the baseline app to the foreground without closing it.")
+        if not self.ios_scope and mapping.crawler._foreground_context(self.driver, "ios").get("bundleId") != self.app_id:
+            # WDA may select SpringBoard when it did not launch the app itself.
+            # Scope element queries only after verifying the app's real process state.
+            self.driver.update_settings({"defaultActiveApplication": self.app_id})
+            self.ios_scope = True
+        if self.ios_scope:
+            try:
+                self.driver.switch_to.alert
+            except NoAlertPresentException:
+                return
+            raise mapping._UserActionRequired("A dialog needs your input on the baseline device.")
 
     def _snapshot(self, route):
         prompted = set()
         while True:
             try:
-                mapping._require_unlocked(self.driver, self.platform)
+                self._verify_foreground()
                 state = mapping._read_after_transition(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
                 if state.user_action:
                     raise mapping._UserActionRequired(state.user_action, state.user_gate)
@@ -47,6 +68,7 @@ class OpenScreenMap:
         capture = f"screens/{checkpoint}.png"
 
         def confirm():
+            self._verify_foreground()
             observed = mapping.snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
             if observed.user_action or observed.fingerprint != current.fingerprint:
                 raise mapping.MappingBlocked("The screen changed while its screenshot was captured.")
@@ -61,6 +83,7 @@ class OpenScreenMap:
         return screen
 
     def _move(self, state, control):
+        self._verify_foreground()
         mapping._move(self.driver, self.platform, self.app_id, state, control, self.cfg)
 
     def _return(self, parent, destination, arrived, incoming, route):
@@ -142,6 +165,7 @@ class OpenScreenMap:
                 # A failed action can leave the known source intact. Other controls
                 # are safe to inspect only if that source is still verified.
                 try:
+                    self._verify_foreground()
                     current = mapping.snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
                     if not current.user_action and current.fingerprint == self.states[screen["id"]].fingerprint:
                         continue
