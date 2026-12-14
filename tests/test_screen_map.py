@@ -250,6 +250,54 @@ class ScreenMapTests(unittest.TestCase):
         self.assertEqual(settings["status"], "mapped")
         self.assertEqual(graph["coverageStatus"], "PARTIAL")
 
+    def test_configured_native_pager_button_takes_priority_and_replaces_only_a_successful_swipe(self):
+        class ArrowPager(PagerApp):
+            def __init__(self, *, move_on_tap):
+                super().__init__()
+                self.move_on_tap = move_on_tap
+
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                ET.SubElement(doc, "node", {
+                    "package": self.app_id, "class": "android.widget.ImageView", "content-desc": "Fixture logo",
+                    "resource-id": self.app_id + ":id/next", "clickable": "true", "bounds": "[90,35][100,95]",
+                })
+                return ET.tostring(doc, encoding="unicode")
+
+            def find_elements(self, strategy, value):
+                elements = super().find_elements(strategy, value)
+
+                def next_page():
+                    self.clicked.append("Next")
+                    if self.move_on_tap:
+                        self.page = min(self.page + 1, 3)
+
+                for element in elements:
+                    if element.attrs.get("resource-id") == self.app_id + ":id/next":
+                        element.click = next_page
+                return elements
+
+        pager = "${APP_ID}:id/helpPager"
+        button = "${APP_ID}:id/next"
+        for move_on_tap in (True, False):
+            with self.subTest(move_on_tap=move_on_tap):
+                driver = ArrowPager(move_on_tap=move_on_tap)
+                graph = self.map(driver, maxDepth=1, screenMapNavigation={driver.app_id: [
+                    {"strategy": "id", "value": button, "label": "Next page", "pager": pager},
+                ]}, screenMapPagerButtons={driver.app_id: {pager: {"swipe_left": button}}})
+                first = graph["screens"][0]
+                by_kind = {control["kind"]: control for control in first["controls"]}
+                self.assertEqual(driver.clicked[0], "Next")
+                self.assertEqual(by_kind["tap"]["label"], "Next page")
+                self.assertEqual(by_kind["tap"]["status"], "mapped" if move_on_tap else "unchanged")
+                swipe = by_kind["swipe_left"]
+                self.assertEqual(swipe["status"], "unexplored" if move_on_tap else "mapped")
+                if move_on_tap:
+                    self.assertIn("configured native button", swipe["reason"])
+                    self.assertNotIn("destination", swipe)
+                self.assertIn("Guide 2", [screen["title"] for screen in graph["screens"]])
+
     def test_old_approved_vertical_gesture_can_still_be_verified_on_a_pager(self):
         driver = PagerApp()
         driver.activate_app(driver.app_id)
@@ -275,6 +323,15 @@ class ScreenMapTests(unittest.TestCase):
         controls = {item["label"]: item for item in graph["screens"][0]["controls"]}
         self.assertEqual(controls["?"]["status"], "unexplored")
         self.assertEqual(controls["Print"]["status"], "blocked")
+
+    def test_pager_scoped_navigation_does_not_authorize_the_same_button_elsewhere(self):
+        driver = AndroidApp()
+        policy = {driver.app_id: [{"strategy": "id", "value": "${APP_ID}:id/icon",
+                                  "pager": "${APP_ID}:id/helpPager"}]}
+        graph = self.map(driver, maxTotalPaths=1, screenMapNavigation=policy)
+        button, = [control for control in graph["screens"][0]["controls"] if control["label"] == "?"]
+        self.assertEqual(button["status"], "blocked")
+        self.assertEqual(button["reason"], "Navigation intent could not be verified")
 
     def test_android_accessibility_control_with_no_resource_id_can_be_mapped(self):
         class NoResourceIds(AndroidApp):

@@ -94,10 +94,24 @@
     "safeMode": true,
     "screenMapNavigation": {
       "com.fujifilm.instaxminiLink": [
+        {"strategy": "id", "value": "${APP_ID}:id/settings_top", "label": "Settings"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnSkip", "label": "Skip walkthrough", "pager": "${APP_ID}:id/guidanceViewPager"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnNext", "label": "Next walkthrough page", "pager": "${APP_ID}:id/guidanceViewPager"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnPrevious", "label": "Previous walkthrough page", "pager": "${APP_ID}:id/guidanceViewPager"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnOSS", "label": "Open-source licenses"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnTermsOfUse", "label": "Terms of use"},
         {"strategy": "id", "value": "${APP_ID}:id/btnPhotoBooth"},
         {"strategy": "id", "value": "${APP_ID}:id/btnKomadori"},
         {"strategy": "id", "value": "${APP_ID}:id/btnMatchTest"}
       ]
+    },
+    "screenMapPagerButtons": {
+      "com.fujifilm.instaxminiLink": {
+        "${APP_ID}:id/guidanceViewPager": {
+          "swipe_left": "${APP_ID}:id/btnNext",
+          "swipe_right": "${APP_ID}:id/btnPrevious"
+        }
+      }
     },
     "maxScreens": 120,
     "maxDepth": 12,
