@@ -174,6 +174,9 @@ class DashboardTests(unittest.TestCase):
             execute.assert_called_once()
             dashboard.write_json(folder / "scenario.json", {**draft, "steps": []})
             self.assertEqual(workspace.map_document(map_id)["steps"], draft["steps"])
+            workspace.approve_mapping({**active, "candidateAppId": "", "approveOnly": True})
+            execute.assert_called_once()
+            screen_map.validate_review(json.loads((folder / "approved-scenario.json").read_text()))
             workspace.approve_mapping(active)
             workspace.worker.join(3)
         self.assertEqual([call.args[0][0] for call in execute.call_args_list],

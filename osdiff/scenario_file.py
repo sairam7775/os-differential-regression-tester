@@ -78,6 +78,10 @@ def _load_excel(path):
         raise ValueError(f"{path.name} could not be opened as an Excel workbook.") from exc
 
     try:
+        from osdiff.mapped_workbook import DATA_SHEET, load_mapped_workbook
+
+        if DATA_SHEET in workbook:
+            return load_mapped_workbook(workbook)
         if "Scenario" not in workbook:
             raise ValueError("Use the template's Scenario sheet.")
         sheet = workbook["Scenario"]

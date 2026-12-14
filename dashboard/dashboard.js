@@ -420,6 +420,11 @@ function initialiseDashboard() {
     mapButton.textContent = hasDraft ? "Map baseline again" : "Map baseline screens";
     byId("review-run").hidden = mapping && !hasDraft;
     byId("review-run").disabled = busy;
+    const canExportMap = !!inventory?.mappedWorkbook;
+    byId("map-excel").hidden = !canExportMap;
+    byId("map-export-status").hidden = !canExportMap;
+    byId("approve-map-only").hidden = !canExportMap || !hasDraft || !!review?.approved;
+    byId("approve-map-only").disabled = busy || !!baselineProblem || !!scenarioProblem;
     byId("check-setup").disabled = busy || !!readinessProblem;
     readinessButton.disabled = busy || !!readinessProblem;
     start.textContent = mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
@@ -450,8 +455,9 @@ function initialiseDashboard() {
       token = data.token;
       appLists.clear();
       const picker = byId("scenario-picker");
-      options(picker, inventory.scenarios.map(path => [path, path]), "Choose a scenario file");
-      byId("add-scenario").disabled = picker.disabled;
+      picker.replaceChildren(...inventory.scenarios.map(path => new Option(path, path)));
+      picker.disabled = inventory.scenarios.length === 0;
+      byId("add-scenario").disabled = true;
       render();
     } catch (error) {
       showError(error.message);
@@ -614,6 +620,10 @@ function initialiseDashboard() {
     const root = "/maps/" + encodeURIComponent(mapping.id);
     byId("map-approved").hidden = !mapping.approved;
     byId("map-approved").href = root + "/approved-scenario.json";
+    byId("map-excel").href = root + "/scenario.xlsx";
+    byId("map-excel").download = `${mapping.id}-${mapping.approved ? "approved" : "draft"}.xlsx`;
+    setText("map-export-status", mapping.approved ? "The Excel export is approved for replay." :
+      "Approve the map to make the Excel export runnable.");
     if (mapDocument) return;
     mapDocument = await request(root + "/scenario.json");
     if (pendingMapBinding) {
@@ -661,12 +671,14 @@ function initialiseDashboard() {
     }
   }
 
-  async function launch(path) {
+  async function launch(path, approveOnly = false) {
     showError();
+    if (approveOnly && !inventory?.mappedWorkbook) return;
     const mappingOnly = path === "/api/map-screens";
     const approving = path === "/api/approve-map";
     const readinessOnly = path === "/api/readiness";
-    const problem = targetError(mappingOnly, readinessOnly) || (!mappingOnly && !readinessOnly ? scenarioError() : "");
+    const problem = targetError(mappingOnly || approveOnly, readinessOnly) ||
+      (!mappingOnly && !readinessOnly ? scenarioError() : "");
     if (problem) {
       showError(problem);
       return;
@@ -679,8 +691,13 @@ function initialiseDashboard() {
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
     if (approving && review) [spec.mapId, spec.mapDigest] = [review.id, review.digest];
     try {
-      resolveAppNames(spec, mappingOnly);
+      resolveAppNames(spec, mappingOnly || approveOnly);
+      if (approveOnly) spec.approveOnly = true;
       await request(path, spec);
+      if (approveOnly) {
+        await renderMap({ ...review, approved: true });
+        return;
+      }
       running = true;
       if (mappingOnly) pendingMapBinding = baselineKey(spec);
       activityPhase = mappingOnly ? "mapping" : "readiness";
@@ -720,6 +737,7 @@ function initialiseDashboard() {
   start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
   readinessButton.addEventListener("click", () => launch("/api/readiness"));
   mapButton.addEventListener("click", () => launch("/api/map-screens"));
+  byId("approve-map-only").addEventListener("click", () => launch("/api/approve-map", true));
   byId("map-screen-select").addEventListener("change", event => renderMapScreen(event.target.value));
 
   function storeIdentity() {
@@ -767,12 +785,13 @@ function initialiseDashboard() {
   byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
   byId("scenarios").addEventListener("input", () => { showError(); updateButtons(); });
   byId("refresh").addEventListener("click", refreshDevices);
-  byId("add-scenario").addEventListener("click", () => {
-    const value = byId("scenario-picker").value;
+  const scenarioPicker = byId("scenario-picker");
+  const addScenarios = byId("add-scenario");
+  scenarioPicker.addEventListener("change", () => { addScenarios.disabled = !scenarioPicker.selectedOptions.length; });
+  addScenarios.addEventListener("click", () => {
+    const selected = [...scenarioPicker.selectedOptions].map(option => option.value);
     const box = byId("scenarios");
-    if (value && !box.value.split(/\r?\n/).includes(value)) {
-      box.value = [box.value.trim(), value].filter(Boolean).join("\n");
-    }
+    box.value = [...new Set([...scenarioFiles(), ...selected])].join("\n");
     updateButtons();
   });
   byId("run-select").addEventListener("change", event => selectRun(event.target.value));

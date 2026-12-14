@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
+from copy import copy, deepcopy
 
 from osdiff.compare import DEFAULT_HIERARCHY_ATTRIBUTES
 from osdiff.fsutil import write_json
@@ -36,6 +36,9 @@ def _bind_app(scenario, app_id):
             _bind_locator(assertion["locator"], app_id)
         if step["type"] in {"activate_app", "terminate_app"}:
             step["appId"] = app_id
+    for assertions in getattr(bound, "workbook_assertions", {}).values():
+        for assertion in assertions:
+            _bind_locator(assertion["locator"], app_id)
     return bound
 
 
@@ -73,7 +76,10 @@ def load_scenarios(paths, platform):
         if not has_checkpoint:
             raise ValueError(f"Scenario {name!r} needs a checkpoint for {platform}")
 
-        scenarios.append({**scenario, "steps": steps})
+        if "screenMap" not in scenario:
+            scenario = copy(scenario)
+            scenario["steps"] = steps
+        scenarios.append(scenario)
     return scenarios
 
 

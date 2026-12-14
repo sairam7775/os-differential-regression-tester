@@ -23,6 +23,7 @@ from osdiff import app_catalog, devices
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
 from osdiff.screen_map import scenario_digest, validate_review
+from osdiff.mapped_workbook import export_workbook
 from osdiff.scenario_file import SCENARIO_EXTENSIONS, read_scenario
 
 _EVIDENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -118,6 +119,7 @@ def _version_key(value):
 def inventory(root):
     images = devices.android_system_images()
     return {
+        "mappedWorkbook": True,
         "android": {
             "supported": True,
             "devices": _android_devices(),
@@ -127,8 +129,7 @@ def inventory(root):
         "ios": _ios_inventory(),
         "scenarios": sorted(path.relative_to(root).as_posix() for path in (root / "scenarios").rglob("*")
                             if path.is_file() and not path.name.startswith("~$")
-                            and (path.suffix.lower() == ".xlsx" or
-                                 (path.suffix.lower() == ".json" and path.parent == root / "scenarios"))),
+                            and path.suffix.lower() in SCENARIO_EXTENSIONS),
     }
 
 
@@ -472,16 +473,19 @@ class Dashboard:
             if not path.parent.is_dir() or not path.resolve().is_relative_to(self.root / "runs"):
                 raise ValueError("The screen map folder is unavailable. Map the app again.")
             document = {**review["document"], "review": {"status": "approved", "digest": review["digest"]}}
-            approved = {**spec, "scenarios": [str(path)]}
-            cfg, args, _ = build_job(approved, available, self.config, self.root, reviewed=(path, document))
-            readiness_args, identifiers = build_readiness_job(
-                approved, available, cfg, self.root, virtual_configured=True,
-            )
+            approval_only = spec.get("approveOnly") is True
+            if not approval_only:
+                approved = {**spec, "scenarios": [str(path)]}
+                cfg, args, _ = build_job(approved, available, self.config, self.root, reviewed=(path, document))
+                readiness_args, identifiers = build_readiness_job(
+                    approved, available, cfg, self.root, virtual_configured=True,
+                )
             with TemporaryDirectory(prefix=".approval-", dir=path.parent) as directory:
                 write_json(Path(directory) / path.name, document).replace(path)
             review["approved"] = True
-            self._begin(approved, "readiness", "Scenario approved. Checking readiness…", self._execute,
-                        (cfg, args, readiness_args, identifiers))
+            if not approval_only:
+                self._begin(approved, "readiness", "Scenario approved. Checking readiness…", self._execute,
+                            (cfg, args, readiness_args, identifiers))
 
     def _command(self, args, config, values):
         with subprocess.Popen(
@@ -680,13 +684,25 @@ class Handler(BaseHTTPRequestHandler):
                 target = (root / parts[3]).resolve()
                 if (root.resolve().is_relative_to(self.dashboard.root / "runs")
                         and target.is_relative_to(root.resolve())
-                        and (parts[3] in {"scenario.json", "approved-scenario.json"}
+                        and (parts[3] in {"scenario.json", "approved-scenario.json", "scenario.xlsx"}
                              or re.fullmatch(r"screens/screen_\d+\.png", parts[3]))):
-                    if parts[3] == "scenario.json" and (draft := self.dashboard.map_document(parts[2])):
+                    if parts[3] == "scenario.xlsx":
+                        approved = root / "approved-scenario.json"
+                        source = approved if approved.is_file() else root / "scenario.json"
+                        if source.resolve().is_relative_to(root.resolve()) and source.is_file():
+                            try:
+                                payload = export_workbook(read_scenario(source))
+                            except (ValueError, KeyError, TypeError, OSError, ModuleNotFoundError):
+                                self._json(400, {"error": "The screen map could not be exported to Excel."})
+                            else:
+                                self._send(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", payload)
+                            return
+                    elif parts[3] == "scenario.json" and (draft := self.dashboard.map_document(parts[2])):
                         self._json(200, draft)
+                        return
                     else:
                         self._file(target)
-                    return
+                        return
             self._json(404, {"error": "Screen map file not found."})
         elif path.startswith("/reports/"):
             parts = path.split("/", 3)

@@ -334,6 +334,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
 
     screen_map.validate_review(scenario)
     validate_scenario(scenario)
+    workbook_assertions = getattr(scenario, "workbook_assertions", {})
     active_steps = [step for step in scenario["steps"] if not step.get("platforms") or platform in step["platforms"]]
     tests_system_ui = any(is_system_step(step) for step in active_steps)
     driver = session
@@ -391,11 +392,14 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                     elif playback:
                         confirm_screen = lambda: playback.require_screen(step["mappedScreen"])
                         playback.require_screen(step["mappedScreen"], wait_for_transition=True)
+                    checkpoint = step
+                    if extras := workbook_assertions.get(step["id"]):
+                        checkpoint = {**step, "assertions": [*step.get("assertions", []), *extras]}
                     assertions = _checkpoint(
                         driver,
                         platform,
                         scenario["name"],
-                        step,
+                        checkpoint,
                         recent,
                         out_root,
                         runtime.get("checkpointSettleSeconds", 0.25),

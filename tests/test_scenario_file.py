@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from openpyxl import load_workbook
 
-from osdiff import dashboard, installed, runner
+from osdiff import dashboard, installed, runner, screen_map
+from osdiff.mapped_workbook import export_workbook
 from osdiff.scenario_file import read_scenario
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,34 @@ WORKBOOK = ROOT / "scenarios/examples/mini_link_settings.xlsx"
 
 
 class ExcelScenarioTests(unittest.TestCase):
+    def test_mapped_export_preserves_approval_and_extra_checks_in_a_multi_file_run(self):
+        mapping = {"version": 1, "platform": "android", "appId": "example.baseline", "coverageStatus": "PARTIAL",
+                   "screens": [{"id": "screen_0001", "controls": [], "path": [], "title": "Home"}]}
+        draft = screen_map.draft_scenario("synthetic", mapping)
+        approved = {**draft, "review": {"status": "approved", "digest": screen_map.scenario_digest(draft)}}
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "mapped.xlsx"
+            path.write_bytes(export_workbook(draft))
+            with self.assertRaisesRegex(ValueError, "approval"):
+                read_scenario(path)
+            path.write_bytes(export_workbook(approved))
+            book = load_workbook(path)
+            book["Extra checks"].append(["screen_0001", "displayed", "id", "${APP_ID}:id/home"])
+            book.save(path)
+            book.close()
+            mapped, manual = installed.load_scenarios([path, WORKBOOK], "android")
+            screen_map.validate_review(mapped)
+            self.assertEqual(mapped, approved)
+            self.assertEqual(manual["name"], "mini_link_settings")
+            bound = installed._bind_app(mapped, "example.candidate")
+            self.assertEqual(bound.workbook_assertions["screen_0001"][0]["locator"]["value"], "example.candidate:id/home")
+            book = load_workbook(path)
+            book["_Reviewed map"]["A1"] = book["_Reviewed map"]["A1"].value.replace('"Home"', '"Edited"')
+            book.save(path)
+            book.close()
+            with self.assertRaisesRegex(ValueError, "approval"):
+                read_scenario(path)
+
     def test_template_dropdowns_and_comparison_steps(self):
         book = load_workbook(WORKBOOK)
         validations = book["Scenario"].data_validations.dataValidation

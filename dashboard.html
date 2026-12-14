@@ -93,8 +93,8 @@
           <p><a href="/templates/mini_link_settings.xlsx" download>Download the Excel scenario template</a></p>
           <div class="field"><label for="scenarios">Scenario file paths</label>
             <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
-            <div class="scenario-picker"><select id="scenario-picker" aria-label="Available scenario files"><option value="">Choose a scenario file</option></select><button type="button" id="add-scenario" class="secondary">Add</button></div>
-            <small>Use one local path per line. Review the actions before running them on a device.</small>
+            <div class="scenario-picker"><select id="scenario-picker" multiple size="4" aria-label="Available scenario files"><option value="">Choose scenario files</option></select><button type="button" id="add-scenario" class="secondary">Add selected</button></div>
+            <small>Hold Ctrl or Cmd to select several files, then add them together. You can also paste one local path per line.</small>
           </div>
         </div>
         <div id="scenario-map">
@@ -103,7 +103,7 @@
       <section class="map-review" id="screen-map" aria-labelledby="map-title" hidden>
         <div class="section-head">
           <div><h2 id="map-title">Review screen map</h2><p id="map-summary" role="status"></p></div>
-          <div class="result-links"><a id="map-draft" class="secondary" download="draft-scenario.json">Draft JSON</a><a id="map-approved" class="secondary" download="approved-scenario.json" hidden>Approved JSON</a></div>
+          <div class="result-links"><a id="map-draft" class="secondary" download="draft-scenario.json">Draft JSON</a><a id="map-approved" class="secondary" download="approved-scenario.json" hidden>Approved JSON</a><a id="map-excel" class="secondary" download>Download Excel</a></div>
         </div>
         <div id="map-details" hidden>
           <div class="field"><label for="map-screen-select">Captured screen state</label><select id="map-screen-select"></select></div>
@@ -118,6 +118,7 @@
             </div>
           </div>
           <p class="small">The scenario covers the observed paths shown here. Blocked and unexplored branches keep coverage partial.</p>
+          <div class="form-footer"><button type="button" id="approve-map-only" class="secondary">Approve for export</button><span id="map-export-status" class="small" role="status"></span></div>
         </div>
         <div id="map-error" class="error" role="alert" hidden></div>
       </section>
