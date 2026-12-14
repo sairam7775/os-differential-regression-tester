@@ -23,6 +23,7 @@ from osdiff import app_catalog, devices
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
 from osdiff.screen_map import scenario_digest, validate_review
+from osdiff.scenario_file import SCENARIO_EXTENSIONS, read_scenario
 
 _EVIDENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}(?:-[a-z-]+)?")
@@ -30,7 +31,8 @@ _MODES = {"compare-installed", "run", "market-run"}
 _EXIT_STATUS = {0: "COMPLETE", 1: "ERROR", 2: "FAIL", 3: "INVALID", 130: "CANCELLED"}
 _ASSETS = {"/": "dashboard.html", "/dashboard.html": "dashboard.html",
            "/dashboard/dashboard.css": "dashboard/dashboard.css",
-           "/dashboard/dashboard.js": "dashboard/dashboard.js"}
+           "/dashboard/dashboard.js": "dashboard/dashboard.js",
+           "/templates/mini_link_settings.xlsx": "scenarios/examples/mini_link_settings.xlsx"}
 
 
 def _optional_command(arguments, timeout=7):
@@ -123,7 +125,10 @@ def inventory(root):
             "virtualTools": bool(devices.sdk_tool("avdmanager") and devices.emulator_path() and devices.adb_path()),
         },
         "ios": _ios_inventory(),
-        "scenarios": sorted(path.relative_to(root).as_posix() for path in (root / "scenarios").glob("*.json")),
+        "scenarios": sorted(path.relative_to(root).as_posix() for path in (root / "scenarios").rglob("*")
+                            if path.is_file() and not path.name.startswith("~$")
+                            and (path.suffix.lower() == ".xlsx" or
+                                 (path.suffix.lower() == ".json" and path.parent == root / "scenarios"))),
     }
 
 
@@ -212,16 +217,19 @@ def build_job(spec, available, base, root, *, reviewed=None):
     cfg = copy.deepcopy(base)
     scenarios = spec.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
-        raise ValueError("Choose at least one scenario JSON file.")
+        raise ValueError("Choose at least one JSON or Excel scenario file.")
     names = {"run-summary.json"}
     for scenario in scenarios:
         if not isinstance(scenario, str) or not scenario.strip():
-            raise ValueError("Choose valid scenario JSON files.")
+            raise ValueError("Choose valid JSON or Excel scenario files.")
         if reviewed and scenario == str(reviewed[0]):
             path, data = scenario, reviewed[1]
         else:
-            path = _path(root, scenario, ".json")
-            data = _read_json(Path(path).read_text(encoding="utf-8"), None)
+            suffix = Path(scenario).suffix.lower()
+            if suffix not in SCENARIO_EXTENSIONS:
+                raise ValueError("Choose a .json or .xlsx scenario file.")
+            path = _path(root, scenario, suffix)
+            data = read_scenario(path)
         label = Path(path).name
         if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
             raise ValueError(f"{label} requires a scenario name and a step list.")

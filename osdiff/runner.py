@@ -8,7 +8,6 @@ and docs/BASELINE_ASSESSMENT.md for continued-action and assertion validity gaps
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -18,6 +17,8 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from PIL import Image
+
+from osdiff.scenario_file import read_scenario
 
 from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_values, write_json, write_text
 
@@ -470,7 +471,7 @@ def run_target(server_url, runtime, platform, scenarios, output):
     out = private_dir(output)
     summary = []
     for scenario_path in scenarios:
-        scenario = json.loads(Path(scenario_path).read_text(encoding="utf-8"))
+        scenario = read_scenario(scenario_path)
         validate_review(scenario)
         if platform not in scenario.get("platforms", [platform]):
             continue

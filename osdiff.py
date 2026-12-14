@@ -33,6 +33,7 @@ TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
 from osdiff import devices, report_metadata
+from osdiff.scenario_file import read_scenario
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, write_json, write_text
 
@@ -982,11 +983,11 @@ def run_cmd(args):
     cfg = load_config(args.config)
     scenarios = scenario_files(args)
     if not scenarios:
-        raise RuntimeError("No scenario JSON files found.")
+        raise RuntimeError("No scenario files found.")
     missing_scenarios = [path for path in scenarios if not Path(path).exists()]
     if missing_scenarios:
         raise RuntimeError("Scenario file(s) not found: " + ", ".join(missing_scenarios))
-    documents = [json.loads(Path(path).read_text(encoding="utf-8")) for path in scenarios]
+    documents = [read_scenario(path) for path in scenarios]
     for document in documents:
         screen_map.validate_review(document)
 
@@ -1522,7 +1523,7 @@ def main():
     run_parser.add_argument(
         "--scenario",
         action="append",
-        help="Scenario JSON file. Repeat for multiple. Default: all scenarios/*.json",
+        help="Scenario JSON or Excel (.xlsx) file. Repeat for multiple. Default: all scenarios/*.json",
     )
     run_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
     run_parser.set_defaults(func=run_cmd)
@@ -1533,7 +1534,7 @@ def main():
     installed_parser.add_argument("--device", required=True, help="ADB serial or iOS UDID")
     installed_parser.add_argument("--baseline-app-id", required=True, help="Baseline package or bundle ID")
     installed_parser.add_argument("--candidate-app-id", required=True, help="Candidate package or bundle ID")
-    installed_parser.add_argument("--scenario", action="append", required=True, help="Scenario JSON file (repeatable)")
+    installed_parser.add_argument("--scenario", action="append", required=True, help="Scenario JSON or Excel (.xlsx) file (repeatable)")
     installed_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
     installed_parser.set_defaults(func=compare_installed_cmd)
 
@@ -1602,7 +1603,7 @@ def main():
         help="Disable destructive-action keyword blocking. Use only with disposable test accounts/data.",
     )
     market_parser.add_argument(
-        "--scenario", action="append", help="Run explicit scenario JSON on both physical devices (repeatable)"
+        "--scenario", action="append", help="Run explicit JSON or Excel (.xlsx) scenarios on both physical devices (repeatable)"
     )
     market_parser.add_argument("--open", action="store_true", help="Open HTML report when finished")
     market_parser.set_defaults(func=market_run_cmd)

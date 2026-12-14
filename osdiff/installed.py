@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import re
 from copy import deepcopy
-from pathlib import Path
 
 from osdiff.compare import DEFAULT_HIERARCHY_ATTRIBUTES
 from osdiff.fsutil import write_json
 from osdiff.report_metadata import installed_details
 from osdiff.runner import _options, run_scenario, webdriver
 from osdiff.screen_map import validate_review
+from osdiff.scenario_file import read_scenario
 
 _APP_ID_TOKEN = "${APP_ID}"
 _PATH_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -44,7 +43,7 @@ def load_scenarios(paths, platform):
     names = {"run-summary.json"}
     asset_names = set()
     for path in paths:
-        scenario = json.loads(Path(path).read_text(encoding="utf-8"))
+        scenario = read_scenario(path)
         validate_review(scenario)
         name = scenario["name"]
         if not _PATH_COMPONENT.fullmatch(name) or name.endswith(".") or name.casefold() in names:

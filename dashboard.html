@@ -85,13 +85,14 @@
           <legend>How do you want to choose the screens?</legend>
           <div class="modes scenario-modes">
             <label class="mode"><input type="radio" name="source" value="map" checked><span><strong>Map the baseline app</strong><small>Discover screens and review the resulting draft.</small></span></label>
-            <label class="mode"><input type="radio" name="source" value="file"><span><strong>Use scenario files</strong><small>Choose existing local JSON files.</small></span></label>
+            <label class="mode"><input type="radio" name="source" value="file"><span><strong>Use scenario files</strong><small>Choose local Excel (.xlsx) or JSON files.</small></span></label>
           </div>
         </fieldset>
         <p id="scenario-hint" class="small" role="status"></p>
         <div id="scenario-files" hidden>
+          <p><a href="/templates/mini_link_settings.xlsx" download>Download the Excel scenario template</a></p>
           <div class="field"><label for="scenarios">Scenario file paths</label>
-            <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/my-comparison.json"></textarea>
+            <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
             <div class="scenario-picker"><select id="scenario-picker" aria-label="Available scenario files"><option value="">Choose a scenario file</option></select><button type="button" id="add-scenario" class="secondary">Add</button></div>
             <small>Use one local path per line. Review the actions before running them on a device.</small>
           </div>

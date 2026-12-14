@@ -1,0 +1,124 @@
+"""Read explicit JSON scenarios or the scenario workbook template."""
+
+import json
+import math
+import re
+from pathlib import Path
+from zipfile import BadZipFile
+
+SCENARIO_EXTENSIONS = {".json", ".xlsx"}
+ACTIONS = ("checkpoint", "tap", "wait_for", "type_text", "back", "sleep")
+LOCATORS = ("id", "accessibility_id", "xpath", "class_name", "android_uiautomator", "ios_predicate", "ios_class_chain")
+PLATFORMS = ("android", "ios", "both")
+HEADERS = ("Action", "Checkpoint ID", "Locator type", "Locator ID or value", "Text or seconds", "Timeout (seconds)")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _identifier(value, label):
+    if not _IDENTIFIER.fullmatch(value) or value.endswith(".") or value.casefold() == "run-summary.json":
+        raise ValueError(f"{label} needs a simple ID using letters, numbers, dots, underscores, or dashes.")
+    return value
+
+
+def _seconds(value, label, *, allow_zero=False):
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a number of seconds.") from exc
+    if not math.isfinite(result) or result < 0 or (not allow_zero and result == 0):
+        raise ValueError(f"{label} must be {'zero or greater' if allow_zero else 'greater than zero'}.")
+    return result
+
+
+def _step(values):
+    action, checkpoint, strategy, target, argument, timeout = values
+    if action not in ACTIONS:
+        raise ValueError("Choose an action from the Action dropdown.")
+    step = {"type": action}
+    if action != "checkpoint" and checkpoint:
+        raise ValueError("Checkpoint ID is only used for the checkpoint action.")
+    if action not in {"type_text", "sleep"} and argument:
+        raise ValueError("Text or seconds is only used for type_text and sleep.")
+    if action == "checkpoint":
+        step["id"] = _identifier(checkpoint, "Checkpoint ID")
+    if action in {"tap", "wait_for", "type_text"} or strategy or target:
+        if action in {"back", "sleep"} or strategy not in LOCATORS or not target:
+            raise ValueError("Use a locator type and value together on a tap, wait_for, type_text, or checkpoint row.")
+        locator = {"strategy": strategy, "value": target}
+        evidence = step
+        if action == "checkpoint":
+            evidence = {"type": "displayed"}
+            step["assertions"] = [evidence]
+        evidence["locator"] = locator
+        if timeout:
+            evidence["timeout"] = _seconds(timeout, "Timeout")
+    elif timeout:
+        raise ValueError("Timeout requires a locator on this row.")
+    if action == "type_text":
+        if not argument:
+            raise ValueError("Enter the text to type.")
+        step["text"] = argument
+    if action == "sleep":
+        step["seconds"] = _seconds(argument, "Sleep duration", allow_zero=True)
+    return step
+
+
+def _load_excel(path):
+    try:
+        from openpyxl import load_workbook
+        from openpyxl.utils.exceptions import InvalidFileException
+    except ModuleNotFoundError as exc:
+        raise ValueError("Excel scenarios require openpyxl. Install the project requirements in .venv.") from exc
+
+    try:
+        workbook = load_workbook(path, read_only=True, keep_links=False)
+    except (BadZipFile, InvalidFileException, KeyError, ValueError) as exc:
+        raise ValueError(f"{path.name} could not be opened as an Excel workbook.") from exc
+
+    try:
+        if "Scenario" not in workbook:
+            raise ValueError("Use the template's Scenario sheet.")
+        sheet = workbook["Scenario"]
+        header = next(sheet.iter_rows(min_row=6, max_row=6, max_col=len(HEADERS)), ())
+        if tuple(cell.value for cell in header) != HEADERS:
+            raise ValueError("Keep the template's column headings in row 6.")
+        for cell in (sheet["B2"], sheet["B3"]):
+            if cell.data_type == "f":
+                raise ValueError("Enter plain values in cells B2 and B3.")
+        name = _identifier(str(sheet["B2"].value or "").strip(), "Scenario name in B2")
+        platform = str(sheet["B3"].value or "").strip()
+        if platform not in PLATFORMS:
+            raise ValueError("Choose android, ios, or both in B3.")
+        steps = []
+        checkpoints = set()
+        for number, cells in enumerate(sheet.iter_rows(min_row=7, max_col=len(HEADERS)), 7):
+            if all(cell.value is None for cell in cells):
+                continue
+            try:
+                if any(cell.data_type in {"f", "e"} for cell in cells):
+                    raise ValueError("Use plain values in scenario rows.")
+                step = _step(["" if cell.value is None else str(cell.value).strip() for cell in cells])
+                if step["type"] == "type_text":
+                    step["text"] = str(cells[4].value)
+                if step["type"] == "checkpoint":
+                    checkpoint = step["id"].lower()
+                    if checkpoint in checkpoints:
+                        raise ValueError("Use a unique checkpoint ID.")
+                    checkpoints.add(checkpoint)
+                steps.append(step)
+            except ValueError as exc:
+                raise ValueError(f"Scenario row {number}: {exc}") from exc
+        if not checkpoints:
+            raise ValueError("Add at least one checkpoint row.")
+        return {"name": name, "platforms": ["android", "ios"] if platform == "both" else [platform], "steps": steps}
+    except ValueError as exc:
+        raise ValueError(f"{path.name}: {exc}") from exc
+    finally:
+        workbook.close()
+
+
+def read_scenario(path):
+    path = Path(path)
+    if path.suffix.lower() == ".xlsx":
+        return _load_excel(path)
+    return json.loads(path.read_text(encoding="utf-8"))

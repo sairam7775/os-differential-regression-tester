@@ -4,3 +4,4 @@ Appium-Python-Client>=5.1,<6
 Pillow>=11,<13
 selenium>=4.26,<5
 reportlab>=4.4,<5
+openpyxl>=3.1,<4
