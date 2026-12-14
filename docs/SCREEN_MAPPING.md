@@ -48,6 +48,19 @@ Under **Use scenario files**, select the approved workbook on its own or add
 it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
 at once, or enter one local path per line. The path list sets execution order.
 
+## Keep the baseline app open
+
+For an installed baseline, open the app on the device before starting. In
+**Scenario → Map the baseline app**, select **Keep the baseline app open during
+mapping**. The mapper starts at the current screen and checks each return using
+an available Back or Close control, or the opposite swipe in the same pager.
+If it cannot verify the previous screen, return there on the device when prompted.
+If the return remains unverified, the mapper saves the screens already observed.
+
+Keep-open maps and their Excel exports are for review. Clear the option and
+map again when you need a scenario with verified routes from launch. For the
+CLI, pass `--keep-open` with `map-screens --device`.
+
 ## What the map can find
 
 The mapper follows native Android and iOS accessibility hierarchies across apps.
