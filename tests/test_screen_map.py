@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image
 
-from osdiff import runner, screen_map
+from osdiff import live_screen_map, runner, screen_map
 
 
 class AndroidApp:
@@ -143,6 +143,36 @@ class ScreenMapTests(unittest.TestCase):
     def map(self, driver, **limits):
         return screen_map.crawl(driver, "android", driver.app_id, self.root, {**self.cfg, **limits},
                                 progress=lambda _message: None)
+
+    def test_keep_open_follows_back_controls_without_app_relaunch(self):
+        driver = AndroidApp()
+        with patch.object(driver, "terminate_app") as close, patch.object(driver, "activate_app") as launch:
+            graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                                 (), (), lambda _: None, None).run()
+        self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings", "Help"})
+        self.assertEqual(driver.clicked, ["Settings", "Back", "Help", "Back"])
+        close.assert_not_called()
+        launch.assert_not_called()
+        self.assertIsNone(graph["stopReason"])
+        self.assertFalse(graph["replayVerified"])
+        draft = screen_map.draft_scenario("keep-open", graph)
+        self.assertEqual(draft["steps"], [])
+        with self.assertRaisesRegex(ValueError, "cannot be replayed"):
+            screen_map.validate_review(draft)
+
+    def test_keep_open_stops_at_unverified_return_without_tapping_another_path(self):
+        class NoReturn(AndroidApp):
+            @property
+            def page_source(self):
+                xml = super().page_source
+                return xml.replace('clickable="true"', 'clickable="false"') if self.screen == "settings" else xml
+
+        driver = NoReturn()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertEqual(driver.clicked, ["Settings"])
+        self.assertIn("previous screen", graph["stopReason"])
+        self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings"})
 
     def test_crawl_records_destinations_cycles_clickables_and_unverified_controls(self):
         driver = AndroidApp()

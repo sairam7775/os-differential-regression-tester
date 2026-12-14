@@ -1417,8 +1417,11 @@ def _mapping_runtime(cfg, args):
 
 def map_screens_cmd(args):
     """Save a screen map and draft scenario without launching any comparison."""
-    from osdiff import crawler, readiness, screen_map
+    from osdiff import crawler, live_screen_map, readiness, screen_map
 
+    keep_open = getattr(args, "keep_open", False)
+    if keep_open and args.device is None:
+        raise ValueError("Keep-open mapping needs an installed baseline app on a connected device.")
     if args.device is not None and not args.device.strip():
         raise ValueError("Select a connected device for the installed app.")
     if (args.device is not None or args.app_id) and not readiness.APP_ID.fullmatch(args.app_id or ""):
@@ -1447,17 +1450,22 @@ def map_screens_cmd(args):
         with _mapping_runtime(cfg, args) as (runtime, app_id):
             runtime["skipUnlock"] = True
             runtime["waitForMappingInput"] = interactive
+            runtime["keepAppOpen"] = keep_open
             driver = crawler._new_driver(server, runtime, args.platform)
             try:
                 if not driver.is_app_installed(app_id):
                     raise screen_map.MappingBlocked("The selected app is missing from the baseline device.")
-                mapping = screen_map.crawl(
-                    driver, args.platform, app_id, output, policy, activity=runtime.get("appActivity"),
-                    secrets=[runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
-                    regions=cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
-                    progress=lambda message: print(message, flush=True),
-                    request_input=request_input if interactive else None,
-                )
+                options = {
+                    "secrets": [runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
+                    "regions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
+                    "progress": lambda message: print(message, flush=True),
+                    "request_input": request_input if interactive else None,
+                }
+                if keep_open:
+                    mapping = live_screen_map.OpenScreenMap(driver, args.platform, app_id, output, policy, **options).run()
+                else:
+                    mapping = screen_map.crawl(driver, args.platform, app_id, output, policy,
+                                               activity=runtime.get("appActivity"), **options)
             finally:
                 driver.quit()
     except (screen_map.MappingBlocked, ValueError) as exc:
@@ -1525,6 +1533,7 @@ def main():
     mapping_target.add_argument("--device", help="Connected device with the baseline app installed")
     mapping_target.add_argument("--virtual-baseline", action="store_true", help="Provision the configured virtual baseline")
     map_parser.add_argument("--app-id", help="Package or bundle ID of the selected app")
+    map_parser.add_argument("--keep-open", action="store_true", help="Observe the currently open app without relaunching it")
     map_parser.set_defaults(func=map_screens_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)

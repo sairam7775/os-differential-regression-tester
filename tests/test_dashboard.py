@@ -140,6 +140,14 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no matching"):
             workspace.respond_to_mapping({"promptId": "active", "decision": "skip"})
 
+    def test_keep_open_mapping_passes_the_flag_for_an_installed_baseline(self):
+        spec = {"mode": "compare-installed", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.baseline", "keepOpen": True}
+        _, args, _, _ = dashboard.build_mapping_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertIn("--keep-open", args)
+        with self.assertRaisesRegex(ValueError, "installed baseline"):
+            dashboard.build_mapping_job({**spec, "mode": "run"}, AVAILABLE, self.cfg, self.root)
+
     def test_only_reviewed_snapshot_reaches_comparison(self):
         workspace = dashboard.Dashboard(self.root, "config.json")
         spec = {

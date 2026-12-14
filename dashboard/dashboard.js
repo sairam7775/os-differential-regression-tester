@@ -414,6 +414,10 @@ function initialiseDashboard() {
     const runProblem = targetError(false) || scenarioProblem;
     const hasDraft = !!review?.canApprove && !!mapDocument;
     const baselineProblem = targetError(true);
+    const keepOpenAvailable = !!inventory?.keepOpenMapping && mode() !== "run";
+    byId("keep-open-field").hidden = !keepOpenAvailable;
+    byId("keep-app-open").disabled = busy || !keepOpenAvailable;
+    byId("keep-open-note").hidden = !keepOpenAvailable || !byId("keep-app-open").checked;
     byId("scenario-map").hidden = !mapping;
     byId("scenario-files").hidden = mapping;
     setText("scenario-hint", mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
@@ -609,7 +613,8 @@ function initialiseDashboard() {
     byId("map-capture-link").href = capture;
     byId("map-capture").src = capture;
     byId("map-capture").alt = screen.title + " screen capture";
-    byId("map-path").textContent = ["Launch", ...screen.path.map(action => action.label)].join(" → ");
+    const origin = mapDocument.screenMap.replayVerified === false ? "Current screen" : "Launch";
+    byId("map-path").textContent = [origin, ...screen.path.map(action => action.label)].join(" → ");
     const list = byId("map-control-list");
     list.replaceChildren();
     if (!screen.controls.length) {
@@ -663,9 +668,12 @@ function initialiseDashboard() {
     byId("map-approved").href = root + "/approved-scenario.json";
     byId("map-excel").href = root + "/scenario.xlsx";
     byId("map-excel").download = `${mapping.id}-${mapping.approved ? "approved" : "draft"}.xlsx`;
-    setText("map-export-status", mapping.approved ? "The Excel export is approved for replay." :
-      "Approve the map to make the Excel export runnable.");
-    if (mapDocument) return;
+    if (mapDocument) {
+      setText("map-export-status", mapDocument.screenMap.replayVerified === false ?
+        "Use regular mapping to verify routes from launch before comparison." : mapping.approved ?
+          "The Excel export is approved for replay." : "Approve the map to make the Excel export runnable.");
+      return;
+    }
     mapDocument = await request(root + "/scenario.json");
     if (pendingMapBinding) {
       mapBinding = { id: mapping.id, key: pendingMapBinding };
@@ -677,7 +685,7 @@ function initialiseDashboard() {
     panel.hidden = false;
     byId("map-draft").href = root + "/scenario.json";
     byId("map-summary").textContent = [map.appId, map.screens.length + " screen states", controls.length + " controls",
-      gaps.length + " blocked, failed, or unexplored", "Partial coverage"].filter(Boolean).join(" · ");
+      gaps.length + " blocked, failed, or unexplored", "Partial coverage", map.stopReason].filter(Boolean).join(" · ");
     byId("map-details").hidden = map.screens.length === 0;
     showMapError(map.error || "");
     if (map.screens.length) {
@@ -729,6 +737,7 @@ function initialiseDashboard() {
     updateButtons();
     const spec = { ...formValues(), mode: mode(), platform: platformField.value,
       scenarios: scenarioSource() === "file" ? scenarioFiles() : [] };
+    if (mappingOnly && inventory?.keepOpenMapping && mode() !== "run") spec.keepOpen = byId("keep-app-open").checked;
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
     if (approving && review) [spec.mapId, spec.mapDigest] = [review.id, review.digest];
     try {
@@ -778,6 +787,7 @@ function initialiseDashboard() {
   start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
   readinessButton.addEventListener("click", () => launch("/api/readiness"));
   mapButton.addEventListener("click", () => launch("/api/map-screens"));
+  byId("keep-app-open").addEventListener("change", updateButtons);
   byId("mapping-prompt").addEventListener("cancel", event => event.preventDefault());
   byId("mapping-continue").addEventListener("click", () => respondToMapping("continue"));
   byId("mapping-skip").addEventListener("click", () => respondToMapping("skip"));

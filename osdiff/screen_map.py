@@ -103,6 +103,8 @@ def validate_review(scenario):
         return
     review = scenario.get("review")
     mapping = scenario.get("screenMap")
+    if isinstance(mapping, dict) and mapping.get("replayVerified") is False:
+        raise ValueError("A keep-open map records observed screens and cannot be replayed from launch.")
     if (not isinstance(mapping, dict) or mapping.get("version") != 1 or not mapping.get("screens")
             or not isinstance(review, dict) or review.get("status") != "approved"
             or review.get("digest") != scenario_digest(scenario)):
@@ -626,13 +628,28 @@ def _operator_retry(driver, platform, app_id, cfg, secrets, issue, seen, prompt,
         issue = next_issue
 
 
+def _mapping_limits(cfg):
+    return {key: max(1, int(cfg.get(key, default))) for key, default in (
+        ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
+    )}
+
+
+def _finish_screens(screens, states, reason):
+    for screen in screens.values():
+        for control in screen["controls"]:
+            if control["status"] == "unexplored" and not control.get("reason"):
+                control["reason"] = reason
+        current = states[screen["id"]]
+        others = [other for key, other in states.items() if key != screen["id"]]
+        screen["title"] = _screen_title(current, others)
+        screen["match"] = _screen_spec(current, others)
+
+
 def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print,
           request_input=None):
     """Explore native taps before gestures with data-preserving relaunch and branch outcomes."""
     cfg = _app_policy(cfg, app_id)
-    limits = {key: max(1, int(cfg.get(key, default))) for key, default in (
-        ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
-    )}
+    limits = _mapping_limits(cfg)
     screens, seen, states = {}, {}, {}
     tested_pager_actions = set()
     prompted_routes = {}
@@ -715,14 +732,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 break
             incoming.update(status="blocked" if isinstance(exc, MappingBlocked) else "failed", reason=reason)
 
-    for screen in screens.values():
-        for control in screen["controls"]:
-            if control["status"] == "unexplored" and not control.get("reason"):
-                control["reason"] = "Screen or path limit reached"
-        current = states[screen["id"]]
-        others = [other for key, other in states.items() if key != screen["id"]]
-        screen["title"] = _screen_title(current, others)
-        screen["match"] = _screen_spec(current, others)
+    _finish_screens(screens, states, "Screen or path limit reached")
     return {
         "version": 1, "appId": app_id, "platform": platform, "screens": list(screens.values()), "error": error,
         "coverageStatus": "PARTIAL", "coverageNote": _COVERAGE_NOTE, "attemptedPaths": attempted,
@@ -735,7 +745,8 @@ def draft_scenario(run_id, mapping):
         "name": "mapped_" + run_id,
         "description": "Generated from an observed native UI map. Review the paths and coverage before comparison.",
         "platforms": [mapping["platform"]], "screenMap": mapping,
-        "steps": _steps(mapping["screens"]), "review": {"status": "draft"},
+        "steps": _steps(mapping["screens"]) if mapping.get("replayVerified", True) else [],
+        "review": {"status": "draft"},
     }
 
 

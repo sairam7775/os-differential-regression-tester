@@ -132,6 +132,10 @@ def _options(runtime, platform):
             opt.skip_unlock = True
         if runtime.get("waitForMappingInput"):
             opt.set_capability("appium:newCommandTimeout", 0)
+        if runtime.get("keepAppOpen"):
+            opt.set_capability("appium:autoLaunch", False)
+            opt.set_capability("appium:forceAppLaunch", False)
+            opt.set_capability("appium:shouldTerminateApp", False)
         return opt
 
     opt = XCUITestOptions()
@@ -146,6 +150,10 @@ def _options(runtime, platform):
     opt.no_reset = bool(runtime.get("noReset", preinstalled))
     if runtime.get("waitForMappingInput"):
         opt.set_capability("appium:newCommandTimeout", 0)
+    if runtime.get("keepAppOpen"):
+        opt.set_capability("appium:autoLaunch", False)
+        opt.set_capability("appium:forceAppLaunch", False)
+        opt.set_capability("appium:shouldTerminateApp", False)
     return opt
 
 

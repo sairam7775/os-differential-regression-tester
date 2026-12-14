@@ -120,6 +120,7 @@ def inventory(root):
     images = devices.android_system_images()
     return {
         "mappedWorkbook": True,
+        "keepOpenMapping": True,
         "android": {
             "supported": True,
             "devices": _android_devices(),
@@ -296,6 +297,10 @@ def build_mapping_job(spec, available, base, root):
     cfg = copy.deepcopy(base)
     choices = available[system]
     args = ["map-screens", "--platform", system]
+    if spec.get("keepOpen") is True:
+        if mode == "run":
+            raise ValueError("Keep-open mapping needs an installed baseline app on a connected device.")
+        args.append("--keep-open")
     binding = {"mode": mode, "platform": system}
     if mode == "run":
         _configure_virtual(spec, system, choices, cfg, root, baseline_only=True)
@@ -565,10 +570,11 @@ class Dashboard:
                 if (mapping.get("version") != 1 or binding["platform"] != mapping.get("platform")
                         or (binding["appId"] and binding["appId"] != mapping.get("appId"))):
                     raise ValueError("Screen map does not match the selected baseline.")
-                can_approve = code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
+                can_approve = (code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
+                               and mapping.get("replayVerified") is not False)
                 review = {"id": run_id, "document": document, "digest": scenario_digest(document),
                           "binding": binding, "canApprove": can_approve, "approved": False}
-            if code == 0 and (not review or not review["canApprove"]):
+            if code == 0 and not (review and review["document"]["screenMap"].get("screens")):
                 raise ValueError("No reviewable screen map was produced.")
         except (OSError, RuntimeError, ValueError) as exc:
             code = 1

@@ -48,6 +48,12 @@ def export_workbook(scenario):
     for number, step in enumerate(scenario["steps"], 1):
         screen = screens.get(step.get("mappedScreen") or step.get("screen"), {})
         route.append((number, step["type"], step.get("id"), screen.get("title"), step.get("label")))
+    if scenario["screenMap"].get("replayVerified") is False:
+        overview["B4"] = "Observed in the open app. This workbook is for review."
+        overview["B6"] = "Use regular mapping to verify routes from launch before creating a runnable workbook."
+        for number, screen in enumerate(screens.values(), 1):
+            route.append((number, "Observed only", screen["id"], screen.get("title"),
+                          " → ".join(ref["label"] for ref in screen["path"])))
 
     checks = workbook.create_sheet(CHECK_SHEET)
     checks.append(CHECK_HEADERS)
