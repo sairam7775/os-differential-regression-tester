@@ -49,6 +49,9 @@ On Android, keep the baseline device unlocked and its screen awake during mappin
 It checks control identity, foreground app, and the destination screen during
 replay. If a reviewed path fails, the runner records that failure and tries the
 remaining paths. Readable labels and stable locators help distinguish controls.
+When the selected app switches screens during navigation, the mapper retries
+the hierarchy read. If a destination changes during capture, the mapper discards
+the frame and can retry the capture without repeating the tap or swipe.
 The map lists inputs, uncertain controls, known WebViews and custom surfaces,
 and the frontier left by configured limits. It skips input entry, system
 prompts, external apps, and actions such as pairing, printing, purchases, and
@@ -87,7 +90,8 @@ Deny rules still apply. App-specific controls must be unique, enabled, displayed
 and inside the target app. Existing crawler screen, depth, action, and path limits
 also apply. See [configuration](CONFIGURATION.md) for these settings.
 
-The local config includes the Android mini Link entries for Photo Booth and
-Match Test. On a test device, the mapper can open both entries without approval
-for each tap. Complete the app's permission setup on the test device before
-mapping beyond those prompts. The mapper records the prompt if it appears.
+The local config includes the Android mini Link entries for INSTAX AiR Studio
+(`btnPhotoBooth`), Click to Collage (`btnKomadori`), and Match Test
+(`btnMatchTest`). The mapper can open these entries without approval for each
+tap. Complete the app's permission setup on the test device before mapping
+beyond those prompts. The mapper records the prompt if it appears.
