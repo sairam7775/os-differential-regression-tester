@@ -68,6 +68,14 @@ It waits up to 20 seconds by default for the startup screen to clear and native
 controls to appear. A startup timeout blocks that path. If the first launch times
 out, the dashboard reports the reason and disables approval.
 On Android, keep the baseline device unlocked and its screen awake during mapping.
+If the dashboard detects a permission prompt, a visible native alert, a locked
+Android device, or the baseline app losing foreground, mapping pauses and opens
+**Action needed on the baseline device**. Handle the prompt on the device and
+return to the app, then select **Continue mapping**. The mapper retries the
+same route once from launch to check that it can be replayed. If the route
+still needs input, it stays blocked. Choose **Skip this route** to continue with
+other routes. At launch the equivalent action is **Stop mapping**, since there
+is no baseline screen yet. Approval and comparison follow the usual workflow.
 It checks control identity, foreground app, and the destination screen during
 replay. If a reviewed path fails, the runner records that failure and tries the
 remaining paths. Readable labels and stable locators help distinguish controls.
