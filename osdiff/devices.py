@@ -55,6 +55,24 @@ def android_sdk_root():
     return str(path) if path.is_dir() else None
 
 
+def android_tool_env():
+    """Resolve the Android SDK and Java environment for child processes."""
+    env = os.environ.copy()
+    if sdk := android_sdk_root():
+        env["ANDROID_HOME"] = sdk
+        platform_tools = str(Path(sdk) / "platform-tools")
+        path = env.get("PATH", os.defpath).split(os.pathsep)
+        env["PATH"] = os.pathsep.join([platform_tools, *(entry for entry in path if entry != platform_tools)])
+    if platform.system() == "Darwin" and not env.get("JAVA_HOME"):
+        try:
+            java_home = _run(["/usr/libexec/java_home"], timeout=7)
+        except (OSError, RuntimeError):
+            java_home = ""
+        if java_home:
+            env["JAVA_HOME"] = java_home
+    return env
+
+
 def android_system_images():
     """Enumerate installed emulator images without contacting the SDK repository."""
     root = android_sdk_root()
@@ -107,7 +125,7 @@ def emulator_path():
 
 
 def adb_path():
-    """Find SDK platform-tools ADB or PATH; market helpers do not yet share this lookup."""
+    """Find ADB in SDK platform-tools or on PATH."""
     root = android_sdk_root()
     exe = "adb.exe" if platform.system() == "Windows" else "adb"
     if root and (Path(root) / "platform-tools" / exe).exists():

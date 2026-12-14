@@ -79,8 +79,8 @@ def appium_bin():
 
 
 def appium_env():
-    """Copy the process environment and select the tool-local Appium driver home if present."""
-    env = os.environ.copy()
+    """Resolve the Android SDK, Java, and tool-local Appium driver home."""
+    env = devices.android_tool_env()
     local_home = TOOL_ROOT / ".appium"
     if local_home.exists():
         env["APPIUM_HOME"] = str(local_home)
@@ -845,6 +845,26 @@ def _appium_doctor(driver_name):
         return False, str(exc)
 
 
+def _installed_appium_driver(driver_name):
+    """Read the selected Appium installation's registered driver inventory."""
+    executable = appium_bin()
+    if not executable:
+        return False, "Appium not found"
+    try:
+        result = subprocess.run(
+            [executable, "driver", "list", "--installed", "--json"],
+            capture_output=True, text=True, timeout=15, env=appium_env(),
+        )
+        if result.returncode:
+            return False, (result.stderr or result.stdout).strip() or "Could not list Appium drivers"
+        driver = json.loads(result.stdout).get(driver_name, {})
+        if not driver.get("installed"):
+            return False, f"{driver_name} is missing from the Appium driver inventory"
+        return True, driver.get("version") or driver_name
+    except (AttributeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return False, f"Could not read Appium driver inventory ({exc})"
+
+
 def doctor(args):
     """Report mode/platform prerequisites; passing checks is not device or signing validation."""
     cfg = load_config(args.config)
@@ -878,7 +898,7 @@ def doctor(args):
     if wants_android:
         adb = devices.adb_path()
         add("adb", bool(adb), adb or "not found")
-        java_home = os.getenv("JAVA_HOME")
+        java_home = devices.android_tool_env().get("JAVA_HOME")
         add("JAVA_HOME", bool(java_home), java_home or "not set")
         add("Java", command_exists("java"), shutil.which("java") or "not found")
         ok, detail = _appium_doctor("uiautomator2")
@@ -907,10 +927,9 @@ def doctor(args):
                 add("Xcode active", result.returncode == 0, (result.stdout or result.stderr).strip())
             except Exception as exc:
                 add("Xcode active", False, str(exc))
-            ok, detail = _appium_doctor("xcuitest")
-            add("XCUITest doctor", ok, detail or "no output")
-            if wants_market:
-                add("Real-device WDA signing", True, "verify provisioning/signing during first market-run session")
+            # The upstream XCUITest doctor can stall in its optional tunnel probe.
+            ok, detail = _installed_appium_driver("xcuitest")
+            add("XCUITest driver installed", ok, detail)
 
     print(f"\nOS Differential Regression Tester — doctor ({mode}/{requested_platform})\n")
     for name, ok, detail in rows:
@@ -918,6 +937,8 @@ def doctor(args):
         if len(compact) > 180:
             compact = compact[:177] + "..."
         print(f"{'PASS' if ok else 'FAIL':4}  {name:24}  {compact}")
+    if wants_ios and wants_market and platform.system() == "Darwin":
+        print("Verify real-device WebDriverAgent signing and connectivity with check-readiness.")
     return 1 if any(not row[1] for row in rows) else 0
 
 
@@ -1075,7 +1096,7 @@ def list_real_devices_cmd(args):
     from osdiff import market
 
     print("\nAndroid physical devices")
-    if command_exists("adb"):
+    if devices.adb_path():
         devices_found = []
         for item in market.list_android_devices():
             serial = item.get("serial", "")
@@ -1453,18 +1474,8 @@ def check_readiness_cmd(args):
     from osdiff import readiness
 
     def driver_check(system):
-        executable = appium_bin()
-        if not executable:
-            return False
         driver = "xcuitest" if system == "ios" else "uiautomator2"
-        try:
-            result = subprocess.run(
-                [executable, "driver", "list", "--installed", "--json"],
-                capture_output=True, text=True, timeout=15, env=appium_env(),
-            )
-            return result.returncode == 0 and bool(json.loads(result.stdout).get(driver, {}).get("installed"))
-        except (AttributeError, OSError, ValueError, subprocess.TimeoutExpired):
-            return False
+        return _installed_appium_driver(driver)[0]
 
     return readiness.check(
         args, load_config(args.config), resolve_path=resolve_path,

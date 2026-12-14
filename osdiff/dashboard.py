@@ -305,14 +305,8 @@ def build_mapping_job(spec, available, base, root):
 
 
 def _job_env():
-    env = os.environ.copy()
+    env = devices.android_tool_env()
     env["OSDIFF_DASHBOARD"] = "1"
-    if sdk := devices.android_sdk_root():
-        env["ANDROID_HOME"] = sdk
-        env["PATH"] = os.pathsep.join([str(Path(sdk) / "platform-tools"), env.get("PATH", "")])
-    if platform.system() == "Darwin" and not env.get("JAVA_HOME"):
-        if java := _optional_command(["/usr/libexec/java_home"]):
-            env["JAVA_HOME"] = java
     return env
 
 

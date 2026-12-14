@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -255,6 +257,12 @@ class ReportHardeningTests(unittest.TestCase):
 
 
 class InfrastructureHardeningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("osdiff_cli_hardened", ROOT / "osdiff.py")
+        cls.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.cli)
+
     def test_device_command_timeout_becomes_runtime_error(self):
         from osdiff import devices
         with patch.object(devices.subprocess, "run", side_effect=subprocess.TimeoutExpired(["adb"], 1)):
@@ -262,9 +270,7 @@ class InfrastructureHardeningTests(unittest.TestCase):
                 devices._run(["adb"], timeout=1)
 
     def test_run_lock_blocks_second_writer(self):
-        spec = importlib.util.spec_from_file_location("osdiff_cli_hardened", ROOT/"osdiff.py")
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
+        cli = self.cli
         with tempfile.TemporaryDirectory() as td, patch.object(cli, "TOOL_ROOT", Path(td)):
             lock = cli._acquire_run_lock()
             try:
@@ -272,6 +278,57 @@ class InfrastructureHardeningTests(unittest.TestCase):
                     cli._acquire_run_lock()
             finally:
                 cli._release_run_lock(lock)
+
+    def test_shared_child_environment_finds_sdk_and_jdk_on_macos(self):
+        from osdiff import dashboard, devices
+
+        tools = str(Path("/sdk") / "platform-tools")
+        original = {"PATH": os.pathsep.join(["/usr/bin", tools]), "ANDROID_SDK_ROOT": "/sdk"}
+        with patch.dict(os.environ, original, clear=True), patch.object(devices.platform, "system", return_value="Darwin"):
+            with patch.object(devices, "_run", return_value="/installed-jdk") as probe:
+                cli_env = self.cli.appium_env()
+                job_env = dashboard._job_env()
+            self.assertEqual(dict(os.environ), original)
+        probe.assert_called_with(["/usr/libexec/java_home"], timeout=7)
+        for env in (cli_env, job_env):
+            self.assertEqual(env["ANDROID_HOME"], "/sdk")
+            self.assertEqual(env["JAVA_HOME"], "/installed-jdk")
+            self.assertEqual(env["PATH"].split(os.pathsep), [tools, "/usr/bin"])
+
+    def test_child_environment_preserves_configured_java_home(self):
+        from osdiff import devices
+
+        with patch.dict(os.environ, {"JAVA_HOME": "/configured-jdk"}, clear=True):
+            with patch.object(devices.platform, "system", return_value="Darwin"), patch.object(devices, "_run") as probe:
+                self.assertEqual(devices.android_tool_env()["JAVA_HOME"], "/configured-jdk")
+        probe.assert_not_called()
+
+    def test_xcuitest_inventory_checks_installation_without_optional_tunnel_probes(self):
+        cli = self.cli
+        response = subprocess.CompletedProcess([], 0, '{"xcuitest":{"installed":true,"version":"12.14.0"}}', "")
+        with patch.object(cli, "appium_bin", return_value="appium"), patch.object(cli, "appium_env", return_value={}):
+            with patch.object(cli.subprocess, "run", return_value=response) as run:
+                self.assertEqual(cli._installed_appium_driver("xcuitest"), (True, "12.14.0"))
+                run.assert_called_once_with(
+                    ["appium", "driver", "list", "--installed", "--json"],
+                    capture_output=True, text=True, timeout=15, env={},
+                )
+                for stdout in ('{"xcuitest":{"installed":false}}', '{}', 'null', 'invalid json'):
+                    with self.subTest(stdout=stdout):
+                        response.stdout = stdout
+                        self.assertFalse(cli._installed_appium_driver("xcuitest")[0])
+
+    def test_list_real_devices_uses_sdk_adb_without_a_path_entry(self):
+        from osdiff import devices, market
+
+        cli = self.cli
+        connected = [{"serial": "test-phone", "model": "TestPhone"}, {"serial": "emulator-5554"}]
+        with patch.object(devices, "adb_path", return_value="/sdk/platform-tools/adb"):
+            with patch.object(market, "list_android_devices", return_value=connected):
+                with patch.object(cli.platform, "system", return_value="Linux"), redirect_stdout(StringIO()) as output:
+                    self.assertEqual(cli.list_real_devices_cmd(None), 0)
+        self.assertIn("model=TestPhone", output.getvalue())
+        self.assertNotIn("emulator-5554", output.getvalue())
 
     @unittest.skipIf(os.name == "nt", "POSIX permission assertion")
     def test_checkpoint_artifacts_are_owner_only(self):
