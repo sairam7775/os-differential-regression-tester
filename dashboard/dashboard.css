@@ -91,6 +91,10 @@ button:disabled { cursor: default; opacity: .53; }
 #form-hint { color: var(--muted); font-size: .77rem; }
 .error { background: #fff0f0; border: 1px solid #f3c2c5; color: #912044; border-radius: 7px; padding: 8px 10px; font-size: .85rem; }
 #form-error { margin-bottom: 14px; }
+#mapping-prompt { width: min(34rem, calc(100% - 28px)); color: var(--ink); border: 1px solid var(--line); border-radius: 13px; padding: 22px; }
+#mapping-prompt::backdrop { background: rgb(19 33 58 / 60%); }
+#mapping-prompt-route { overflow-wrap: anywhere; margin: 10px 0; }
+#mapping-prompt-error { margin-top: 12px; }
 .activity, .map-review, .store { margin-top: 19px; padding-top: 17px; border-top: 1px solid var(--line); }
 .map-review h2, .activity h2 { font-size: 1.1rem; }
 summary { cursor: pointer; color: #244977; font-size: .87rem; font-weight: 680; }

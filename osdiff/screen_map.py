@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
+from selenium.common.exceptions import TimeoutException
+
 from osdiff import crawler
 from osdiff.fsutil import redact_values, write_json
 from osdiff.runner import _launch_installed, _save_verified_screenshot, _stop_installed
 
 _APP = "${APP_ID}"
+INPUT_PREFIX = "OSDIFF_MAPPING_INPUT "
 _NAVIGATION = re.compile(
     r"(?:(?:open|show|view|go to) )?(?:home|settings|preferences|about(?: us)?|help(?: center)?|faq|"
     r"information|info|news|notifications?|menu|navigation|back|navigate up|close|cancel|"
@@ -54,6 +57,14 @@ class _HierarchyPending(MappingBlocked):
     """The selected app is active, but its hierarchy is still changing or empty."""
 
 
+class _UserActionRequired(MappingBlocked):
+    """The baseline device needs an operator before navigation can continue."""
+
+
+class _OutsideBaseline(_UserActionRequired):
+    """The baseline is not the active app, including during launch."""
+
+
 @dataclass
 class Snapshot:
     fingerprint: str
@@ -63,6 +74,7 @@ class Snapshot:
     splash: bool
     pager_pages: dict[str, str]
     pager_buttons: dict[tuple[str, str], str]
+    user_action: str | None = None
 
 
 def _digest(value):
@@ -165,14 +177,14 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
 
 def _require_unlocked(driver, platform):
     if platform == "android" and driver.is_locked():
-        raise MappingBlocked("Android device is locked. Unlock it and keep the screen awake before retrying.")
+        raise _UserActionRequired("Android device is locked. Unlock it and keep the screen awake before retrying.")
 
 
 def _foreground(driver, platform, app_id):
     context = crawler._foreground_context(driver, platform)
     if context.get("package" if platform == "android" else "bundleId") != app_id:
         _require_unlocked(driver, platform)
-        raise MappingBlocked("Selected app lost the foreground. Check for a system prompt or another app.")
+        raise _OutsideBaseline("The baseline app lost the foreground. If a system prompt or picker is open, complete or dismiss it on the device, then return to the baseline app.")
     activity = context.get("activity") or ""
     return activity.removeprefix(app_id + ".") if platform == "android" else ""
 
@@ -252,6 +264,14 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         raise _HierarchyPending("App screen changed while the hierarchy was read.")
     nodes, overlay = _nodes(root, platform, app_id)
     nodes = list(nodes)
+    user_action = None
+    permission_window = any(node.get("package", "").endswith(".permissioncontroller") for node in root.iter())
+    native_alert = any(role == "XCUIElementTypeAlert" or node.get("resource-id") == "android:id/alertTitle"
+                       for node, _, role, _ in nodes)
+    if permission_window:
+        user_action = "A permission prompt needs your response. Choose the intended option on the baseline device."
+    elif overlay or native_alert:
+        user_action = "A dialog or system screen needs your input. Complete or dismiss it on the baseline device, then return to the app."
     visible_pagers = {_portable(node.attrib, app_id).get("resource-id") for node, _, role, surface in nodes
                       if role in _ANDROID_PAGERS and not surface and crawler._is_scrollable(platform, node.attrib)}
     cfg = {**cfg, "reviewedNavigation": [entry for entry in cfg.get("reviewedNavigation", [])
@@ -320,6 +340,8 @@ def snapshot(driver, platform, app_id, cfg, secrets):
 
     if not rows:
         _require_unlocked(driver, platform)
+        if user_action:
+            raise _UserActionRequired(user_action)
         if overlay:
             raise MappingBlocked(overlay)
         raise _HierarchyPending("No native hierarchy for the selected app was exposed.")
@@ -330,7 +352,8 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
     splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
     return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash,
-                    _pager_pages(activity, rows, pagers), _pager_buttons(controls, cfg.get("pagerNavigation", {})))
+                    _pager_pages(activity, rows, pagers), _pager_buttons(controls, cfg.get("pagerNavigation", {})),
+                    user_action)
 
 
 def _tap(driver, platform, app_id, control, cfg):
@@ -395,17 +418,28 @@ def _move(driver, platform, app_id, current, reviewed, cfg):
     time.sleep(float(cfg.get("settleSeconds", .6)))
 
 
-def _relaunch(driver, platform, app_id, cfg, secrets, activity=None):
+def _relaunch(driver, platform, app_id, cfg, secrets, activity=None, *, interactive=False):
     """Wait for native controls after relaunch so a startup splash cannot become the root."""
     _require_unlocked(driver, platform)
     _stop_installed(driver, app_id)
-    _launch_installed(driver, platform, app_id, activity=activity)
+    try:
+        _launch_installed(driver, platform, app_id, activity=activity)
+    except TimeoutException:
+        if not interactive:
+            raise
+        _foreground(driver, platform, app_id)
     time.sleep(float(cfg.get("settleSeconds", .6)))
     timeout = max(0.0, float(cfg.get("screenMapLaunchTimeoutSeconds", 20)))
     deadline = time.monotonic() + timeout
+    foreground_deadline = min(deadline, time.monotonic() + 3)
     while True:
         try:
             current = snapshot(driver, platform, app_id, cfg, secrets)
+        except _OutsideBaseline as exc:
+            remaining = foreground_deadline - time.monotonic()
+            if not interactive or remaining <= 0:
+                raise
+            reason = str(exc)
         except _HierarchyPending as exc:
             reason = str(exc).rstrip(".")
         else:
@@ -432,15 +466,20 @@ def _read_after_transition(driver, platform, app_id, cfg, secrets):
             time.sleep(min(.4, remaining))
 
 
-def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation):
+def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation,
+                         interactive=False):
     """Discard an unstable capture and read the destination again without another tap."""
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
+        if interactive and current.user_action:
+            raise _UserActionRequired(current.user_action)
         if current.fingerprint in seen:
             return current
 
         def confirm_capture():
             observed = snapshot(driver, platform, app_id, cfg, secrets)
+            if interactive and observed.user_action:
+                raise _UserActionRequired(observed.user_action)
             if observed.fingerprint != current.fingerprint:
                 raise _HierarchyPending("App screen changed while its screenshot was captured.")
 
@@ -528,7 +567,8 @@ def _pager_attempt(path, screens, states, control):
     return (route, identity, page, kind), len(directions) > 1
 
 
-def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print):
+def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print,
+          request_input=None):
     """Explore native taps before gestures with data-preserving relaunch and branch outcomes."""
     cfg = _app_policy(cfg, app_id)
     limits = {key: max(1, int(cfg.get(key, default))) for key, default in (
@@ -536,11 +576,13 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
     )}
     screens, seen, states = {}, {}, {}
     tested_pager_actions = set()
+    prompted_routes = set()
     taps, gestures = deque([[]]), deque()
     attempted = 0
     error = None
     while (taps or gestures) and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
-        path = (taps or gestures).popleft()
+        queue = taps or gestures
+        path = queue.popleft()
         incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
         if incoming and incoming["kind"] in _PAGER_GESTURES:
             source = states[path[-1]["screen"]]
@@ -557,17 +599,22 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
         route = " → ".join(["Launch", *(ref["label"] for ref in path)])
         progress(f"Checking path {attempted} · {route}")
         try:
-            current = _relaunch(driver, platform, app_id, cfg, secrets, activity)
+            current = _relaunch(driver, platform, app_id, cfg, secrets, activity, interactive=request_input is not None)
             for ref in path:
+                if request_input and current.user_action:
+                    raise _UserActionRequired(current.user_action)
                 source = screens[ref["screen"]]
                 if current.fingerprint != states[source["id"]].fingerprint:
                     raise MappingBlocked("Earlier screen changed after relaunch or during navigation.")
                 _move(driver, platform, app_id, current, source["controls"][ref["control"]], cfg)
                 current = _read_after_transition(driver, platform, app_id, cfg, secrets)
+            if request_input and current.user_action:
+                raise _UserActionRequired(current.user_action)
             checkpoint = f"screen_{len(screens) + 1:04d}"
             capture = f"screens/{checkpoint}.png"
             current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
-                                           out_root / capture, current, seen, after_navigation=bool(path))
+                                           out_root / capture, current, seen, after_navigation=bool(path),
+                                           interactive=request_input is not None)
             destination = seen.get(current.fingerprint)
             if not destination:
                 destination = checkpoint
@@ -595,6 +642,19 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                     tested_pager_actions.add(pager_action)
         except Exception as exc:
             reason = str(exc) if isinstance(exc, MappingBlocked) else f"Appium action or capture failed ({type(exc).__name__})"
+            if request_input and isinstance(exc, _UserActionRequired):
+                key = tuple((ref["screen"], ref["control"]) for ref in path)
+                if key not in prompted_routes:
+                    prompted_routes.add(key)
+                    if request_input(reason, route, bool(path)):
+                        if attempted < limits["maxTotalPaths"]:
+                            queue.appendleft(path)
+                            continue
+                        reason = "Path limit reached before the route could be verified after user input."
+                    else:
+                        reason = "User skipped a route that required device input. " + reason
+                else:
+                    reason = "Device input was still required when the route was retried. " + reason
             if incoming is None:
                 error = reason
                 break

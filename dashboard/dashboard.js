@@ -33,6 +33,8 @@ function initialiseDashboard() {
   let activityPhase = "";
   let mapBinding = null;
   let pendingMapBinding = null;
+  let mappingPrompt = null;
+  let sendingMappingResponse = false;
 
   byId("file-notice").hidden = true;
   byId("workspace").hidden = false;
@@ -502,10 +504,48 @@ function initialiseDashboard() {
     if (picker.value && (preferred || selectedRun !== picker.value)) selectRun(picker.value);
   }
 
+  function renderMappingPrompt(prompt) {
+    const dialog = byId("mapping-prompt");
+    if (!prompt) {
+      mappingPrompt = null;
+      if (dialog.open) dialog.close();
+      return;
+    }
+    if (prompt.id !== mappingPrompt?.id) {
+      mappingPrompt = prompt;
+      byId("mapping-prompt-error").hidden = true;
+      setText("mapping-prompt-message", prompt.message);
+      setText("mapping-prompt-route", prompt.route);
+      setText("mapping-skip", prompt.canSkip ? "Skip this route" : "Stop mapping");
+    }
+    byId("mapping-continue").disabled = sendingMappingResponse || !token;
+    byId("mapping-skip").disabled = sendingMappingResponse || !token;
+    if (!dialog.open) dialog.showModal();
+  }
+
+  async function respondToMapping(decision) {
+    if (!mappingPrompt || sendingMappingResponse) return;
+    sendingMappingResponse = true;
+    renderMappingPrompt(mappingPrompt);
+    const error = byId("mapping-prompt-error");
+    error.hidden = true;
+    try {
+      await request("/api/mapping-input", { promptId: mappingPrompt.id, decision });
+      renderMappingPrompt(null);
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      sendingMappingResponse = false;
+      renderMappingPrompt(mappingPrompt);
+    }
+  }
+
   async function poll() {
     let delay = 1200;
     try {
       const { job, mapping } = await request("/api/state");
+      renderMappingPrompt(job?.mappingInput);
       let showResult = false;
       if (job) {
         const wasRunning = running;
@@ -515,6 +555,7 @@ function initialiseDashboard() {
         badge.dataset.status = job.status;
         badge.textContent = { AWAITING_REVIEW: "Ready for review", RUNNING: "Running", READY: "Setup ready",
           BLOCKED: "Setup blocked", ERROR: "Error" }[job.status] || job.status;
+        if (job.mappingInput) badge.textContent = "Waiting for device input";
         const phase = { readiness: "Readiness", mapping: "Screen mapping", comparison: "Comparison" }[job.phase];
         byId("activity-meta").textContent = phase + " · " + (job.platform === "ios" ? "iOS" : "Android");
         renderChecks(job.checks || []);
@@ -737,6 +778,9 @@ function initialiseDashboard() {
   start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
   readinessButton.addEventListener("click", () => launch("/api/readiness"));
   mapButton.addEventListener("click", () => launch("/api/map-screens"));
+  byId("mapping-prompt").addEventListener("cancel", event => event.preventDefault());
+  byId("mapping-continue").addEventListener("click", () => respondToMapping("continue"));
+  byId("mapping-skip").addEventListener("click", () => respondToMapping("skip"));
   byId("approve-map-only").addEventListener("click", () => launch("/api/approve-map", true));
   byId("map-screen-select").addEventListener("change", event => renderMapScreen(event.target.value));
 

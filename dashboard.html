@@ -160,5 +160,16 @@
       </section>
     </div>
   </main>
+  <dialog id="mapping-prompt" aria-labelledby="mapping-prompt-title" aria-describedby="mapping-prompt-message">
+    <h2 id="mapping-prompt-title">Action needed on the baseline device</h2>
+    <p id="mapping-prompt-message"></p>
+    <p id="mapping-prompt-route" class="small"></p>
+    <p>After completing the action on the device, select <strong>Continue mapping</strong>. The tool will verify the route again.</p>
+    <div id="mapping-prompt-error" class="error" role="alert" hidden></div>
+    <div class="form-footer">
+      <button id="mapping-continue" class="primary" type="button">Continue mapping</button>
+      <button id="mapping-skip" class="secondary" type="button">Skip this route</button>
+    </div>
+  </dialog>
 </body>
 </html>

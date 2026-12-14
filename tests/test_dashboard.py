@@ -126,6 +126,20 @@ class DashboardTests(unittest.TestCase):
                 _, args, _, _ = dashboard.build_mapping_job(spec, AVAILABLE, self.cfg, self.root)
                 self.assertEqual(args, ["map-screens", "--platform", spec["platform"], *expected])
 
+    def test_only_the_current_mapping_prompt_accepts_a_response(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        stream = io.StringIO()
+        workspace.job = {"status": "RUNNING", "mappingInput": {"id": "active"}}
+        workspace._mapping_input = stream
+        with self.assertRaisesRegex(ValueError, "no matching"):
+            workspace.respond_to_mapping({"promptId": "stale", "decision": "continue"})
+        self.assertEqual(stream.getvalue(), "")
+        workspace.respond_to_mapping({"promptId": "active", "decision": "continue"})
+        self.assertEqual(stream.getvalue(), "continue\n")
+        self.assertNotIn("mappingInput", workspace.job)
+        with self.assertRaisesRegex(ValueError, "no matching"):
+            workspace.respond_to_mapping({"promptId": "active", "decision": "skip"})
+
     def test_only_reviewed_snapshot_reaches_comparison(self):
         workspace = dashboard.Dashboard(self.root, "config.json")
         spec = {

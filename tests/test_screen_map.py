@@ -444,6 +444,40 @@ class ScreenMapTests(unittest.TestCase):
         with self.assertRaisesRegex(screen_map.MappingBlocked, "foreground"):
             screen_map.snapshot(driver, "android", driver.app_id, self.cfg, [])
 
+    def test_interactive_mapping_retries_a_permission_route_only_once(self):
+        class NeedsPermission(AndroidApp):
+            granted = False
+
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                if self.screen == "settings" and not self.granted:
+                    ET.SubElement(doc, "node", {"package": "com.android.permissioncontroller", "text": "Allow"})
+                return ET.tostring(doc, encoding="unicode")
+
+        for decision, grant in ((True, True), (True, False), (False, False)):
+            with self.subTest(decision=decision, grant=grant):
+                driver = NeedsPermission()
+                prompts = []
+
+                def respond(message, route, can_skip):
+                    prompts.append((message, route, can_skip))
+                    driver.granted = grant
+                    return decision
+
+                graph = screen_map.crawl(driver, "android", driver.app_id, self.root, self.cfg,
+                                         progress=lambda _: None, request_input=respond)
+                settings = next(c for c in graph["screens"][0]["controls"] if c["label"] == "Settings")
+                self.assertEqual(settings["status"], "mapped" if grant else "blocked")
+                self.assertEqual(len(prompts), 1)
+                self.assertIn("permission prompt", prompts[0][0])
+                self.assertIn("Settings", prompts[0][1])
+                self.assertTrue(prompts[0][2])
+                self.assertNotIn("Allow", driver.clicked)
+                if not grant:
+                    self.assertIn("still required" if decision else "User skipped", settings["reason"])
+                self.assertEqual(graph["coverageStatus"], "PARTIAL")
+
     def test_named_ios_screen_identity_ignores_process_id(self):
         class IOSApp:
             pid = 50

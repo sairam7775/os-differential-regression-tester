@@ -130,6 +130,8 @@ def _options(runtime, platform):
         opt.no_reset = bool(runtime.get("noReset", preinstalled))
         if runtime.get("skipUnlock"):
             opt.skip_unlock = True
+        if runtime.get("waitForMappingInput"):
+            opt.set_capability("appium:newCommandTimeout", 0)
         return opt
 
     opt = XCUITestOptions()
@@ -142,6 +144,8 @@ def _options(runtime, platform):
     if runtime.get("bundleId"):
         opt.bundle_id = runtime["bundleId"]
     opt.no_reset = bool(runtime.get("noReset", preinstalled))
+    if runtime.get("waitForMappingInput"):
+        opt.set_capability("appium:newCommandTimeout", 0)
     return opt
 
 

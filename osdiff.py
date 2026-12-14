@@ -161,6 +161,7 @@ def start_appium(cfg, run_root=None):
             "--log-level",
             log_level,
         ],
+        stdin=subprocess.DEVNULL,
         stdout=log_handle,
         stderr=subprocess.STDOUT,
         env=appium_env(),
@@ -1430,12 +1431,22 @@ def map_screens_cmd(args):
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     mapping = {"version": 1, "appId": args.app_id, "platform": args.platform, "screens": [],
                "coverageStatus": "PARTIAL", "resetIsolationStatus": "NON_DETERMINISTIC"}
+    interactive = os.environ.get("OSDIFF_MAPPING_INPUT") == "1"
+
+    def request_input(message, route, can_skip):
+        print(screen_map.INPUT_PREFIX + json.dumps({"message": message, "route": route, "canSkip": can_skip}), flush=True)
+        decision = sys.stdin.readline()
+        if not decision:
+            raise KeyboardInterrupt
+        return decision.strip() == "continue"
+
     handle = None
     try:
         print("Opening the baseline app to map its native screens…", flush=True)
         handle = start_appium(cfg, folder)
         with _mapping_runtime(cfg, args) as (runtime, app_id):
             runtime["skipUnlock"] = True
+            runtime["waitForMappingInput"] = interactive
             driver = crawler._new_driver(server, runtime, args.platform)
             try:
                 if not driver.is_app_installed(app_id):
@@ -1445,6 +1456,7 @@ def map_screens_cmd(args):
                     secrets=[runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
                     regions=cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
                     progress=lambda message: print(message, flush=True),
+                    request_input=request_input if interactive else None,
                 )
             finally:
                 driver.quit()

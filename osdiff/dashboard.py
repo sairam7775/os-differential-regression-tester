@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 from osdiff import app_catalog, devices
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
-from osdiff.screen_map import scenario_digest, validate_review
+from osdiff.screen_map import INPUT_PREFIX, scenario_digest, validate_review
 from osdiff.mapped_workbook import export_workbook
 from osdiff.scenario_file import SCENARIO_EXTENSIONS, read_scenario
 
@@ -406,6 +406,7 @@ class Dashboard:
         self.job = None
         self.worker = None
         self._review = None
+        self._mapping_input = None
 
     def snapshot(self):
         with self.lock:
@@ -488,12 +489,27 @@ class Dashboard:
                             (cfg, args, readiness_args, identifiers))
 
     def _command(self, args, config, values):
+        mapping = args[0] == "map-screens"
+        env = _job_env()
+        if mapping:
+            env["OSDIFF_MAPPING_INPUT"] = "1"
         with subprocess.Popen(
             [sys.executable, "-u", str(self.root / "osdiff.py"), "--config", str(config), *args],
-            cwd=self.root, env=_job_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            cwd=self.root, env=env, stdin=subprocess.PIPE if mapping else subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
         ) as process:
             for line in process.stdout:
+                if mapping and line.startswith(INPUT_PREFIX):
+                    event = _read_json(line.removeprefix(INPUT_PREFIX), {})
+                    with self.lock:
+                        prompt = {"id": secrets.token_urlsafe(16),
+                                  "message": redact_values(event["message"], values)[:500],
+                                  "route": redact_values(event["route"], values)[:400],
+                                  "canSkip": event["canSkip"]}
+                        self._mapping_input = process.stdin
+                        self.job["mappingInput"] = prompt
+                        self.job["log"].append("Mapping is waiting for input on the baseline device.")
+                    continue
                 if args[0] == "map-screens" and line.startswith("Screen map ID: "):
                     run_id = line.removeprefix("Screen map ID: ").strip()
                     if _RUN_ID.fullmatch(run_id) and run_id.endswith("-screen-map"):
@@ -513,6 +529,20 @@ class Dashboard:
                         safe = "HTML report saved." if line.startswith("Report:") else "PDF report saved."
                     self.job["log"].append(safe[:1200])
             return process.wait()
+
+    def respond_to_mapping(self, spec):
+        with self.lock:
+            prompt = self.job.get("mappingInput") if self.job else None
+            decision = spec.get("decision")
+            if (not prompt or not self._mapping_input or spec.get("promptId") != prompt["id"]
+                    or decision not in ("continue", "skip")):
+                raise ValueError("There is no matching mapping prompt to respond to.")
+            try:
+                self._mapping_input.write(decision + "\n")
+                self._mapping_input.flush()
+            finally:
+                self._mapping_input = None
+                self.job.pop("mappingInput", None)
 
     def _execute_mapping(self, cfg, args, identifiers, binding):
         code = 1
@@ -546,6 +576,8 @@ class Dashboard:
                 self.job["log"].append(redact_values(str(exc), values))
         finally:
             with self.lock:
+                self._mapping_input = None
+                self.job.pop("mappingInput", None)
                 self._review = review
                 self.job["exitCode"] = code
                 self.job["status"] = "AWAITING_REVIEW" if code == 0 else (
@@ -739,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.dashboard.start(spec, readiness_only=True)
             elif self.path == "/api/map-screens":
                 self.dashboard.start_mapping(spec)
+            elif self.path == "/api/mapping-input":
+                self.dashboard.respond_to_mapping(spec)
             elif self.path == "/api/approve-map":
                 self.dashboard.approve_mapping(spec)
             elif self.path == "/api/apps":
