@@ -1,5 +1,25 @@
 # Explicit scenario format
 
+## Excel template
+
+Copy the [Excel scenario template](../scenarios/examples/mini_link_settings.xlsx).
+On the **Scenario** sheet, edit the name in B2 and choose a platform in B3.
+Keep the headings on row 6. Starting on row 7, enter one step per row in
+execution order. Choose **Action** and **Locator type** from the dropdowns,
+then replace the sample control IDs with your app's IDs.
+
+- `checkpoint` requires a unique **Checkpoint ID**. Fill in both locator columns
+  to add a check that a control is displayed before capture.
+- `tap`, `wait_for`, and `type_text` require both locator columns. Use **Text or
+  seconds** for the text to type, and optionally set a locator timeout.
+- `sleep` uses **Text or seconds** for its duration. `back` needs only the action.
+
+In the dashboard, choose **Scenario → Use scenario files** and add the workbook.
+You can also pass its path to the CLI with `--scenario`. Use JSON for scenarios
+that require other action types or different locators per platform.
+
+## JSON scenarios
+
 Scenario mode (`run`) uses virtual devices and operator-supplied APK/Simulator
 `.app` binaries. It provides deterministic step intent, not automatic safe-mode
 policy. Crawler deny rules do not apply to explicit scenarios. Review every
