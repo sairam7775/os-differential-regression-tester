@@ -33,7 +33,7 @@ TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
 from osdiff import DISPLAY_NAME, devices, report_metadata
-from osdiff.scenario_file import read_scenario
+from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, write_json, write_text
 
@@ -210,11 +210,10 @@ def stop_appium(handle, cfg):
                 pass
 
 
-def _cleanup_old_runs(cfg):
+def _cleanup_old_runs(cfg, protected_paths=()):
     """Best-effort removal of old run directories when retentionDays is positive.
     
-    Age uses directory mtime; zero disables cleanup. This deletes local artifacts,
-    so use a tool-owned runs directory and dedicated test data."""
+    Approved maps and current comparison inputs remain available for reuse."""
     days = int((cfg or {}).get("artifactPrivacy", {}).get("retentionDays", 0) or 0)
     if days <= 0:
         return
@@ -222,18 +221,21 @@ def _cleanup_old_runs(cfg):
     if not runs.exists():
         return
     cutoff = time.time() - (days * 86400)
+    protected = [Path(path).resolve() for path in protected_paths]
     for child in runs.iterdir():
         try:
-            if child.is_dir() and child.stat().st_mtime < cutoff:
+            if (child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff
+                    and not (child / "mapping" / "approved-scenario.json").is_file()
+                    and not any(path.is_relative_to(child.resolve()) for path in protected)):
                 shutil.rmtree(child)
         except Exception:
             # Retention is best effort and must never break a test run.
             pass
 
 
-def _new_run_root(suffix="", cfg=None):
+def _new_run_root(suffix="", cfg=None, *, protected_paths=()):
     """Create a private run directory named by local time, microseconds, token, and mode suffix."""
-    _cleanup_old_runs(cfg)
+    _cleanup_old_runs(cfg, protected_paths)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     token = uuid.uuid4().hex[:8]
     name = f"{stamp}-{token}{suffix}"
@@ -284,9 +286,9 @@ def _invalid_run_result(platform_name, reason, checkpoint="__execution__"):
 
 
 @contextmanager
-def _test_run(cfg, suffix, details):
+def _test_run(cfg, suffix, details, *, protected_paths=()):
     """Own the Appium lifecycle and preserve a report for interrupted test runs."""
-    run_root = _new_run_root(suffix, cfg)
+    run_root = _new_run_root(suffix, cfg, protected_paths=protected_paths)
     report_root = prepare_report_dir(run_root / "report")
     appium_handle = None
     try:
@@ -385,6 +387,9 @@ def runtime_for(cfg, platform_name, target, info):
 
 def _virtual_runtime(cfg, platform_name, role, info, report_targets, app_details):
     runtime = runtime_for(cfg, platform_name, role, info)
+    target_key = "appPackage" if platform_name == "android" else "bundleId"
+    if not runtime.get(target_key) and app_details.get("appId"):
+        runtime[target_key] = app_details["appId"]
     if report_targets is not None:
         platform_cfg = cfg[platform_name]
         model = platform_cfg.get("deviceType" if platform_name == "ios" else "deviceProfile")
@@ -603,14 +608,16 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     platform_cfg = cfg[platform_name]
     crawler_cfg = dict(cfg.get("crawler", {}))
-    crawler_cfg["sensitiveValues"] = [
+    crawler_cfg["sensitiveValues"] = [*crawler_cfg.get("sensitiveValues", []), *(
         os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", [])
         if os.getenv(name)
-    ]
+    )]
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
     app_path = resolve_path(cfg, platform_cfg["appPath"])
     ensure_app(app_path, platform_name)
-    app_details = report_metadata.binary_details(platform_name, app_path) if report_targets is not None else {}
+    identity_key = "appPackage" if platform_name == "android" else "bundleId"
+    app_details = (report_metadata.binary_details(platform_name, app_path)
+                   if report_targets is not None or not platform_cfg.get(identity_key) else {})
 
     if platform_name == "android":
         baseline = platform_cfg["baseline"]
@@ -729,6 +736,29 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
     return coverage_summary(baseline_graph, candidate_replay)
 
 
+def _available_virtual_platforms(cfg, platforms, details):
+    """Record the requested platforms that cannot participate in this run."""
+    enabled, skipped = [], {}
+    for system in platforms:
+        if not cfg.get(system, {}).get("enabled", True):
+            skipped[system] = "Disabled in configuration."
+        elif system == "ios" and platform.system() != "Darwin":
+            skipped[system] = "iOS Simulator requires macOS."
+        else:
+            enabled.append(system)
+    details["skippedPlatforms"] = skipped
+    for system, reason in skipped.items():
+        print(f"[{system}] skipped. {reason}")
+    return enabled
+
+
+def _virtual_scope_results(details):
+    return [
+        _invalid_run_result(system, reason, "__platform_skipped__")
+        for system, reason in details["skippedPlatforms"].items()
+    ]
+
+
 def auto_run_cmd(args):
     """Orchestrate virtual automatic discovery, artifacts, comparison, and the 0/2/3 result codes."""
     cfg = load_config(args.config)
@@ -744,26 +774,13 @@ def auto_run_cmd(args):
 
     details = {"mode": "auto-run", "platform": args.platform, "targets": []}
     with _test_run(cfg, "-auto", details) as (run_root, report_root):
-        executed = []
+        executed = _available_virtual_platforms(cfg, platforms, details)
         coverage = {}
-        for platform_name in platforms:
-            if not cfg.get(platform_name, {}).get("enabled", True):
-                print(f"[{platform_name}] disabled in configuration; skipping.")
-                continue
-            if platform_name == "ios" and platform.system() != "Darwin":
-                if args.platform == "all":
-                    print("[ios] skipped: iOS Simulator requires macOS.")
-                    continue
-                raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
+        for platform_name in executed:
             coverage[platform_name] = auto_crawl_one_platform(
                 cfg, platform_name, run_root, report_targets=details["targets"]
             )
-            executed.append(platform_name)
-
-        if not executed:
-            raise RuntimeError("No platform was executed.")
-
-        results = []
+        results = _virtual_scope_results(details)
         for platform_name in executed:
             results += compare_platform(
                 run_root, platform_name, cfg["comparison"], report_root
@@ -989,29 +1006,17 @@ def run_cmd(args):
     if missing_scenarios:
         raise RuntimeError("Scenario file(s) not found: " + ", ".join(missing_scenarios))
     documents = [read_scenario(path) for path in scenarios]
+    validate_artifact_paths(documents)
     for document in documents:
         screen_map.validate_review(document)
 
     details = {"mode": "run", "platform": args.platform, "targets": []}
-    with _test_run(cfg, "", details) as (run_root, report_root):
+    with _test_run(cfg, "", details, protected_paths=scenarios) as (run_root, report_root):
         platforms = ["android", "ios"] if args.platform == "all" else [args.platform]
-        executed = []
-        for platform_name in platforms:
-            if not cfg.get(platform_name, {}).get("enabled", True):
-                print(f"[{platform_name}] disabled in configuration; skipping.")
-                continue
-            if platform_name == "ios" and platform.system() != "Darwin":
-                if args.platform == "all":
-                    print("[ios] skipped: iOS Simulator requires macOS.")
-                    continue
-                raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
-            run_one_platform(cfg, platform_name, run_root, scenarios, report_targets=details["targets"])
-            executed.append(platform_name)
-
-        if not executed:
-            raise RuntimeError("No platform was executed.")
-
-        results = []
+        executed = _available_virtual_platforms(cfg, platforms, details)
+        for platform_name in executed:
+            run_one_platform(cfg, platform_name, run_root, documents, report_targets=details["targets"])
+        results = _virtual_scope_results(details)
         for platform_name in executed:
             results += compare_platform(
                 run_root, platform_name, cfg["comparison"], report_root
@@ -1143,7 +1148,7 @@ def compare_design_cmd(args):
         target.update(device, **apps.get(args.app_id, {}))
         target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
 
-    with _test_run(cfg, "-design", details) as (run_root, report_root):
+    with _test_run(cfg, "-design", details, protected_paths=[frame["png"] for frame in frames.values()]) as (run_root, report_root):
         references = design.stage_references(frames, report_root)
         output = run_root / system
         print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
@@ -1282,8 +1287,8 @@ def market_run_cmd(args):
     policy = cfg.get("marketMode", {})
     crawler_cfg = dict(cfg.get("crawler", {}))
     crawler_cfg["sensitiveValues"] = [
-        os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", [])
-        if os.getenv(name)
+        *crawler_cfg.get("sensitiveValues", []),
+        *(os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", []) if os.getenv(name)),
     ]
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
     if args.unsafe_full_crawl:
@@ -1302,20 +1307,10 @@ def market_run_cmd(args):
             allowed = args.allow_android_installer or policy.get(
                 "androidAllowedInstallers", ["com.android.vending"]
             )
-            print("[market] Verifying baseline Android physical device and Play-installed app ...")
-            baseline = market.probe_android_market_device(
-                args.baseline_device,
-                args.app_id,
-                allowed_installers=allowed,
-                app_activity=args.app_activity,
-            )
-            print("[market] Verifying candidate Android physical device and Play-installed app ...")
-            candidate = market.probe_android_market_device(
-                args.candidate_device,
-                args.app_id,
-                allowed_installers=allowed,
-                app_activity=args.app_activity,
-            )
+
+            def probe(device_id):
+                return market.probe_android_market_device(
+                    device_id, args.app_id, allowed_installers=allowed, app_activity=args.app_activity)
         else:
             if platform.system() != "Darwin":
                 raise RuntimeError("iOS market-run requires macOS with Xcode.")
@@ -1327,16 +1322,15 @@ def market_run_cmd(args):
                     "not reliably prove App Store origin. Confirm both devices were installed "
                     "from the Apple App Store before proceeding."
                 )
-            print("[market] Inspecting baseline iOS physical device / preinstalled App Store app ...")
-            baseline = market.probe_ios_market_device(
-                server, args.baseline_device, args.app_id,
-                app_store_confirmed=args.ios_app_store_confirmed,
-            )
-            print("[market] Inspecting candidate iOS physical device / preinstalled App Store app ...")
-            candidate = market.probe_ios_market_device(
-                server, args.candidate_device, args.app_id,
-                app_store_confirmed=args.ios_app_store_confirmed,
-            )
+
+            def probe(device_id):
+                return market.probe_ios_market_device(
+                    server, device_id, args.app_id, app_store_confirmed=args.ios_app_store_confirmed)
+
+        print(f"[market] Verifying baseline {platform_name} device and preinstalled app ...")
+        baseline = probe(args.baseline_device)
+        print(f"[market] Verifying candidate {platform_name} device and preinstalled app ...")
+        candidate = probe(args.candidate_device)
 
         require_same_model = bool(
             args.require_same_model or policy.get("requireSameHardwareModel", False)
@@ -1379,6 +1373,17 @@ def market_run_cmd(args):
             return 3
 
         cleanup_results = []
+        verification = {}
+
+        def verify_capture_identity(role, before):
+            try:
+                verification[role] = market.market_capture_identity(before, probe(before["deviceId"]))
+            except Exception:
+                verification[role] = {"verified": False, "reason": "identity_probe_unavailable"}
+            if not verification[role]["verified"]:
+                validation["valid"] = False
+                validation["errors"].append(f"{role}_post_capture_identity_unverified")
+
         if scenarios:
             coverage = None
             for role, device in (("baseline", baseline), ("candidate", candidate)):
@@ -1395,6 +1400,7 @@ def market_run_cmd(args):
                 cleanup_error = installed.run_preinstalled_target(
                     server, runtime, platform_name, args.app_id, scenarios, run_root / platform_name / role,
                 )
+                verify_capture_identity(role, device)
                 if cleanup_error:
                     cleanup_results.append(_invalid_run_result(
                         platform_name, cleanup_error, f"__{role}_session_cleanup__",
@@ -1417,6 +1423,7 @@ def market_run_cmd(args):
                 run_root / platform_name / "baseline",
                 crawler_cfg,
             )
+            verify_capture_identity("baseline", baseline)
             print(
                 f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
                 "on candidate physical device ..."
@@ -1434,14 +1441,21 @@ def market_run_cmd(args):
                 run_root / platform_name / "candidate",
                 crawler_cfg,
             )
+            verify_capture_identity("candidate", candidate)
             coverage_item = coverage_summary(baseline_graph, candidate_replay)
             coverage = {platform_name: coverage_item}
             write_json(report_root / "coverage.json", coverage)
 
+        validation["postCaptureIdentity"] = verification
+        provenance = market.write_provenance(
+            report_root / "device-provenance.json", baseline, candidate, validation
+        )
         results = compare_platform(
             run_root, platform_name, comparison_cfg, report_root
         )
         results.extend(cleanup_results)
+        if not validation["valid"]:
+            results.append(_market_invalid_result(platform_name, validation))
         if scenarios:
             coverage = screen_map.write_coverage(report_root, scenarios, results)
         summary = write_report(

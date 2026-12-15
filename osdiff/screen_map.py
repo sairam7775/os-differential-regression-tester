@@ -781,6 +781,8 @@ class Playback:
     def require_screen(self, screen_id, *, wait_for_transition=False):
         read_screen = _read_after_transition if wait_for_transition else snapshot
         current = read_screen(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
+        if current.user_action:
+            raise MappingBlocked(current.user_action)
         if current.splash:
             raise MappingBlocked("App is still on its splash screen.")
         exact = self.by_fingerprint.get(current.fingerprint)

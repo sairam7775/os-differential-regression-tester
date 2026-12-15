@@ -63,6 +63,8 @@
       "class",
       "name",
       "label",
+      "text",
+      "value",
       "resource-id",
       "content-desc",
       "enabled",
@@ -158,8 +160,9 @@
         "env": "TEST_USER_EMAIL"
       },
       {
-        "pattern": "password|passcode|pin",
-        "env": "TEST_USER_PASSWORD"
+        "pattern": "\\b(?:password|passcode|pin)\\b",
+        "env": "TEST_USER_PASSWORD",
+        "secure": true
       }
     ],
     "fingerprintAttributes": [

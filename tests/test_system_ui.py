@@ -101,6 +101,30 @@ class SystemUITests(unittest.TestCase):
         self.assertEqual(result["comparisonStatus"], "INVALID")
         self.assertEqual(result["reasons"], ["candidate_system_ui_blocked"])
 
+    def test_matching_verified_system_checkpoints_can_pass(self):
+        self.file.click.side_effect = lambda: setattr(self.driver, "current_package", "test.app")
+        self.driver.save_screenshot.side_effect = lambda path: Image.new("RGB", (10, 10)).save(path) is None
+        self.driver.get_window_size.return_value = {"width": 10, "height": 10}
+        scenario = {"name": "picker", "steps": [
+            {"type": "checkpoint", "id": "files", "system": self.surface, "settleSeconds": 0},
+            self.tap, {"type": "return_to_app", "locator": locator("preview")},
+        ]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for role in ("baseline", "candidate"):
+                self.driver.current_package = self.surface["owner"]
+                out = root / "android" / role
+                result = runner.run_scenario("", {"udid": "fixture", "appPackage": "test.app"},
+                                             "android", scenario, out, session=self.driver)
+                self.assertEqual(result["status"], "passed", result)
+                (out / "run-summary.json").write_text(json.dumps([result]))
+            report = root / "report"
+            row, = compare.compare_platform(root, "android", {}, report)
+            self.assertEqual(row["comparisonStatus"], "PASS")
+            (out / "picker/files/source.xml").write_text('<system-ui kind="permission"/>')
+            row, = compare.compare_platform(root, "android", {}, report)
+            self.assertEqual(row["comparisonStatus"], "INVALID")
+
     def test_ios_alert_requires_exact_prompt_and_button(self):
         self.driver.switch_to.alert = SimpleNamespace(text="Expected camera request")
         self.driver.execute_script.side_effect = lambda method, _args: (

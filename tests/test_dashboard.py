@@ -308,24 +308,35 @@ class DashboardTests(unittest.TestCase):
             patch.object(sys, "argv", argv),
             patch.object(cli, "start_appium"),
             patch.object(cli, "stop_appium"),
-            patch.object(market, "probe_android_market_device", side_effect=targets) as probe,
+            patch.object(market, "probe_android_market_device", side_effect=[
+                *targets, targets[0], targets[1], *targets, targets[0], {**targets[1], "appBuild": "2"},
+            ]) as probe,
             patch.object(installed.webdriver, "Remote", side_effect=[Driver(), Driver()]) as remote,
             patch.object(crawler, "crawl_baseline") as crawler_start,
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(cli.main(), 0)
-        self.assertEqual([call.kwargs["app_activity"] for call in probe.call_args_list], [".ScenarioEntry"] * 2)
-        self.assertEqual(launches, [("mobile: startActivity", "example.market/.ScenarioEntry")] * 2)
-        self.assertEqual(remote.call_count, 2)
+            report = next(self.root.glob("runs/*/report"))
+            validation = json.loads((report / "device-provenance.json").read_text())["validation"]
+            self.assertTrue(all(facts["verified"] for facts in validation["postCaptureIdentity"].values()))
+            remote.side_effect = [Driver(), Driver()]
+            self.assertEqual(cli.main(), 3)
+        self.assertEqual([call.kwargs["app_activity"] for call in probe.call_args_list], [".ScenarioEntry"] * 8)
+        self.assertEqual([call.args[0] for call in probe.call_args_list], ["test-a", "test-b", "test-a", "test-b"] * 2)
+        self.assertEqual(launches, [("mobile: startActivity", "example.market/.ScenarioEntry")] * 4)
+        self.assertEqual(remote.call_count, 4)
         for call in remote.call_args_list:
             caps = call.kwargs["options"].to_capabilities()
             self.assertTrue(caps["appium:noReset"])
             self.assertNotIn("appium:app", caps)
         crawler_start.assert_not_called()
-        report = next(self.root.glob("runs/*/report"))
         self.assertTrue((report / "test-details.pdf").is_file())
         self.assertFalse((report / "coverage.json").exists())
+        failed_report, = set(self.root.glob("runs/*/report")) - {report}
+        validation = json.loads((failed_report / "device-provenance.json").read_text())["validation"]
+        self.assertIn("candidate_post_capture_identity_unverified", validation["errors"])
+        self.assertEqual(json.loads((failed_report / "summary.json").read_text())["overallStatus"], "INVALID")
 
     def test_checks_one_installed_app_without_scenarios(self):
         spec = {

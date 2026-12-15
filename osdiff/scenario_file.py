@@ -18,7 +18,8 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def _identifier(value, label):
-    if not _IDENTIFIER.fullmatch(value) or value.endswith(".") or value.casefold() == "run-summary.json":
+    if (not isinstance(value, str) or not _IDENTIFIER.fullmatch(value)
+            or value.endswith(".") or value.casefold() == "run-summary.json"):
         raise ValueError(f"{label} needs a simple ID using letters, numbers, dots, underscores, or dashes.")
     return value
 
@@ -143,3 +144,25 @@ def read_scenario(path):
     if isinstance(scenario, dict) and isinstance(scenario.get("steps"), list):
         validate_scenario(scenario)
     return scenario
+
+
+def validate_artifact_paths(scenarios):
+    """Reject duplicate or unsafe names before opening an Appium session."""
+    names, assets = set(), set()
+    for scenario in scenarios:
+        if not isinstance(scenario, dict) or not isinstance(scenario.get("steps"), list):
+            raise ValueError("A scenario needs a name and a list of steps.")
+        name = _identifier(scenario.get("name"), "Scenario name")
+        if name.casefold() in names:
+            raise ValueError(f"Duplicate scenario name: {name!r}")
+        names.add(name.casefold())
+        for step in scenario["steps"]:
+            if not isinstance(step, dict) or not isinstance(step.get("type"), str):
+                raise ValueError(f"Invalid step in scenario {name!r}")
+            if step["type"] != "checkpoint":
+                continue
+            checkpoint = _identifier(step.get("id"), f"Checkpoint ID in {name!r}")
+            asset = f"{name}__{checkpoint}".casefold()
+            if asset in assets:
+                raise ValueError(f"Duplicate checkpoint in {name!r}: {checkpoint!r}")
+            assets.add(asset)

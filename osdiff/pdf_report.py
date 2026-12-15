@@ -140,7 +140,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
     root = root.resolve()
     run_details = run_details or {}
     run_status = summary["overallStatus"]
-    stats = f"{run_status} | Checkpoints: {summary['checkpoints']} | High/Critical: {summary['highRisk']}"
+    stats = f"{run_status} | Valid checkpoints: {summary['checkpoints']} | High/Critical: {summary['highRisk']}"
     stats += f" | Review: {summary['review']} | Invalid: {summary['invalid']}"
     mode = run_details.get("mode") or (
         "compare-installed" if installed_apps else "market-run" if provenance else "auto-run" if coverage else "run"
@@ -150,6 +150,8 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         _paragraph(f"{project_name} | {mode} | {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}"),
         Spacer(1, 9), _paragraph(stats, "heading"),
     ]
+    for system, reason in run_details.get("skippedPlatforms", {}).items():
+        story.append(_paragraph(f"Skipped {system}. {reason}"))
     if installed_apps:
         story.append(_paragraph("Both installed apps ran sequentially on the same device and OS. Relaunch preserved app data."))
     if design := run_details.get("designReference"):

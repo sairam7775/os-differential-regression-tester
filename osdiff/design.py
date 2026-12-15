@@ -344,8 +344,7 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
     for index, ((scenario, checkpoint), frame) in enumerate(frames.items(), 1):
         source = output / viewport_name(frame["screenshotSize"]) if by_viewport else output
         if source not in runs_by_output:
-            summaries = json.loads((source / "run-summary.json").read_text(encoding="utf-8"))
-            runs_by_output[source] = {run["scenario"]: run for run in summaries}
+            runs_by_output[source] = compare._summary_map(source / "run-summary.json") or {}
         reference = frame["reference"]
         row = {"platform": platform, "scenario": scenario, "checkpoint": checkpoint,
                "comparisonStatus": "INVALID", "riskScore": 100, "severity": "Invalid",
@@ -356,7 +355,7 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
         results.append(row)
         context = f"Figma frame {frame['name']} · limit {frame['budget']:.2%}"
         run = runs_by_output[source].get(scenario, {})
-        if run.get("status") != "passed" or checkpoint not in run.get("checkpointsCaptured", []):
+        if not run or compare._execution_failed(run) or checkpoint not in run.get("checkpointsCaptured", []):
             row["reasons"] = [context, run.get("captureError") or "Scenario failed or checkpoint capture was unavailable."]
             continue
         capture = source / scenario / checkpoint / "screen.png"

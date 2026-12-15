@@ -10,10 +10,9 @@ from osdiff.fsutil import write_json
 from osdiff.report_metadata import installed_details
 from osdiff.runner import _options, run_scenario, webdriver
 from osdiff.screen_map import validate_review
-from osdiff.scenario_file import read_scenario
+from osdiff.scenario_file import read_scenario, validate_artifact_paths
 
 _APP_ID_TOKEN = "${APP_ID}"
-_PATH_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def _bind_locator(locator, app_id):
@@ -45,15 +44,11 @@ def _bind_app(scenario, app_id):
 def load_scenarios(paths, platform):
     """Load one shared scenario set and validate report paths before contacting Appium."""
     scenarios = []
-    names = {"run-summary.json"}
-    asset_names = set()
-    for path in paths:
-        scenario = read_scenario(path)
+    documents = [read_scenario(path) for path in paths]
+    validate_artifact_paths(documents)
+    for scenario in documents:
         validate_review(scenario)
         name = scenario["name"]
-        if not _PATH_COMPONENT.fullmatch(name) or name.endswith(".") or name.casefold() in names:
-            raise ValueError(f"Invalid or duplicate scenario name: {name!r}")
-        names.add(name.casefold())
         if platform not in scenario.get("platforms", [platform]):
             raise ValueError(f"Scenario {name!r} does not apply to {platform}")
 
@@ -64,13 +59,7 @@ def load_scenarios(paths, platform):
         has_checkpoint = False
         for step in steps:
             if step["type"] == "checkpoint":
-                checkpoint = step["id"]
-                asset_name = f"{name}__{checkpoint}".casefold()
-                if (not _PATH_COMPONENT.fullmatch(checkpoint) or checkpoint.endswith(".")
-                        or asset_name in asset_names):
-                    raise ValueError(f"Invalid or duplicate checkpoint in {name!r}: {checkpoint!r}")
                 has_checkpoint = True
-                asset_names.add(asset_name)
             if step["type"] in {"activate_app", "terminate_app"} and step.get("appId") != _APP_ID_TOKEN:
                 raise ValueError(f"Use ${{APP_ID}} for appId in scenario {name!r}")
         if not has_checkpoint:

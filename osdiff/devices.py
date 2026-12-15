@@ -411,6 +411,7 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
             _run(["xcrun", "simctl", "shutdown", device["udid"]], check=False)
             _run(["xcrun", "simctl", "delete", device["udid"]], check=False)
 
+    already_booted = bool(matching and matching[0].get("state") in {"Booted", "Booting"})
     if matching:
         udid = matching[0]["udid"]
     else:
@@ -425,22 +426,25 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
             ]
         )
 
-    _run(["xcrun", "simctl", "boot", udid], check=False)
-    _run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=300)
+    try:
+        if not already_booted:
+            _run(["xcrun", "simctl", "boot", udid], check=False)
+        _run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=300)
 
-    # Verify the created/reused simulator still belongs to the requested runtime.
-    current = json.loads(_run(["xcrun", "simctl", "list", "devices", "-j"]))[
-        "devices"
-    ]
-    valid = any(
-        runtime_id == runtime["identifier"]
-        and any(device.get("udid") == udid for device in group)
-        for runtime_id, group in current.items()
-    )
-    if not valid:
-        raise RuntimeError(
-            f"iOS simulator runtime mismatch for {sim_name}: requested {runtime_version}."
+        current = json.loads(_run(["xcrun", "simctl", "list", "devices", "-j"]))["devices"]
+        valid = any(
+            runtime_id == runtime["identifier"]
+            and any(device.get("udid") == udid for device in group)
+            for runtime_id, group in current.items()
         )
+        if not valid:
+            raise RuntimeError(
+                f"iOS simulator runtime mismatch for {sim_name}: requested {runtime_version}."
+            )
+    except (Exception, KeyboardInterrupt):
+        if not already_booted:
+            stop_ios({"udid": udid})
+        raise
 
     return {
         "udid": udid,

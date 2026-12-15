@@ -71,6 +71,87 @@ class ComparatorRegressionTests(unittest.TestCase):
             self.assertGreater(summary["invalid"], 0)
             self.assertTrue(Path(summary["pdfReport"]).read_bytes().startswith(b"%PDF-"))
             self.assertTrue(any("no_checkpoints_captured" in r["reasons"] for r in results))
+
+    def test_pass_needs_readable_summaries_and_checkpoint_state(self):
+        for filename, contents in (("run-summary.json", "invalid json"), ("run-summary.json", "[]"),
+                                   ("state.json", "{}"), ("state.json", "invalid json")):
+            with self.subTest(filename=filename, contents=contents), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for role in ("baseline", "candidate"):
+                    self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                    self._checkpoint(root, role)
+                    target = root / "android" / role
+                    if filename == "state.json":
+                        target /= "flow/home"
+                    (target / filename).write_text(contents)
+                report = root / "report"
+                rows = compare_platform(root, "android", self.cfg, report)
+                self.assertEqual(write_report(report, rows)["overallStatus"], "INVALID")
+                self.assertEqual(set(next(row for row in rows if row["checkpoint"] == "home")["images"]) & {
+                    "baseline", "candidate"}, {"baseline", "candidate"})
+
+    def test_expected_checkpoint_cannot_disappear_from_both_targets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed",
+                                                 "checkpointsCaptured": ["home", "details"]}])
+                self._checkpoint(root, role)
+            rows = compare_platform(root, "android", self.cfg, root / "report")
+            lost = next(row for row in rows if row["checkpoint"] == "details")
+            self.assertEqual(lost["comparisonStatus"], "INVALID")
+            self.assertEqual(write_report(root / "report", rows)["overallStatus"], "INVALID")
+
+    def test_candidate_session_setup_failure_is_invalid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self._write_summary(root, "baseline", [{"scenario": "flow", "status": "passed"}])
+            self._checkpoint(root, "baseline")
+            scenario = {"name": "flow", "steps": [{"type": "checkpoint", "id": "home"}]}
+            with patch.object(runner.webdriver, "Remote", side_effect=RuntimeError("connection failed")):
+                result = runner.run_scenario("", {"udid": "synthetic"}, "android", scenario, root)
+            self.assertTrue(result["setupFailed"])
+            self._write_summary(root, "candidate", [result])
+            rows = compare_platform(root, "android", self.cfg, root / "report")
+            self.assertTrue(any("candidate_session_setup_failed" in row["reasons"] for row in rows))
+            self.assertEqual(write_report(root / "report", rows)["overallStatus"], "INVALID")
+
+    def test_single_label_change_is_reviewed_in_large_hierarchy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for role, label in (("baseline", "Original"), ("candidate", "Updated")):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role)
+                nodes = f'<node class="label" resource-id="label" text="{label}"/>' + '<node class="other"/>' * 49
+                (root / "android" / role / "flow/home/source.xml").write_text(f"<hierarchy>{nodes}</hierarchy>")
+            row, = compare_platform(root, "android", self.cfg, root / "report")
+            self.assertEqual(row["comparisonStatus"], "REVIEW")
+            self.assertIn("ui_semantics_changed", row["reasons"])
+
+    def test_overlay_highlights_counted_blue_channel_changes(self):
+        from osdiff.compare import visual
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            Image.new("RGB", (10, 10), (0, 0, 0)).save(root / "baseline.png")
+            Image.new("RGB", (10, 10), (0, 0, 60)).save(root / "candidate.png")
+            diff = root / "diff.png"
+            metrics = visual(root / "baseline.png", root / "candidate.png", diff, self.cfg, "android")
+            self.assertEqual(metrics["changedPixelRatio"], 1)
+            with Image.open(diff) as image:
+                self.assertGreater(image.getpixel((5, 5))[0], 0)
+
+    def test_invalid_rows_do_not_inflate_valid_checkpoint_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                for checkpoint in ("home", "details"):
+                    self._checkpoint(root, role, cp=checkpoint)
+            (root / "android/candidate/flow/details/source.xml").write_text("<hierarchy/>")
+            rows = compare_platform(root, "android", self.cfg, root / "report")
+            summary = write_report(root / "report", rows)
+            self.assertEqual((summary["totalCheckpoints"], summary["checkpoints"]), (2, 1))
             self.assertTrue((root / "report" / "screen-captures").is_dir())
             self.assertTrue((root / "report" / "screen-comparisons").is_dir())
 
@@ -215,6 +296,59 @@ class ComparatorRegressionTests(unittest.TestCase):
 
 @unittest.skipUnless(APPIUM_CLIENT_AVAILABLE, "Appium Python client not installed; run setup-local first")
 class VirtualOSGateTests(unittest.TestCase):
+    def test_all_platforms_keeps_a_skipped_target_in_the_report(self):
+        spec = importlib.util.spec_from_file_location("osdiff_scope_fixture", ROOT / "osdiff.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            scenario = root / "flow.json"
+            scenario.write_text('{"name":"flow","steps":[{"type":"checkpoint","id":"home"}]}')
+            argv = ["osdiff", "--config", str(ROOT / "config/local-config.json"), "run",
+                    "--platform", "all", "--scenario", str(scenario)]
+            with (
+                patch.object(cli, "TOOL_ROOT", root),
+                patch.object(sys, "argv", argv),
+                patch.object(cli.platform, "system", return_value="Linux"),
+                patch.object(cli, "start_appium"),
+                patch.object(cli, "stop_appium"),
+                patch.object(cli, "run_one_platform") as platform_run,
+                patch.object(cli, "compare_platform", return_value=[]),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cli.main(), 3)
+            self.assertEqual([call.args[1] for call in platform_run.call_args_list], ["android"])
+            summary = json.loads(next(root.glob("runs/*/report/summary.json")).read_text())
+            self.assertEqual(summary["overallStatus"], "INVALID")
+            self.assertIn("ios", summary["runDetails"]["skippedPlatforms"])
+
+    def test_virtual_scenario_identifiers_are_validated_before_appium(self):
+        spec = importlib.util.spec_from_file_location("osdiff_paths_fixture", ROOT / "osdiff.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        flow = {"name": "flow", "steps": [{"type": "checkpoint", "id": "home"}]}
+        cases = [
+            [flow, {**flow, "name": "Flow"}],
+            [{**flow, "steps": [*flow["steps"], {"type": "checkpoint", "id": "HOME"}]}],
+            [{**flow, "steps": [{"type": "checkpoint", "id": "nested/home"}]}],
+        ]
+        for documents in cases:
+            with self.subTest(documents=documents), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                argv = ["osdiff", "--config", str(ROOT / "config/local-config.json"), "run", "--platform", "android"]
+                for index, document in enumerate(documents):
+                    path = root / f"{index}.json"
+                    path.write_text(json.dumps(document))
+                    argv.extend(["--scenario", str(path)])
+                with (
+                    patch.object(cli, "TOOL_ROOT", root),
+                    patch.object(sys, "argv", argv),
+                    patch.object(cli, "start_appium") as start,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(cli.main(), 1)
+                start.assert_not_called()
+
     def test_virtual_commands_reject_identical_or_unverified_booted_os(self):
         from osdiff import crawler
 
@@ -276,6 +410,22 @@ class VirtualOSGateTests(unittest.TestCase):
 
 @unittest.skipUnless(APPIUM_CLIENT_AVAILABLE, "Appium Python client not installed; run setup-local first")
 class RunnerOrderingTests(unittest.TestCase):
+    def test_continue_on_failure_collects_remaining_actions_and_fails_non_strict_run(self):
+        scenario = {"name": "flow", "steps": [
+            {"type": "checkpoint", "id": "home"},
+            {"type": "tap", "continueOnFailure": True},
+            {"type": "sleep", "seconds": 0},
+        ]}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(runner, "_checkpoint", return_value=[]),
+            patch.object(runner, "_execute", side_effect=[RuntimeError("fixture failure"), None]),
+        ):
+            result = runner.run_scenario("", {}, "android", scenario, Path(folder), session=object())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual([action["status"] for action in result["actions"]], ["failed", "passed"])
+            self.assertEqual(result["checkpointsCaptured"], ["home"])
+
     def test_strict_virtual_run_fails_a_baseline_assertion(self):
         class Driver:
             page_source = "<hierarchy/>"
