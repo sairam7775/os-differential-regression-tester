@@ -90,17 +90,50 @@
           </div>
         </fieldset>
         <p id="scenario-hint" class="small" role="status"></p>
+        <div id="design-field" hidden>
+          <div class="field">
+            <label for="design-navigation">How to reach the screen</label>
+            <select id="design-navigation">
+              <option value="procedure">Run a JSON or Excel procedure</option>
+              <option value="screen">Choose a screen from an approved map</option>
+              <option value="current">Capture the screen already open on the device</option>
+            </select>
+          </div>
+          <div class="field" id="design-procedure">
+            <label for="design-manifest">Design manifest path</label>
+            <input id="design-manifest" placeholder="designs/my-app/manifest.json" spellcheck="false">
+            <small><a href="/templates/figma-manifest.json" download>Download a sample manifest</a> to pair checkpoints with PNG exports.</small>
+          </div>
+          <div class="field" id="design-map-field" hidden>
+            <label for="design-screen">Approved screen and route</label>
+            <div class="scenario-picker"><select id="design-screen"><option value="">Choose a screen</option></select><button id="load-design-screens" type="button" class="secondary">Find approved screens</button></div>
+            <small id="design-screen-status" role="status"></small>
+          </div>
+          <div class="fields" id="design-reference" hidden>
+            <div class="field wide"><label for="design-png">Reference PNG path</label><input id="design-png" placeholder="designs/my-app/settings.png" spellcheck="false"></div>
+            <div class="field"><label for="design-revision">Design revision</label><input id="design-revision" placeholder="Approved design version"></div>
+            <div class="field" id="design-current-field" hidden><label for="design-current-name">Name of the open screen</label><input id="design-current-name" placeholder="Settings"></div>
+            <div class="field"><label for="design-budget">Maximum changed pixels (%)</label><input id="design-budget" type="number" min="0" max="10" step="0.01" value="0.50"></div>
+            <div class="field"><label for="design-ignore-top">Ignore top edge (pixels)</label><input id="design-ignore-top" type="number" min="0" step="1" value="0"></div>
+            <div class="field"><label for="design-ignore-bottom">Ignore bottom edge (pixels)</label><input id="design-ignore-bottom" type="number" min="0" step="1" value="0"></div>
+          </div>
+          <div id="design-viewport-field" hidden>
+            <label class="checkbox"><input id="design-match-viewport" type="checkbox"> Match the Android viewport to the Figma reference</label>
+            <small>The app relaunches at the test size. The tool restores the original display settings when capture ends.</small>
+            <div class="field" id="design-density-field" hidden>
+              <label for="design-density">Android test density (dpi)</label>
+              <input id="design-density" type="number" min="72" max="1000" step="1" placeholder="Keep device density">
+              <small>Use 320 dpi for a 2× export of a 360 × 640 logical frame. Leave blank to keep the existing density.</small>
+            </div>
+          </div>
+          <small id="design-open-note" hidden>Open the target page before starting. This mode preserves the open app and uses its current viewport.</small>
+        </div>
         <div id="scenario-files" hidden>
           <p><a href="/templates/mini_link_settings.xlsx" download>Download the Excel scenario template</a></p>
           <div class="field"><label for="scenarios">Scenario file paths</label>
             <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
             <div class="scenario-picker"><select id="scenario-picker" multiple size="4" aria-label="Available scenario files"><option value="">Choose scenario files</option></select><button type="button" id="add-scenario" class="secondary">Add selected</button></div>
             <small>Hold Ctrl or Cmd to select several files, then add them together. You can also paste one local path per line.</small>
-          </div>
-          <div class="field" id="design-field" hidden>
-            <label for="design-manifest">Design manifest path</label>
-            <input id="design-manifest" placeholder="designs/my-app/manifest.json" spellcheck="false">
-            <small><a href="/templates/figma-manifest.json" download>Download a sample manifest</a>. It pairs scenario checkpoints with local PNG exports.</small>
           </div>
         </div>
         <div id="scenario-map">

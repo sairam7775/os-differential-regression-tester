@@ -120,6 +120,19 @@ def _footer(canvas, document):
     canvas.drawRightString(PAGE[0] - MARGIN, 17, f"Page {document.page}")
 
 
+def design_capture_notes(design):
+    if design.get("navigation") == "current":
+        yield "Captured the operator-selected open screen."
+    elif design.get("navigation") == "approved-screen":
+        yield "Opened the target by replaying its approved screen route."
+    for viewport in design.get("viewports", []):
+        settings = viewport.get("applied") or viewport.get("requested", {})
+        restored = "Original display settings verified after capture." if viewport.get("restored") else (
+            "Display restoration could not be verified."
+        )
+        yield f"Android viewport {settings.get('size', 'unavailable')} at {settings.get('density', 'device')} dpi. {restored}"
+
+
 def write_pdf_report(root, title, project_name, results, summary, *, run_details=None, provenance=None,
                      installed_apps=None, coverage=None):
     """Write the run summary and embed one combined image per available checkpoint."""
@@ -140,6 +153,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         story.append(_paragraph("Both installed apps ran sequentially on the same device and OS. Relaunch preserved app data."))
     if design := run_details.get("designReference"):
         story.append(_paragraph(f"Design revision {design['revision']} | Results cover the mapped visual checkpoints."))
+        story.extend(_paragraph(note) for note in design_capture_notes(design))
     if targets := _targets(run_details, provenance, installed_apps):
         story.extend([
             _paragraph("Apps and target OS", "heading"),

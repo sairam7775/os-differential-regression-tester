@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from contextlib import contextmanager
 from io import BytesIO
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageCms
 
 from osdiff import compare
-from osdiff.fsutil import private_file
+from osdiff.fsutil import private_file, write_json
+from osdiff.scenario_file import read_scenario
+from osdiff.screen_map import validate_review
 from osdiff.system_ui import is_system_step
 
 _MAX_PIXELS = 16_000_000
+_RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}-screen-map")
 
 
 def _text(value, field):
@@ -65,13 +71,7 @@ def load_manifest(path, scenarios, platform):
         budget = entry.get("maxChangedRatio", .005)
         if type(budget) not in (int, float) or not 0 <= budget <= .1:
             raise ValueError("maxChangedRatio must be between 0 and 0.1.")
-        try:
-            with Image.open(png) as reference:
-                if reference.format != "PNG" or reference.width * reference.height > _MAX_PIXELS or reference.is_animated:
-                    raise ValueError("Use a static PNG of at most 16 megapixels.")
-                size = reference.size
-        except Image.DecompressionBombError as exc:
-            raise ValueError("Use a static PNG of at most 16 megapixels.") from exc
+        size = _reference_size(png)
         source_size = tuple(_integers(entry.get("screenshotSize", list(size)), 2, "screenshotSize"))
         if min(source_size) < 1 or source_size[0] * source_size[1] > _MAX_PIXELS:
             raise ValueError("screenshotSize must describe a positive image of at most 16 megapixels.")
@@ -88,6 +88,162 @@ def load_manifest(path, scenarios, platform):
         frames[key] = {"name": _text(entry["frame"], "frame name"), "png": png, "size": size,
                        "screenshotSize": source_size, "crop": crop, "ignoreRegions": regions, "budget": budget}
     return revision, frames
+
+
+def _approved_map(path, platform, app_id):
+    scenario = read_scenario(path)
+    validate_review(scenario)
+    mapping = scenario.get("screenMap") or {}
+    if mapping.get("platform") != platform or mapping.get("appId") != app_id:
+        raise ValueError("Choose an approved screen map for this app and platform.")
+    return scenario
+
+
+def named_screens(scenario):
+    checkpoints = {step["id"] for step in scenario["steps"] if step["type"] == "checkpoint"
+                   and step.get("mappedScreen") == step["id"]}
+    return [screen for screen in scenario["screenMap"]["screens"] if screen["id"] in checkpoints]
+
+
+def approved_screens(root, platform, app_id):
+    """Offer replayable screen names and routes from maps approved on this host."""
+    runs = (root / "runs").resolve()
+    targets = []
+    for path in sorted(runs.glob("*/mapping/approved-scenario.json"), reverse=True):
+        run_id = path.parent.parent.name
+        if not _RUN_ID.fullmatch(run_id) or not path.resolve().is_relative_to(runs):
+            continue
+        try:
+            scenario = _approved_map(path, platform, app_id)
+            screens = named_screens(scenario)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        targets.extend({"run": run_id, "id": screen["id"], "name": screen.get("title") or screen["id"],
+                        "route": " → ".join(step["label"] for step in screen.get("path", []))}
+                       for screen in screens)
+    return targets
+
+
+def approved_map_path(root, run_id):
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        raise ValueError("Choose a screen from an approved map.")
+    runs = (root / "runs").resolve()
+    path = (runs / run_id / "mapping" / "approved-scenario.json").resolve()
+    if not path.is_relative_to(runs) or not path.is_file():
+        raise ValueError("The approved map is unavailable. Refresh the screen list.")
+    return path
+
+
+def direct_reference(png, revision, name, platform, app_id, *, screen_map=None, budget=.005,
+                     ignore_top=0, ignore_bottom=0):
+    """Pair one local PNG with an approved journey or the operator's already-open screen."""
+    name = _text(name, "screen name")
+    revision = _text(revision, "revision")
+    if type(budget) not in (int, float) or not 0 <= budget <= .1:
+        raise ValueError("maxChangedRatio must be between 0 and 0.1.")
+    scenario, screen_id = {"name": "open-screen"}, "current"
+    if screen_map:
+        scenario = _approved_map(screen_map, platform, app_id)
+        screens = named_screens(scenario)
+        matches = [screen for screen in screens if screen["id"] == name]
+        if not matches:
+            matches = [screen for screen in screens if (screen.get("title") or "").casefold() == name.casefold()]
+        if len(matches) != 1:
+            raise ValueError("Choose a unique screen name or ID from the approved map.")
+        screen_id = matches[0]["id"]
+        name = matches[0].get("title") or screen_id
+    if png.suffix.lower() != ".png" or not png.is_file():
+        raise ValueError("Select a local Figma PNG.")
+    size = _reference_size(png)
+    if (any(type(value) is not int or value < 0 for value in (ignore_top, ignore_bottom))
+            or ignore_top + ignore_bottom > size[1] / 4):
+        raise ValueError("Top and bottom ignored strips must cover at most 25% of the frame height.")
+    regions = [{"x": 0, "y": y, "width": size[0] - 1, "height": height - 1}
+               for y, height in ((0, ignore_top), (size[1] - ignore_bottom, ignore_bottom)) if height]
+    frame = {"name": name, "png": png, "size": size, "screenshotSize": size, "crop": (0, 0, *size),
+             "ignoreRegions": regions, "budget": budget}
+    return revision, {(scenario["name"], screen_id): frame}, scenario
+
+
+def _reference_size(png):
+    try:
+        with Image.open(png) as reference:
+            if reference.format != "PNG" or reference.width * reference.height > _MAX_PIXELS or reference.is_animated:
+                raise ValueError("Use a static PNG of at most 16 megapixels.")
+            return reference.size
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Use a static PNG of at most 16 megapixels.") from exc
+
+
+def viewport_density(viewport, density, platform, server, *, current=False):
+    if viewport not in {"native", "match"}:
+        raise ValueError("Choose the device viewport or Match Figma.")
+    if viewport == "match" and (platform != "android" or current or
+                                urlsplit(server).hostname not in {"127.0.0.1", "localhost", "::1"}):
+        raise ValueError("Match Figma needs local Android and a scenario or approved screen route.")
+    if density is None:
+        return None
+    if viewport != "match" or not re.fullmatch(r"[0-9]{2,4}", str(density)) or not 72 <= int(density) <= 1000:
+        raise ValueError("Use a density of 72–1000 dpi with Match Figma.")
+    return int(density)
+
+
+@contextmanager
+def android_viewport(serial, size, density, evidence):
+    """Change the selected Android display and resume with the previous overrides in place."""
+    from osdiff import market
+
+    def adb(field, *values):
+        try:
+            return market._adb(serial, "shell", "wm", field, *values).strip()
+        except (RuntimeError, OSError) as exc:
+            raise RuntimeError(f"Could not query or set Android display {field}.") from exc
+
+    def read(field):
+        pattern = r"[0-9]+x[0-9]+" if field == "size" else r"[0-9]+"
+        output = adb(field)
+        physical = re.search(rf"^Physical {field}: ({pattern})$", output, re.M)
+        override = re.search(rf"^Override {field}: ({pattern})$", output, re.M)
+        if not physical:
+            raise RuntimeError(f"Could not verify the original Android display {field}.")
+        return physical[1], override[1] if override else None
+
+    if min(size) < 200:
+        raise ValueError("Android display dimensions must be at least 200 pixels.")
+    before = {field: read(field) for field in ("size", "density")}
+    desired = {"size": f"{size[0]}x{size[1]}"}
+    if density is not None:
+        desired["density"] = str(density)
+    modified = []
+    evidence.update(requested=desired, original=before, restored=False)
+    try:
+        for field, value in desired.items():
+            physical, override = before[field]
+            if value != (override or physical):
+                modified.append(field)
+                adb(field, value)
+            observed = read(field)
+            if (observed[1] or observed[0]) != value:
+                raise RuntimeError(f"Android did not apply the requested display {field}.")
+        evidence["applied"] = {field: override or physical for field in before
+                               for physical, override in (read(field),)}
+        yield
+    finally:
+        failures = []
+        for field in reversed(modified):
+            try:
+                adb(field, before[field][1] or "reset")
+            except RuntimeError:
+                failures.append(field)
+        for field in before:
+            try:
+                if read(field) != before[field]:
+                    failures.append(field)
+            except RuntimeError:
+                failures.append(field)
+        if failures:
+            raise RuntimeError("Android display restoration could not be verified for " + ", ".join(sorted(set(failures))))
+        evidence["restored"] = True
 
 
 def _save_srgb(source, destination, *, crop=None):
@@ -121,12 +277,49 @@ def stage_references(frames, report_root):
     return staged
 
 
-def evaluate(output, report_root, platform, frames, comparison_cfg):
+def capture_open_screen(server, runtime, platform, app_id, output, inspect_session):
+    """Verify and capture the current app screen without activation or navigation."""
+    import os
+
+    from osdiff import installed, live_screen_map, runner, screen_map
+
+    secrets = [runtime["udid"], *(os.getenv(name) for name in runtime["sensitiveEnvNames"])]
+    output.mkdir(parents=True, exist_ok=True)
+    run = {"scenario": "open-screen", "status": "failed", "checkpointsCaptured": []}
+    driver = runner.webdriver.Remote(server, options=runner._options(
+        {**runtime, "keepAppOpen": True, "skipUnlock": True}, platform,
+    ))
+    try:
+        inspect_session(driver)
+        masks = runtime["sensitiveRegions"].get(platform, [])
+        observer = live_screen_map.OpenScreenMap(driver, platform, app_id, output, runtime["screenMapPolicy"],
+                                                secrets, masks, lambda _: None, None)
+        current = observer._snapshot("Open target screen")
+
+        def confirm():
+            if observer._snapshot("Open target screen").fingerprint != current.fingerprint:
+                raise screen_map.MappingBlocked("The app screen changed during capture.")
+
+        runner._save_verified_screenshot(driver, output / "open-screen/current/screen.png", masks,
+                                         confirm=confirm, strict=True)
+        run.update(status="passed", checkpointsCaptured=["current"])
+    except screen_map.MappingBlocked as exc:
+        run["captureError"] = str(exc)
+    finally:
+        cleanup = installed._close_session(driver)
+    write_json(output / "run-summary.json", [run])
+    return cleanup
+
+
+def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewport=False):
     """Score only captured checkpoints with successful scenario execution."""
-    summaries = json.loads((output / "run-summary.json").read_text(encoding="utf-8"))
-    runs = {run["scenario"]: run for run in summaries}
+    runs_by_output = {}
     results = []
     for index, ((scenario, checkpoint), frame) in enumerate(frames.items(), 1):
+        source = output / viewport_name(frame["screenshotSize"]) if by_viewport else output
+        if source not in runs_by_output:
+            summaries = json.loads((source / "run-summary.json").read_text(encoding="utf-8"))
+            runs_by_output[source] = {run["scenario"]: run for run in summaries}
         reference = frame["reference"]
         row = {"platform": platform, "scenario": scenario, "checkpoint": checkpoint,
                "comparisonStatus": "INVALID", "riskScore": 100, "severity": "Invalid",
@@ -136,11 +329,11 @@ def evaluate(output, report_root, platform, frames, comparison_cfg):
                                "crop": frame["crop"], "ignoreRegions": frame["ignoreRegions"]}}
         results.append(row)
         context = f"Figma frame {frame['name']} · limit {frame['budget']:.2%}"
-        run = runs.get(scenario, {})
+        run = runs_by_output[source].get(scenario, {})
         if run.get("status") != "passed" or checkpoint not in run.get("checkpointsCaptured", []):
-            row["reasons"] = [context, "Scenario failed or checkpoint capture was unavailable."]
+            row["reasons"] = [context, run.get("captureError") or "Scenario failed or checkpoint capture was unavailable."]
             continue
-        capture = output / scenario / checkpoint / "screen.png"
+        capture = source / scenario / checkpoint / "screen.png"
         candidate = report_root / compare.CAPTURES_DIR / f"{index:03d}-app.png"
         combined = report_root / compare.COMPARISONS_DIR / f"{index:03d}-comparison.png"
         diff = report_root / compare.COMPARISONS_DIR / f"{index:03d}-diff.png"
@@ -168,3 +361,7 @@ def evaluate(output, report_root, platform, frames, comparison_cfg):
                    severity="High" if failed else "Low",
                    reasons=[context, "Visual difference exceeds the limit." if failed else "Within visual tolerance."])
     return results
+
+
+def viewport_name(size):
+    return f"{size[0]}x{size[1]}"

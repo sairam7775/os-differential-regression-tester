@@ -35,6 +35,7 @@ function initialiseDashboard() {
   let pendingMapBinding = null;
   let mappingPrompt = null;
   let sendingMappingResponse = false;
+  let designScreenRequest = 0;
 
   byId("file-notice").hidden = true;
   byId("workspace").hidden = false;
@@ -69,6 +70,58 @@ function initialiseDashboard() {
 
   function scenarioFiles() {
     return byId("scenarios").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  }
+
+  function designSelection() {
+    const navigation = byId("design-navigation").value;
+    const spec = { designNavigation: navigation };
+    if (platformField.value === "android" && navigation !== "current" && byId("design-match-viewport").checked) {
+      spec.designViewport = "match";
+      const density = byId("design-density").value;
+      if (density) spec.designDensity = density;
+    }
+    if (navigation === "procedure") {
+      spec.designManifest = byId("design-manifest").value.trim();
+    } else {
+      spec.designPng = byId("design-png").value.trim();
+      spec.designRevision = byId("design-revision").value.trim();
+      spec.designBudget = Number(byId("design-budget").value) / 100;
+      spec.designIgnoreTop = Number(byId("design-ignore-top").value);
+      spec.designIgnoreBottom = Number(byId("design-ignore-bottom").value);
+      if (navigation === "screen") {
+        [spec.designMap, spec.designScreenName] = byId("design-screen").value.split(":");
+      } else {
+        spec.designScreenName = byId("design-current-name").value.trim();
+      }
+    }
+    return spec;
+  }
+
+  async function loadDesignScreens() {
+    const requestId = ++designScreenRequest;
+    const picker = byId("design-screen");
+    const status = byId("design-screen-status");
+    const selection = picker.value;
+    const platform = platformField.value;
+    options(picker, [], "Loading approved screens…");
+    status.textContent = "";
+    try {
+      const values = formValues();
+      resolveAppNames(values, true);
+      if (!values.baselineAppId) throw new Error("Choose the app under test first.");
+      const data = await request("/api/design-screens", { platform, appId: values.baselineAppId });
+      if (requestId !== designScreenRequest || platform !== platformField.value) return;
+      options(picker, data.screens.map(screen => [
+        screen.run + ":" + screen.id, screen.name + " · " + (screen.route || "Launch screen") + " · " + screen.run.slice(0, 15),
+      ]), data.screens.length ? "Choose a screen" : "No approved screens", selection);
+      if (!data.screens.length) status.textContent = "Approve a map for this app, or use a procedure or the open screen.";
+    } catch (error) {
+      if (requestId !== designScreenRequest) return;
+      options(picker, [], "Approved screens unavailable");
+      status.textContent = error.message;
+    } finally {
+      updateButtons();
+    }
   }
 
   function setText(id, message) {
@@ -382,7 +435,23 @@ function initialiseDashboard() {
   }
 
   function scenarioError() {
-    if (mode() === "compare-design" && !byId("design-manifest").value.trim()) return "Enter the design manifest path.";
+    if (mode() === "compare-design") {
+      const spec = designSelection();
+      if (spec.designDensity && !byId("design-density").validity.valid) return "Enter a density from 72 to 1000 dpi.";
+      if (spec.designNavigation === "procedure") {
+        if (!spec.designManifest) return "Enter the design manifest path.";
+      } else {
+        if (!spec.designScreenName) return "Choose or name the target screen.";
+        if (!spec.designPng || !spec.designRevision) return "Enter the reference PNG path and design revision.";
+        if (!byId("design-budget").value || !byId("design-budget").validity.valid) {
+          return "Enter a changed-pixel limit from 0 to 10%.";
+        }
+        if (!byId("design-ignore-top").validity.valid || !byId("design-ignore-bottom").validity.valid) {
+          return "Enter whole pixels for the ignored edges.";
+        }
+        return "";
+      }
+    }
     if (scenarioSource() === "file") return scenarioFiles().length ? "" : "Add at least one scenario file.";
     if (!review?.canApprove || !mapDocument) return "Map the baseline app and review its draft first.";
     if (mapBinding?.id === review.id) {
@@ -405,8 +474,14 @@ function initialiseDashboard() {
       const input = byId("field-" + key);
       return values[key] && (input?.selectedOptions?.[0]?.textContent || values[key]);
     };
-    const pairs = mode() === "compare-design" ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
-      ["Design manifest", byId("design-manifest").value.trim()]] : mode() === "compare-installed" ? [["Device", chosen("device")],
+    const design = mode() === "compare-design" ? designSelection() : null;
+    const designScreen = design?.designNavigation === "screen" ?
+      byId("design-screen").selectedOptions[0]?.textContent : design?.designScreenName;
+    const pairs = design ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
+      [design.designManifest ? "Design manifest" : "Reference PNG", design.designManifest || design.designPng],
+      ["Viewport", design.designViewport === "match" ?
+        (design.designDensity ? "Match Figma at " + design.designDensity + " dpi" : "Match Figma, keeping device density") : "Current device viewport"]]
+      : mode() === "compare-installed" ? [["Device", chosen("device")],
       ["Baseline app", values.baselineAppId], ["Candidate app", values.candidateAppId]] :
       mode() === "market-run" ? [["Baseline phone", chosen("baselineDevice")],
         ["Candidate phone", chosen("candidateDevice")], ["Store app", values.appId]] :
@@ -415,7 +490,7 @@ function initialiseDashboard() {
     const scenario = scenarioSource() === "file" ? scenarioFiles().join(", ") :
       mapDocument && "Screen map · " + mapDocument.screenMap.screens.length + " states · Partial coverage";
     const platformName = platformField.value === "ios" ? "iOS" : "Android";
-    for (const [name, value] of [["Platform", platformName], ...pairs, ["Scenario", scenario]]) {
+    for (const [name, value] of [["Platform", platformName], ...pairs, designScreen ? ["Screen", designScreen] : ["Scenario", scenario]]) {
       const term = document.createElement("dt");
       const detail = document.createElement("dd");
       term.textContent = name;
@@ -428,6 +503,8 @@ function initialiseDashboard() {
     const busy = running || submitting || !token;
     const mapping = scenarioSource() === "map";
     const design = mode() === "compare-design";
+    const navigation = design ? byId("design-navigation").value : "";
+    const currentDesign = navigation === "current";
     const scenarioProblem = scenarioError();
     const readinessProblem = targetError(false, true);
     const runProblem = targetError(false) || scenarioProblem;
@@ -438,9 +515,17 @@ function initialiseDashboard() {
     byId("keep-app-open").disabled = busy || !keepOpenAvailable;
     byId("keep-open-note").hidden = !keepOpenAvailable || !byId("keep-app-open").checked;
     byId("scenario-map").hidden = !mapping;
-    byId("scenario-files").hidden = mapping;
+    byId("scenario-files").hidden = mapping || (design && navigation !== "procedure");
     byId("scenario-source").hidden = design;
     byId("design-field").hidden = !design;
+    byId("design-procedure").hidden = navigation !== "procedure";
+    byId("design-map-field").hidden = navigation !== "screen";
+    byId("design-reference").hidden = !design || navigation === "procedure";
+    byId("design-current-field").hidden = !currentDesign;
+    byId("design-open-note").hidden = !currentDesign;
+    byId("design-viewport-field").hidden = !design || platformField.value !== "android" || currentDesign;
+    byId("design-density-field").hidden = !byId("design-match-viewport").checked;
+    byId("load-design-screens").disabled = busy || !!baselineProblem;
     setText("scenario-hint", design ? scenarioProblem : mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
     mapButton.disabled = busy || !!baselineProblem;
     mapButton.className = hasDraft ? "secondary" : "primary";
@@ -452,8 +537,8 @@ function initialiseDashboard() {
     byId("map-export-status").hidden = !canExportMap;
     byId("approve-map-only").hidden = !canExportMap || !hasDraft || !!review?.approved;
     byId("approve-map-only").disabled = busy || !!baselineProblem || !!scenarioProblem;
-    byId("check-setup").disabled = busy || !!readinessProblem;
-    readinessButton.disabled = busy || !!readinessProblem;
+    byId("check-setup").disabled = busy || !!readinessProblem || currentDesign;
+    readinessButton.disabled = busy || !!readinessProblem || currentDesign;
     start.textContent = design ? "Compare with Figma" : mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
     start.disabled = busy || !!runProblem;
     if (stage === 4) {
@@ -758,7 +843,7 @@ function initialiseDashboard() {
     updateButtons();
     const spec = { ...formValues(), mode: mode(), platform: platformField.value,
       scenarios: scenarioSource() === "file" ? scenarioFiles() : [] };
-    if (mode() === "compare-design" && !readinessOnly) spec.designManifest = byId("design-manifest").value.trim();
+    if (mode() === "compare-design") Object.assign(spec, designSelection());
     if (mappingOnly && inventory?.keepOpenMapping && mode() !== "run") spec.keepOpen = byId("keep-app-open").checked;
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
     if (approving && review) [spec.mapId, spec.mapDigest] = [review.id, review.digest];
@@ -772,13 +857,15 @@ function initialiseDashboard() {
       }
       running = true;
       if (mappingOnly) pendingMapBinding = baselineKey(spec);
-      activityPhase = mappingOnly ? "mapping" : "readiness";
+      activityPhase = mappingOnly ? "mapping" : spec.designNavigation === "current" ? "comparison" : "readiness";
       renderChecks([]);
       const badge = byId("activity-status");
       badge.textContent = "Running";
       badge.dataset.status = "RUNNING";
-      byId("activity-meta").textContent = mappingOnly ? "Screen mapping" : "Checking readiness";
-      byId("log").textContent = mappingOnly ? "Mapping screens on the baseline…" : "Checking readiness…";
+      const message = mappingOnly ? "Mapping screens on the baseline" :
+        activityPhase === "comparison" ? "Checking the open app" : "Checking readiness";
+      byId("activity-meta").textContent = message;
+      byId("log").textContent = message + "…";
       byId("activity").querySelector("details").open = true;
     } catch (error) {
       showError(error.message);
@@ -795,7 +882,10 @@ function initialiseDashboard() {
   byId("choose-scenario").addEventListener("click", () => {
     const problem = targetError(true);
     if (problem) showError(problem);
-    else setStage(3);
+    else {
+      setStage(3);
+      if (mode() === "compare-design" && byId("design-navigation").value === "screen") loadDesignScreens();
+    }
   });
   byId("review-run").addEventListener("click", () => {
     const problem = scenarioError();
@@ -860,7 +950,13 @@ function initialiseDashboard() {
   fields.addEventListener("change", updateButtons);
   byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
   byId("scenarios").addEventListener("input", () => { showError(); updateButtons(); });
-  byId("design-manifest").addEventListener("input", () => { showError(); updateButtons(); });
+  byId("design-field").addEventListener("input", () => { showError(); updateButtons(); });
+  byId("design-navigation").addEventListener("change", () => {
+    showError();
+    updateButtons();
+    if (byId("design-navigation").value === "screen") loadDesignScreens();
+  });
+  byId("load-design-screens").addEventListener("click", loadDesignScreens);
   byId("refresh").addEventListener("click", refreshDevices);
   const scenarioPicker = byId("scenario-picker");
   const addScenarios = byId("add-scenario");

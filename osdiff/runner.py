@@ -348,6 +348,16 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
     validate_scenario(scenario)
     workbook_assertions = getattr(scenario, "workbook_assertions", {})
     active_steps = [step for step in scenario["steps"] if not step.get("platforms") or platform in step["platforms"]]
+    if checkpoint := runtime.get("approvedDesignCheckpoint"):
+        if "screenMap" not in scenario:
+            raise ValueError("A named design route requires an approved screen map.")
+        end = next((index for index, step in enumerate(active_steps)
+                    if step["type"] == "checkpoint" and step["id"] == checkpoint
+                    and step.get("mappedScreen") == checkpoint), None)
+        if end is None:
+            raise ValueError("The named screen has no approved checkpoint.")
+        start = max(index for index in range(end) if active_steps[index]["type"] == "mapped_relaunch")
+        active_steps = active_steps[start:end + 1]
     tests_system_ui = any(is_system_step(step) for step in active_steps)
     driver = session
     launch_activity = runtime.get("appActivity") if installed_app_id else None

@@ -20,7 +20,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
-from osdiff.pdf_report import write_pdf_report
+from osdiff.pdf_report import design_capture_notes, write_pdf_report
 
 DEFAULT_HIERARCHY_ATTRIBUTES = (
     "type", "class", "name", "label", "resource-id", "content-desc", "enabled", "clickable",
@@ -718,6 +718,7 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
             f"{_e(target.get('osVersion') or 'Version unavailable')}<br>"
             "Results cover the mapped visual checkpoints.</p>"
         )
+        scope += "".join(f"<p>{_e(note)}</p>" for note in design_capture_notes(design))
     elif installed_apps:
         title = "Same-Device App Comparison"
         baseline_label = f"Baseline · {installed_apps['baselineAppId']}"

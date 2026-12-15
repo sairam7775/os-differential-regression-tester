@@ -83,6 +83,20 @@ class DashboardTests(unittest.TestCase):
                          ["check-readiness", "--mode", "compare-design", "--platform", "android",
                           "--device", "test-a", "--app-id", "example.app"])
 
+    def test_current_screen_design_job_bypasses_launching_readiness(self):
+        Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "designNavigation": "current",
+                "designScreenName": "Home", "designPng": "home.png", "designRevision": "Mock v1"}
+        board = dashboard.Dashboard(self.root, Path("config.json"))
+        with patch.object(dashboard, "inventory", return_value=AVAILABLE), patch.object(board, "_begin") as begin:
+            board.start(spec)
+        _, phase, _, _, (_, command, readiness, _) = begin.call_args.args
+        self.assertEqual(phase, "comparison")
+        self.assertIn("--current-screen", command)
+        self.assertNotIn("--scenario", command)
+        self.assertIsNone(readiness)
+
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
             "mode": "run", "platform": "android", "scenarios": ["flow.json"],

@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -1102,8 +1102,23 @@ def compare_design_cmd(args):
     cfg = load_config(args.config)
     system = args.platform
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
-    scenarios = installed.load_scenarios(args.scenario, system)
-    revision, frames = design.load_manifest(Path(args.design_manifest).resolve(), scenarios, system)
+    density = design.viewport_density(args.viewport, args.density, system, server, current=args.current_screen)
+    if args.current_screen or args.approved_map:
+        if args.scenario or args.design_manifest or not all((args.reference_png, args.design_revision, args.screen_name)):
+            raise ValueError("Choose a design PNG, revision, and screen name for the selected navigation mode.")
+        revision, frames, selected = design.direct_reference(
+            Path(args.reference_png).expanduser().resolve(), args.design_revision, args.screen_name, system, args.app_id,
+            screen_map=Path(args.approved_map).expanduser().resolve() if args.approved_map else None,
+            budget=args.max_changed_ratio, ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom,
+        )
+        scenarios = [selected]
+    else:
+        if not args.scenario or not args.design_manifest or any((
+            args.reference_png, args.design_revision, args.screen_name, args.ignore_top, args.ignore_bottom,
+        )):
+            raise ValueError("Choose scenario files and a design manifest for the procedure.")
+        scenarios = installed.load_scenarios(args.scenario, system)
+        revision, frames = design.load_manifest(Path(args.design_manifest).expanduser().resolve(), scenarios, system)
     runtime = {
         "udid": args.device, "preinstalled": True, "noReset": True,
         "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
@@ -1113,7 +1128,11 @@ def compare_design_cmd(args):
     }
     target = {"platform": system, "role": "app", "appId": args.app_id}
     details = {"mode": "compare-design", "platform": system, "targets": [target],
-               "designReference": {"revision": revision}}
+               "designReference": {"revision": revision, "navigation": "current" if args.current_screen
+                                   else "approved-screen" if args.approved_map else "procedure",
+                                   "viewports": []}}
+    if args.approved_map:
+        runtime["approvedDesignCheckpoint"] = next(iter(frames))[1]
 
     def inspect_session(driver):
         if not driver.is_app_installed(args.app_id):
@@ -1125,14 +1144,37 @@ def compare_design_cmd(args):
     with _test_run(cfg, "-design", details) as (run_root, report_root):
         references = design.stage_references(frames, report_root)
         output = run_root / system
-        selected = [scenario for scenario in scenarios if any(key[0] == scenario["name"] for key in references)]
         print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
-        cleanup_error = installed.run_preinstalled_target(
-            server, runtime, system, args.app_id, selected, output, inspect_session=inspect_session,
-        )
-        results = design.evaluate(output, report_root, system, references, cfg["comparison"])
-        if cleanup_error:
-            results.append(_invalid_run_result(system, cleanup_error, "__session_cleanup__"))
+        failures = []
+        match_viewport = args.viewport == "match"
+        if args.current_screen:
+            cleanup = design.capture_open_screen(server, runtime, system, args.app_id, output, inspect_session)
+            if cleanup:
+                failures.append(cleanup)
+        else:
+            groups = {}
+            for (scenario_name, _), frame in frames.items():
+                size = frame["screenshotSize"] if match_viewport else None
+                groups.setdefault(size, set()).add(scenario_name)
+            for size, selected in groups.items():
+                evidence = {}
+                if size:
+                    details["designReference"]["viewports"].append(evidence)
+                    print(f"Matching Android viewport to {design.viewport_name(size)}…", flush=True)
+                context = design.android_viewport(args.device, size, density, evidence) if size else nullcontext()
+                with context:
+                    cleanup = installed.run_preinstalled_target(
+                        server, runtime, system, args.app_id,
+                        [scenario for scenario in scenarios if scenario["name"] in selected],
+                        output / design.viewport_name(size) if size else output, inspect_session=inspect_session,
+                    )
+                if size:
+                    print("Android display settings restored.", flush=True)
+                if cleanup:
+                    failures.append(cleanup)
+        results = design.evaluate(output, report_root, system, references, cfg["comparison"], by_viewport=match_viewport)
+        if failures:
+            results.append(_invalid_run_result(system, ", ".join(dict.fromkeys(failures)), "__session_cleanup__"))
         summary = write_report(report_root, results, cfg.get("projectName", "Mobile App"), run_details=details)
         _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
@@ -1588,8 +1630,19 @@ def main():
     design_parser.add_argument("--platform", choices=["android", "ios"], required=True)
     design_parser.add_argument("--device", required=True)
     design_parser.add_argument("--app-id", required=True)
-    design_parser.add_argument("--scenario", action="append", required=True, help="Local JSON or Excel scenario")
-    design_parser.add_argument("--design-manifest", required=True, help="Local JSON mapping checkpoints to PNG exports")
+    design_parser.add_argument("--scenario", action="append", help="Local JSON or Excel scenario")
+    design_parser.add_argument("--design-manifest", help="Local JSON mapping checkpoints to PNG exports")
+    design_target = design_parser.add_mutually_exclusive_group()
+    design_target.add_argument("--approved-map", help="Approved map containing the named screen")
+    design_target.add_argument("--current-screen", action="store_true", help="Capture the currently open app screen")
+    design_parser.add_argument("--screen-name", help="Screen name or approved screen ID")
+    design_parser.add_argument("--reference-png", help="PNG for a named or currently open screen")
+    design_parser.add_argument("--design-revision", help="Revision for a single PNG reference")
+    design_parser.add_argument("--max-changed-ratio", type=float, default=.005)
+    design_parser.add_argument("--ignore-top", type=int, default=0, help="Ignore this many pixels at the top of a single PNG")
+    design_parser.add_argument("--ignore-bottom", type=int, default=0, help="Ignore this many pixels at the bottom of a single PNG")
+    design_parser.add_argument("--viewport", choices=["native", "match"], default="native")
+    design_parser.add_argument("--density", help="Optional Android density in dpi when matching the viewport")
     design_parser.set_defaults(func=compare_design_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)
