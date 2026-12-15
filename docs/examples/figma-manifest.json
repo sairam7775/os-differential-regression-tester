@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "revision": "Approved design revision",
+  "revision": "Supplied Mini Link PNGs (revision unspecified)",
   "frames": [
     {
-      "scenario": "settings_flow",
+      "scenario": "mini_link_figma",
       "checkpoint": "settings",
-      "frame": "Android / Settings / Default",
-      "png": "settings.png",
+      "frame": "Mini Link Settings menu",
+      "png": "references/settings-menu.png",
       "maxChangedRatio": 0.005
     }
   ]

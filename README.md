@@ -8,10 +8,10 @@ app build on both phones.
 
 ## Current development status
 
-The automated suite and fixture runs cover the dashboard, screen mapping,
-and Figma workflows. A limited Mini Link+ top-screen check exercised the
-physical Android capture and display override. Full physical market-run
-release validation remains pending. [Validation scope](docs/DEVELOPER_GUIDE.md#testing-and-evidence) · [Baseline assessment](docs/BASELINE_ASSESSMENT.md)
+The connected-device mini Link run exercised screen mapping, Excel and JSON
+Figma procedures, approved-screen replay, and open-screen capture on a Pixel 10
+Pro Fold. The two Android phones had identical OS builds, so the market
+comparison stopped at preflight. [Mini Link test evidence](docs/MINI_LINK_VALIDATION.md) · [Validation scope](docs/DEVELOPER_GUIDE.md#testing-and-evidence)
 
 ## Choose a mode
 
@@ -101,7 +101,7 @@ test state in each, and run a shared scenario against them:
 
 ```bash
 ./scripts/osdiff.sh compare-installed --platform android --device DEVICE_SERIAL \
-  --baseline-app-id com.example.baseline --candidate-app-id com.example.candidate \
+  --baseline-app-id com.fujifilm.instaxminiLink --candidate-app-id com.fujifilm.instaxminilinkforns \
   --scenario scenarios/test-navigation.json --open
 ```
 
@@ -117,7 +117,7 @@ After preparing both devices, run the Android comparison with this command:
 
 ```bash
 ./scripts/osdiff.sh market-run \
-  --platform android --app-id com.example.app \
+  --platform android --app-id com.fujifilm.instaxminiLink \
   --baseline-device OLD_SERIAL --candidate-device NEW_SERIAL --open
 ```
 

@@ -58,8 +58,8 @@ flowchart LR
     Capture --> Restore["Restore changed preferences"]
 ```
 
-1. Give the scenario a stable name, such as `mini_link_light_mode`, and each
-   capture a unique checkpoint ID, such as `light_mode_selected`.
+1. Give the scenario a stable name, such as `mini_link_figma`, and each
+   capture a unique checkpoint ID, such as `settings`.
 2. Write one action per Excel row or JSON step. Verify each locator on the
    selected installed build and locale. Prefer a stable resource ID or
    accessibility ID. Use an XPath based on the actual native hierarchy when
@@ -73,11 +73,12 @@ flowchart LR
    states are both in scope. Verify the app is showing the same state at
    capture time.
 
-For example, a Mini Link light-theme procedure can open Settings, open
-Appearance, open the mode selector, choose Light mode, and capture
-`light_mode_selected`. Use the actual labels or IDs exposed by the chosen
-version. If that setting changes persistent app data, include a cleanup step
-or restore the starting theme after the run. [Excel and JSON scenario formats](SCENARIOS.md)
+In the measured mini Link workflow, the procedure verified the Settings icon
+on Home, opened Settings, and verified the OSS button before capturing.
+The installed app showed English labels, version 7.1.1, and a disconnected
+printer. The reference showed Japanese labels, version 5.4.0, and a
+connected-printer indicator. Record those differences before interpreting
+an image result. [Excel and JSON scenario formats](SCENARIOS.md)
 
 ## Prepare Figma PNGs
 
@@ -112,15 +113,17 @@ flowchart LR
 ### Excel reference example
 
 ```text
-mini-link-design-test/
-  mini_link_light_mode.xlsx
-  designs/
-    light_mode_selected.png
+mini-link-validation/
+  mini_link_figma.xlsx
+  references/
+    home-help.png
+    settings-menu.png
 ```
 
 | Action | Checkpoint ID | Figma PNG (column G) |
 | --- | --- | --- |
-| `checkpoint` | `light_mode_selected` | `designs/light_mode_selected.png` |
+| `checkpoint` | `home` | `references/home-help.png` |
+| `checkpoint` | `settings` | `references/settings-menu.png` |
 
 Enter the locator and assertion fields as usual. An image in the workbook
 folder can be referenced by filename alone. Leave **Figma PNG** blank on

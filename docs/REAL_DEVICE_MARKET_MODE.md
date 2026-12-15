@@ -29,10 +29,13 @@ flowchart TD
     Policy -->|Blocked| Block
 ```
 
-An example pair can use app version `7.1.1` and build `411` on both phones,
-with different verified Android security patches. That pair satisfies the
-app-identity and OS-difference checks. If the candidate is build `412`,
-the tool blocks the OS comparison even if the patch difference is verified.
+The Pixel 10 Pro Fold and Pixel 10 both had mini Link 7.1.1 (411) from Google
+Play. Both also reported Android 17, API 37, security patch 2026-10-05, and
+build `CP3A.261005.005/16271449`. Scripted and automatic market runs returned
+`INVALID` at preflight. Font scale, density, and display size also differed.
+[Mini Link test evidence](MINI_LINK_VALIDATION.md)
+
+![Market-run preflight report for the two Pixels with the same OS build](images/mini-link-market-gate.png)
 
 Android probes authorization, emulator indicators, installation, package
 versionCode/versionName, installer-source metadata, launch activity, manufacturer,

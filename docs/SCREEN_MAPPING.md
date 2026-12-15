@@ -29,11 +29,13 @@ approved file in a compatible comparison. An edit to its scenario content
 invalidates the approval. Generated files and screenshots belong in local run
 folders.
 
-![Screen map review for a synthetic Android fixture, with the captured screen, navigation path, and control outcome](images/dashboard-map-review.png)
+![Reviewing mini Link's NEWS screen and its observed navigation path on a Pixel 10 Pro Fold](images/dashboard-map-review.png)
 
-The fixture map contains Home and Settings. The route into Settings was
-captured, while a return attempt remained blocked. Review the outcome of each
-control before deciding which journeys to reuse.
+This launched mini Link map recorded five states in 12 attempted paths,
+including Collection, NEWS, and three walkthrough pages. The map kept
+unexplored or blocked routes visible. The keep-open run started in Settings,
+recorded four states, and retained the same app process. Use the launched map
+for approved replay. [Mini Link test evidence](MINI_LINK_VALIDATION.md)
 
 ## Download or reuse a map in Excel
 
@@ -159,11 +161,8 @@ package or bundle ID. Use a stable accessibility ID or Android resource ID.
 {
   "crawler": {
     "screenMapNavigation": {
-      "com.example.app": [
-        {"strategy": "id", "value": "${APP_ID}:id/catalog_tab"}
-      ],
-      "org.example.ios": [
-        {"strategy": "accessibility_id", "value": "section-catalog"}
+      "com.fujifilm.instaxminiLink": [
+        {"strategy": "id", "value": "${APP_ID}:id/settingsButton", "label": "Settings"}
       ]
     }
   }
@@ -180,7 +179,9 @@ to associate the arrows of a known pager with its swipe directions. The mapper
 tries the native buttons first and uses an equivalent swipe when a button is
 unavailable or fails to reach another state.
 
-The local mini Link config includes Settings, the walkthrough's Skip and arrow
+The mini Link+ Home layout exposed `settingsButton` in the measured run.
+The example above shows how to add that navigation control to a local config.
+The shipped mini Link config includes another Settings control, the walkthrough's Skip and arrow
 buttons, open-source licenses, terms of use, INSTAX AiR Studio, Click to Collage,
 and Match Test. Complete the app's permission setup on the test device before
 mapping beyond those prompts. The mapper records the prompt if it appears.

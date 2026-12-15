@@ -128,6 +128,11 @@ Mini Link+ at 720 × 1280 / 320 dpi and verified restoration of the original
 display settings. Its Figma result was diagnostic because gallery content and
 printer state differed. Paired real-device market sign-off remains pending.
 
+The connected-device mini Link examples used commit `8976d85` and real Appium
+captures on the Pixel 10 Pro Fold. The workflow record distinguishes completed
+visual captures, partial maps, and preflight or device-availability blockers.
+[Mini Link test evidence](MINI_LINK_VALIDATION.md)
+
 The documentation update verified unchanged executable ASTs in all 11 Python
 files, added 135 top-level function contract docstrings, preserved runtime
 configuration/scenario steps/dependency pins, parsed all four JSON data files,
