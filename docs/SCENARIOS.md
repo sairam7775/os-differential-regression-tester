@@ -10,6 +10,10 @@ then replace the sample control IDs with your app's IDs.
 
 - `checkpoint` requires a unique **Checkpoint ID**. Fill in both locator columns
   to add a check that a control is displayed before capture.
+- For Figma comparison, enter a PNG filename or path in **Figma PNG** (column G)
+  on each checkpoint to compare. Relative paths resolve from the workbook
+  folder. Leave the column blank on action rows and checkpoints that only
+  capture evidence.
 - `tap`, `wait_for`, and `type_text` require both locator columns. Use **Text or
   seconds** for the text to type, and optionally set a locator timeout.
 - `sleep` uses **Text or seconds** for its duration. `back` needs only the action.

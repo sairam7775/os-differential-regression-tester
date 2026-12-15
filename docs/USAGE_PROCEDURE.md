@@ -195,17 +195,18 @@ When the name is unavailable, the package ID is still shown.
 2. Use a JSON or Excel scenario to reach each screen. Add an assertion for a
    distinctive control and allow content to settle before capture. Use a
    checkpoint ID for each screen state.
-3. Save a copy of the [sample manifest](examples/figma-manifest.json) alongside
-   the PNG files. Set its `revision`. For each entry, set `scenario` to the
-   scenario's name, `checkpoint` to the checkpoint ID, `frame` to the Figma
-   frame name, and `png` to the relative path of its export.
+3. In an Excel procedure, use **Figma PNG** (column G) to enter the image path on
+   each checkpoint row. A simple filename such as `light_mode_selected.png`
+   refers to an image in the workbook folder. For JSON procedures or per-screen
+   crop, mask, or tolerance settings, use the [sample manifest](examples/figma-manifest.json).
+   Set its `revision` and match each `scenario` and `checkpoint` to the procedure.
 4. In the [local dashboard](#local-dashboard), choose **One app against Figma
    designs**, select the device and installed app, and choose how to reach the
    screen. Choose **Compare with Figma** once the selection is ready.
 
 | Navigation | Inputs and behavior |
 | --- | --- |
-| Run a JSON or Excel procedure | Add the scenario files and manifest. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
+| Run a JSON or Excel procedure | Add the Excel scenario files with populated **Figma PNG** cells, or choose a manifest for the selected procedures. If supplied, the manifest defines the reference images. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
 | Choose a screen from an approved map | Use **Find approved screens**, select the screen name and route, then provide its PNG and revision. The tool replays that approved journey from launch and verifies arrival. If the screen is missing from the list, map and approve it first. |
 | Capture the screen already open | Open the correct page and supply its name, PNG, and revision. The tool verifies that the foreground screen stays stable during capture. Use this for states that depend on a manual choice or printer preparation. |
 
