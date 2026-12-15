@@ -103,8 +103,10 @@ affected step and the report marks the comparison `INVALID`.
 Automatic summaries contain one `auto_crawl` entry with platform/status/error,
 an empty actions list, and a `crawler` count/coverage object. Baseline status means
 at least one screen was discovered. Candidate status currently means the baseline
-had screens. Candidate failures and unverified destinations are recorded in
-replay evidence. The comparator invalidates unreadable and inconsistent summaries
+had screens. `checkpointFailures` carries the error and trace for candidate
+failures and identifies navigation failures and unavailable evidence. A confirmed
+navigation failure can produce a FAIL row while incomplete coverage makes the
+run INVALID. The comparator invalidates unreadable and inconsistent summaries
 and reconciles the declared checkpoints with available artifacts.
 
 ## Discovery graph and candidate replay

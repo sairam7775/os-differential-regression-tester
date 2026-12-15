@@ -96,8 +96,9 @@ capture. The runner verifies approval of the exact generated scenario content.
 Use `platforms` to restrict a step to selected operating systems. For ordinary
 actions, `continueOnFailure` continues to collect evidence and records a failed
 scenario verdict, even when the failed action follows the last checkpoint.
-Use unique scenario and checkpoint IDs containing letters, digits, dots,
-underscores, and dashes, starting with a letter or digit.
+Use unique scenario IDs and checkpoint IDs that are unique on each applicable
+platform. IDs start with a letter or digit and can also contain dots,
+underscores, and dashes.
 `secure` in an explicit text-entry step is an informational hint.
 
 Locator shapes are shared `{strategy, value}` or per-platform dictionaries:
