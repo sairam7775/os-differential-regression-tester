@@ -99,6 +99,23 @@ prompt on the job stream, the dashboard returns the operator's decision through
 the subprocess input, and mapping rechecks the device before resuming.
 Skipped branches remain incomplete. Approval binds a digest to the reviewed
 scenario.
+
+```mermaid
+sequenceDiagram
+    actor Operator
+    participant Dashboard
+    participant Mapper
+    participant Device
+    Dashboard->>Mapper: Start a baseline map
+    Mapper->>Device: Read the foreground state
+    Device-->>Mapper: Permission prompt is visible
+    Mapper-->>Dashboard: Request an operator decision
+    Dashboard-->>Operator: Show the prompt and route
+    Operator->>Device: Make the intended choice
+    Operator->>Dashboard: Continue mapping
+    Dashboard->>Mapper: Send the decision to the running job
+    Mapper->>Device: Recheck the screen or replay the route
+```
 The saved route can be replayed with source and arrival checks. Excel export can
 add checkpoint assertions while preserving the original approved navigation.
 

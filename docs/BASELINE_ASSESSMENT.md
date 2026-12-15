@@ -32,6 +32,17 @@ baseline context.
 
 ### Actual automated test results
 
+| Outcome | Entries in the original run |
+| --- | ---: |
+| Passed methods | 14 |
+| Method raised an error | 1 |
+| Modules failed to import during discovery | 2 |
+| Total entries reported by unittest | 17 |
+
+For example, Pillow was unavailable when two test modules imported it. Those
+two entries are discovery errors, so the 14 passing methods represent only
+part of the original suite. [Current test evidence](DEVELOPER_GUIDE.md#testing-and-evidence)
+
 Environment: Windows, Python 3.14.7, project-local virtual environment.
 
 Command:

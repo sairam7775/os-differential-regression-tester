@@ -191,6 +191,11 @@ When the name is unavailable, the package ID is still shown.
 
 ## Compare an installed app with Figma
 
+![Figma comparison setup with an Excel procedure, design revision, and Android viewport matching at 320 dpi](images/dashboard-figma-excel.png)
+
+In this example, the workbook supplies the PNG paths, so the manifest field
+is blank. The selected 320 dpi matches a 2× export of a 360 × 640 logical frame.
+
 1. Export an approved Figma frame as an opaque PNG for each screen state you
    want to check. Set the scale so the PNG dimensions match the device viewport
    in pixels. Keep the revision, platform, appearance, locale, and test data
@@ -367,6 +372,13 @@ also check `device-provenance.json` against the verified app and OS identities.
 For Figma runs, check the design revision, capture dimensions, density when
 overridden, applied masks, and the individual threshold. A mismatch in app
 content can account for a substantial changed-pixel ratio.
+
+![Synthetic Figma comparison showing the reference, matching app controls, and an intentionally missing magenta-highlighted block](images/figma-diff-fixture.png)
+
+The synthetic example measures 13.08% changed pixels. The highlighted block
+is present in the reference and missing from the app screenshot. Compare the
+measured change with your checkpoint's tolerance and inspect the region
+before deciding whether the change is expected.
 Count skipped, blocked, and failed branches as incomplete. A PASS label or
 exit zero alone cannot support compatibility sign-off on this baseline.
 [Artifact reference](ARTIFACTS.md)

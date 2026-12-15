@@ -92,6 +92,24 @@ foreground during capture and preserves that screen.
 
 ## Resolve a setup blocker
 
+```mermaid
+flowchart TD
+    Refresh["Refresh devices"] --> Visible{"Is the target listed?"}
+    Visible -->|Yes| Probe["Select the app and check readiness"]
+    Visible -->|No| Platform{"Which platform?"}
+    Platform -->|Android| Adb["Check ADB, USB authorization, and cable"]
+    Platform -->|iOS| Xcode["Check Xcode, trust, and Developer Mode"]
+    Adb --> Refresh
+    Xcode --> Refresh
+    Probe --> Verified{"Appium session verified?"}
+    Verified -->|Yes| Scenario["Continue to the scenario"]
+    Verified -->|No| Fix["Resolve the failing readiness check"]
+    Fix --> Probe
+```
+
+For example, if ADB reports `unauthorized`, unlock the phone, accept the
+USB-debugging prompt, and select **Refresh devices** before checking readiness.
+
 | Symptom | Action |
 | --- | --- |
 | Android shows unauthorized | Unlock the phone and accept the USB debugging prompt, then refresh the device list. |

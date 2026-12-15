@@ -21,6 +21,14 @@ Global --config precedes the subcommand:
   --app-id com.example.app --baseline-device OLD_SERIAL --candidate-device NEW_SERIAL
 ```
 
+These examples show how three relative paths resolve within the checkout.
+
+| Input | Base directory | Resolved path inside the checkout |
+| --- | --- | --- |
+| `android.appPath: "../apps/example.apk"` in `config/project.json` | Directory containing the JSON config | `apps/example.apk` |
+| `--scenario scenarios/settings.xlsx` with the repository wrapper | Checkout root | `scenarios/settings.xlsx` |
+| `designs/settings.png` in the worksheet's **Figma PNG** column | Directory containing `scenarios/settings.xlsx` | `scenarios/designs/settings.png` |
+
 Market app/device IDs come from required CLI flags, not virtual android/ios app
 fields. --require-same-model can strengthen model policy; it cannot weaken a true
 config value. --allow-android-installer replaces the configured installer list.
@@ -172,6 +180,23 @@ ignore regions and changed-pixel limits apply in place of the global OS
 comparison ignore regions and scoring thresholds. The configured
 `artifactPrivacy.sensitiveRegions` still applies to app screenshots before
 storage. [Figma procedure](USAGE_PROCEDURE.md#compare-an-installed-app-with-figma)
+
+For example, use this geometry when a 720 × 1232 PNG excludes 24 pixels
+from both ends of a 720 × 1280 capture. The rectangle uses screenshot pixels,
+with exclusive right and bottom edges.
+
+```mermaid
+flowchart LR
+    Capture["Full capture 720 × 1280"] --> Crop["Keep rows 24 through 1255"]
+    Crop --> Compare["Compare with the 720 × 1232 PNG"]
+```
+
+```json
+{
+  "screenshotSize": [720, 1280],
+  "crop": [0, 24, 720, 1256]
+}
+```
 
 ## Reset policy
 

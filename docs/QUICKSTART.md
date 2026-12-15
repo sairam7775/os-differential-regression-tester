@@ -4,6 +4,17 @@ Read the [baseline assessment](BASELINE_ASSESSMENT.md) first: shared locator
 resolution, redaction, and validity defects remain unresolved.
 The following describes setup and command shapes; it is not device test evidence.
 
+```mermaid
+flowchart LR
+    Setup["Install local tools"] --> Ready["Check target readiness"]
+    Ready --> Seed["Prepare a repeatable app state"]
+    Seed --> Run["Run one short procedure"]
+    Run --> Report["Open HTML or PDF"]
+```
+
+For a first run, verify a simple Settings checkpoint on a test app. Review the
+capture before adding another device, a longer route, or more reference images.
+
 ## 1. Install prerequisites
 
 Use Python 3.10+, supported Node/npm as listed in README, and network/package

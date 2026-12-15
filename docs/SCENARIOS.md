@@ -24,6 +24,14 @@ that require other action types or different locators per platform.
 
 ### Example checkpoint for an appearance procedure
 
+```mermaid
+flowchart LR
+    Start["Launch app"] --> Settings["Tap Settings"]
+    Settings --> Appearance["Open Appearance and mode selector"]
+    Appearance --> Light["Choose Light mode"]
+    Light --> Capture["Verify selection and capture checkpoint"]
+```
+
 Set the workbook name in B2 to `mini_link_light_mode` and choose `android` in
 B3. A procedure run launches the selected app. Add ordered `tap` rows for
 Settings, Appearance, the light/dark menu, and the Light mode choice. Use
@@ -39,6 +47,11 @@ text and checked state. If the dialog closes after selection, reopen it for
 that assertion or use a checkpoint that verifies the resulting Settings page
 and matches its reference. Review and restore any saved preferences changed
 by the procedure. [Test data preparation](TEST_DATA_PREPARATION.md)
+
+The checkpoint ID links the procedure to its output. With scenario
+`mini_link_light_mode`, the capture is stored under
+`mini_link_light_mode/light_mode_selected/screen.png`. In an Excel Figma run,
+column G on that row links the capture to `designs/light_mode_selected.png`.
 
 ## JSON scenarios
 

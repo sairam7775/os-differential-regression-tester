@@ -1,5 +1,12 @@
 # Changelog
 
+```mermaid
+flowchart LR
+    Base["v0.3.0 UI discovery"] --> Devices["v0.4.0 Physical store builds"]
+    Devices --> Evidence["v0.5.0 Fail-closed evidence"]
+    Evidence --> Current["Unreleased Figma and Excel workflows"]
+```
+
 ## Unreleased
 
 - Added local Figma visual comparison from an approved screen, a JSON or Excel

@@ -11,6 +11,21 @@ are documented in [artifacts](ARTIFACTS.md).
 
 ## Actual algorithm
 
+```mermaid
+flowchart TD
+    Reset["Reset baseline state"] --> Replay["Replay a queued path"]
+    Replay --> Capture["Capture and identify the UI state"]
+    Capture --> More{"More eligible paths within limits?"}
+    More -->|Yes| Reset
+    More -->|No| Candidate["Replay retained paths on the candidate"]
+    Candidate --> Coverage["Record reset and coverage evidence"]
+    Coverage --> Report["Compare paired checkpoints"]
+```
+
+For example, if the baseline reaches Settings but candidate replay fails before
+the Settings capture, the path remains incomplete. A matching Home screenshot
+cannot make automatic coverage complete.
+
 1. Start a reusable target-specific Appium session.
 2. Pop a baseline action path from a breadth-first queue, initially the empty path.
 3. Terminate/reset/activate the target, then replay the path from launch.

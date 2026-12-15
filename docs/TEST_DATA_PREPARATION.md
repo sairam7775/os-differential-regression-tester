@@ -50,6 +50,14 @@ The tool does not load a `.env` file. [Configuration and privacy](CONFIGURATION.
 
 ## Match the procedure to the expected screen
 
+```mermaid
+flowchart LR
+    State["Agree on theme, content, and app mode"] --> Route["Prepare the route or open the page"]
+    Route --> Check["Verify the expected state"]
+    Check --> Capture["Capture the checkpoint"]
+    Capture --> Restore["Restore changed preferences"]
+```
+
 1. Give the scenario a stable name, such as `mini_link_light_mode`, and each
    capture a unique checkpoint ID, such as `light_mode_selected`.
 2. Write one action per Excel row or JSON step. Verify each locator on the
@@ -72,6 +80,15 @@ version. If that setting changes persistent app data, include a cleanup step
 or restore the starting theme after the run. [Excel and JSON scenario formats](SCENARIOS.md)
 
 ## Prepare Figma PNGs
+
+```mermaid
+flowchart LR
+    Frame["Figma frame 360 × 640 logical units"]
+    Export["PNG export 720 × 1280 pixels"]
+    Device["Android capture 720 × 1280 at 320 dpi"]
+    Frame -->|Export at 2×| Export
+    Export -->|Match the viewport| Device
+```
 
 1. Confirm the approved frame and revision with the design owner. Match the
    intended platform, app variant, screen state, theme, and data. A frame

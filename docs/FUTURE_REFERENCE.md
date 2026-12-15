@@ -51,6 +51,19 @@ compatibility changes. These requirements outrank optimistic feature metadata.
 
 ## Before closing a fix
 
+```mermaid
+flowchart LR
+    Reproduce["Reproduce on the intended target"] --> Fix["Make a focused fix and regression test"]
+    Fix --> Verify["Run the suite and check relevant device behavior"]
+    Verify --> Record["Record commit, artifacts, and limitations"]
+    Record --> Review["Review the exact change"]
+```
+
+For example, a fixture emulator run that restores the viewport supports the
+Android viewport workflow. Record the observed dimensions and restoration result
+with that run. Full paired physical-market acceptance requires its own device
+and provenance evidence.
+
 Reproduce the issue, implement the smallest correct change, add a regression,
 run relevant checks, inspect error/cleanup/exit-code behavior, and update the
 corresponding known-issue comments and assessment status. Have Claude or another

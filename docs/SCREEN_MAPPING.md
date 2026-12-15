@@ -29,6 +29,12 @@ approved file in a compatible comparison. An edit to its scenario content
 invalidates the approval. Generated files and screenshots belong in local run
 folders.
 
+![Screen map review for a synthetic Android fixture, with the captured screen, navigation path, and control outcome](images/dashboard-map-review.png)
+
+The fixture map contains Home and Settings. The route into Settings was
+captured, while a return attempt remained blocked. Review the outcome of each
+control before deciding which journeys to reuse.
+
 ## Download or reuse a map in Excel
 
 In **Scenario**, open the map review and select **Download Excel** to see the
@@ -49,6 +55,14 @@ it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
 at once, or enter one local path per line. The path list sets execution order.
 
 ## Reuse a named screen in Figma comparison
+
+```mermaid
+flowchart LR
+    Map["Map from launch"] --> Review["Review the Settings route"]
+    Review --> Approve["Approve for export"]
+    Approve --> Name["Select Settings in Figma mode"]
+    Name --> PNG["Pair the reference PNG and run"]
+```
 
 1. Create a regular map from launch for the app and platform you plan to test.
    Review the route and use **Approve for export**.

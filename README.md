@@ -15,6 +15,8 @@ release validation remains pending. [Validation scope](docs/DEVELOPER_GUIDE.md#t
 
 ## Choose a mode
 
+![OSDiff Test type screen with installed-app, store-app, virtual OS, and Figma comparison choices](docs/images/dashboard-test-types.png)
+
 | Command | Devices | App source | Execution |
 | --- | --- | --- | --- |
 | `market-run` | Two physical Android phones or iPhones | Already installed from the store; version/build equality is gated | Scripted scenarios or automatic discovery and replay |
@@ -28,6 +30,10 @@ independently inspect installed version/build metadata as market mode does.
 Both virtual modes require a verified difference between the booted OS targets.
 iOS execution requires macOS and Xcode. `doctor`, `list-targets`,
 `list-real-devices`, and `open-report` are supporting commands.
+
+For example, use `market-run` to compare the same store build across two
+verified Android security patches. Use `compare-design` to check one installed
+app's Settings screen against an approved PNG.
 
 ## Local dashboard
 

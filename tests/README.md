@@ -23,6 +23,17 @@ directories, and fake/mocked drivers/processes; they do not operate real devices
 | `test_dashboard.py` | Local request validation, job binding, screen maps, and design navigation |
 | `test_design.py` | Visual outcomes, named and workbook references, viewport grouping, and restoration on failure |
 
+```mermaid
+flowchart LR
+    Unit["Unit tests: parser and validity rules"] --> Virtual["Emulator or simulator: live Appium workflow"]
+    Virtual --> Physical["Physical device: hardware and real OS evidence"]
+```
+
+For example, use a unit test to check that an Excel checkpoint resolves its PNG.
+Use an emulator run to verify the resulting capture, report, and viewport
+restoration. A store-build comparison on two real phones also needs physical
+identity and version/build evidence.
+
 The original Windows/Python 3.14.7 attempt returned exit 1: 14 passing methods,
 one test-method error, two module-discovery errors, and `Ran 17 tests`.
 Pillow (`PIL`) was missing for two modules; the iOS metadata test's partial

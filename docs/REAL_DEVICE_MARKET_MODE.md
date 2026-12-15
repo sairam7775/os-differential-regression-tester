@@ -15,6 +15,22 @@ and replay.
 
 ## Preflight data
 
+```mermaid
+flowchart TD
+    Targets["Two connected physical phones"] --> SameApp{"Same store app ID, version and build?"}
+    SameApp -->|No| Block["Block OS comparison"]
+    SameApp -->|Yes| OS{"Verified OS release, build, API, or patch difference?"}
+    OS -->|No| Block
+    OS -->|Yes| Policy["Check store origin and environment policy"]
+    Policy -->|Pass| Journey["Run the scenario or automatic discovery"]
+    Policy -->|Blocked| Block
+```
+
+An example pair can use app version `7.1.1` and build `411` on both phones,
+with different verified Android security patches. That pair satisfies the
+app-identity and OS-difference checks. If the candidate is build `412`,
+the tool blocks the OS comparison even if the patch difference is verified.
+
 Android probes authorization, emulator indicators, installation, package
 versionCode/versionName, installer-source metadata, launch activity, manufacturer,
 model, OS release/API/patch/fingerprint, and comparable environment facts.

@@ -4,6 +4,7 @@ These fields describe the current dictionaries written by the code, not a formal
 JSON schema. Keep extensions backward compatible or document migrations. Values
 in examples are synthetic; do not publish real credentials, device identifiers,
 screenshots, or hierarchy. Retention is local and disabled by default.
+The documentation images use synthetic fixture data.
 
 ## Paths and mode distinctions
 
@@ -160,6 +161,21 @@ candidateOsIdentity. OS tuples are persisted as JSON arrays; unknown components
 are empty strings. Missingness must not be interpreted as a verified OS difference.
 
 ## Comparison, scoring, and final summary
+
+```mermaid
+flowchart TD
+    Evidence{"Any invalid evidence or required coverage gap?"}
+    Evidence -->|Yes| Invalid["INVALID"]
+    Evidence -->|No| FailGate{"Any failure-level difference?"}
+    FailGate -->|Yes| Fail["FAIL"]
+    FailGate -->|No| ReviewGate{"Any review-level finding?"}
+    ReviewGate -->|Yes| Review["REVIEW"]
+    ReviewGate -->|No| Pass["PASS"]
+```
+
+For example, a Figma screenshot with the expected dimensions and 2% changed
+pixels fails a checkpoint with a 0.5% limit. If the captured screenshot has
+the wrong dimensions, that checkpoint is `INVALID` and has no eligible visual score.
 
 comparison.json is a list of checkpoint and synthetic execution/provenance rows.
 Common fields: platform/scenario/checkpoint, comparisonStatus, riskScore/severity,

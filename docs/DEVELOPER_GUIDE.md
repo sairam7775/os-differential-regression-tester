@@ -33,6 +33,20 @@ such as "hardened" or a feature flag in the informational manifest.
 The package `osdiff` and root script `osdiff.py` share a name intentionally:
 run `python osdiff.py ...`; internal imports use the package directory.
 
+```mermaid
+flowchart LR
+    Excel["Excel checkpoint and PNG path"] --> Parse["scenario_file reads references"]
+    Parse --> Select["design resolves the PNG"]
+    Select --> Run["runner executes the checkpoint"]
+    Run --> Diff["compare measures visual differences"]
+    Diff --> Report["HTML, PDF and JSON"]
+```
+
+For example, to diagnose a workbook checkpoint with a missing reference, start
+with `test_scenario_file.py` for path resolution and dashboard validation.
+If the reference resolves but the capture size is wrong, check the size
+validation in `design.py` and the corresponding test in `test_design.py`.
+
 ## Contracts to preserve
 
 - A runtime dictionary identifies `udid`, optional `appPath`, package/bundle,
