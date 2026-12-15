@@ -145,6 +145,26 @@ class ScreenMapTests(unittest.TestCase):
         return screen_map.crawl(driver, "android", driver.app_id, self.root, {**self.cfg, **limits},
                                 progress=lambda _message: None)
 
+    def test_crawl_recaptures_launch_screen_after_late_content_settles(self):
+        class LateHome(AndroidApp):
+            settled = False
+
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "home" and not self.settled:
+                    return xml.replace('text="Home"', 'text="Loading Home"')
+                return xml
+
+            def save_screenshot(self, path):
+                if self.screen == "home":
+                    self.settled = True
+                return super().save_screenshot(path)
+
+        graph = self.map(LateHome())
+        self.assertIsNone(graph["error"])
+        self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+
     def test_keep_open_follows_back_controls_without_app_relaunch(self):
         driver = AndroidApp()
         with patch.object(driver, "terminate_app") as close, patch.object(driver, "activate_app") as launch:

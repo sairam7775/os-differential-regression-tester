@@ -507,8 +507,8 @@ def _read_after_transition(driver, platform, app_id, cfg, secrets):
             time.sleep(min(.4, remaining))
 
 
-def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation,
-                         interactive=False, verify_foreground=None):
+def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *,
+                         after_navigation, interactive=False, verify_foreground=None):
     """Discard an unstable capture and read the destination again without another tap."""
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
@@ -690,9 +690,18 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 raise _UserActionRequired(current.user_action, current.user_gate)
             checkpoint = f"screen_{len(screens) + 1:04d}"
             capture = f"screens/{checkpoint}.png"
-            current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
-                                           out_root / capture, current, seen, after_navigation=bool(path),
-                                           interactive=request_input is not None)
+            try:
+                current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
+                                               out_root / capture, current, seen, after_navigation=bool(path),
+                                               interactive=request_input is not None)
+            except _HierarchyPending:
+                if path:
+                    raise
+                # Re-establish launch before retrying a root capture that changed.
+                current = _relaunch(driver, platform, app_id, cfg, secrets, activity, interactive=request_input is not None)
+                current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
+                                               out_root / capture, current, seen, after_navigation=False,
+                                               interactive=request_input is not None)
             destination = seen.get(current.fingerprint)
             if not destination:
                 destination = checkpoint
