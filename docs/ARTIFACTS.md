@@ -40,6 +40,15 @@ directory is created gets an INVALID report with the known target details.
 Unavailable metadata is labeled explicitly. The PDF omits raw device IDs and
 applies the same artifact privacy expectations as the screenshots.
 
+## Figma comparison artifacts
+
+Design runs use a `-design` run folder. The report contains the normalized Figma
+reference, cropped app screenshot, and combined image for each measured
+checkpoint. `summary.json` records the design revision and installed target.
+`comparison.json` records the frame name, SHA-256 of the normalized reference,
+viewport, masks, changed-pixel limit, and result. The PDF embeds the combined
+image. These private run folders can contain proprietary design exports.
+
 ## Runtime dictionaries (in memory)
 
 | Field/group | Meaning |

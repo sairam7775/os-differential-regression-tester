@@ -19,6 +19,7 @@ records historical results, fixes, and remaining validity and privacy gaps.
 | `auto-run` | Android emulators or iOS simulators | Operator-supplied APK or Simulator `.app` | Baseline discovery, candidate path replay |
 | `run` | Android emulators or iOS simulators | Configured APK or Simulator `.app` | Explicit scenario steps/checkpoints |
 | `compare-installed` | One Android or iOS device | Two apps already installed under distinct IDs | Same explicit scenarios for both apps |
+| `compare-design` | One Android or iOS device | One installed app and approved Figma PNG exports | Compare mapped scenario screenshots against the selected design revision |
 
 Virtual modes use the same configured binary path on both targets; they do not
 independently inspect installed version/build metadata as market mode does.
@@ -43,6 +44,10 @@ checks readiness before running the scenario and opens the results when it finis
 The server listens on `127.0.0.1:8765` by default.
 Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
 [Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard) · [Screen mapping and approval](docs/SCREEN_MAPPING.md)
+
+Choose **One app against Figma designs** to compare scenario screenshots with
+local design exports and save a highlighted image and PDF. See the
+[Figma comparison procedure](docs/USAGE_PROCEDURE.md#compare-an-installed-app-with-figma).
 
 ## Install and run locally
 

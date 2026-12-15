@@ -186,6 +186,50 @@ listing name. On Android it lists launchable third-party apps. Android SDK
 Build Tools provide display names through AAPT2 when the label can be read.
 When the name is unavailable, the package ID is still shown.
 
+## Compare an installed app with Figma
+
+1. Export an approved Figma frame as an opaque PNG for each screen state you
+   want to check. Set the scale so the PNG dimensions match the device viewport
+   in pixels. Keep the revision, platform, appearance, locale, and test data
+   consistent across exports and captures.
+2. Use a JSON or Excel scenario to reach each screen. Add an assertion for a
+   distinctive control and allow content to settle before capture. Use a
+   checkpoint ID for each screen state.
+3. Save a copy of the [sample manifest](examples/figma-manifest.json) alongside
+   the PNG files. Set its `revision`. For each entry, set `scenario` to the
+   scenario's name, `checkpoint` to the checkpoint ID, `frame` to the Figma
+   frame name, and `png` to the relative path of its export.
+4. In the [local dashboard](#local-dashboard), choose **One app against Figma
+   designs**, select the device and installed app, and add the scenario files and
+   the manifest path. Choose **Compare with Figma**. The run uses the installed
+   app and keeps its stored data. It relaunches the app for scenario execution.
+
+The comparison uses the full screenshot by default. For a frame that excludes
+system bars, set `screenshotSize` to the expected full capture dimensions
+`[width, height]` and `crop` to `[left, top, right, bottom]` in screenshot
+pixels. The right and bottom edges are exclusive. The resulting crop must
+match the PNG dimensions exactly. A mismatch makes the checkpoint invalid.
+
+You can set `ignoreRegions` to a list of rectangles in the same format, measured
+from the cropped viewport. Keep them narrow and cover at most 25% of the viewport.
+They appear in gray in the combined image and are excluded from the changed-pixel
+ratio. For captures with a configured privacy mask, use the corresponding
+comparison ignore region when it overlaps the viewport.
+
+The default `maxChangedRatio` is 0.005 (0.5%). Calibrate it with a known-good
+capture and an intentional layout or content change. PASS covers the explicitly
+mapped visual checkpoints. Missing capture evidence and failed scenario execution
+make the run invalid. The HTML, PDF, and image artifacts stay in the local run
+folder. The comparison uses the saved PNGs offline.
+
+The same workflow is available from the CLI:
+
+```bash
+./scripts/osdiff.sh compare-design --platform android --device DEVICE_ID \
+  --app-id com.example.app --scenario scenarios/settings.json \
+  --design-manifest designs/manifest.json
+```
+
 ## 3. Run the scenario
 
 ```bash
