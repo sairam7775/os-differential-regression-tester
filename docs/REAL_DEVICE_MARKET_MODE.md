@@ -8,7 +8,7 @@ marketing version, and exact build. Its normal runtime contains no app binary:
 the `app` capability. The operator installs from Google Play/App Store beforehand.
 Never add sideloading, upgrade/downgrade, reinstall, or OS modification to this path.
 
-With `--scenario`, `market-run` runs the supplied scenario JSON on both devices
+With `--scenario`, `market-run` runs the supplied JSON or Excel procedure on both devices
 after preflight. The app is relaunched with its data intact. The local dashboard
 uses this scripted path. The CLI without scenarios uses automatic discovery
 and replay.
@@ -45,7 +45,8 @@ See the baseline assessment for remaining post-run app identity limitations.
 
 Relaunch-only automatic coverage is partial. Complete automatic coverage requires
 deterministic reset evidence on both devices. App-data reset affects only app
-state on the phone.
+state on the phone. Prepare dedicated accounts and seed data before testing the
+automatic path. [Prerequisites](PREREQUISITES.md) · [Test data preparation](TEST_DATA_PREPARATION.md)
 
 A hook is configured as an argument array, not shell text:
 
@@ -79,5 +80,6 @@ opt-in. Keep artifacts private and use non-personal accounts/data.
 Record exact tested commit, dependency/driver versions, private target IDs,
 store app/version/build, verified OS/build/patch, model/environment, launch,
 reset, discovery, replay, capture, and report/exit-code outcomes. Verify the app
-binary/build stays unchanged through the run. No such physical-device validation
-has been performed for this baseline. [Quick start](QUICKSTART.md) contains commands.
+binary/build stays unchanged through the run. Full paired physical-market
+acceptance remains pending. The Mini Link+ physical Android spot check covered a
+single-app Figma capture and display restore. [Evidence scope](DEVELOPER_GUIDE.md#testing-and-evidence) · [Quick start](QUICKSTART.md)

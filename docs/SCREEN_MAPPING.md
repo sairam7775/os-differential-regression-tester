@@ -48,6 +48,21 @@ Under **Use scenario files**, select the approved workbook on its own or add
 it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
 at once, or enter one local path per line. The path list sets execution order.
 
+## Reuse a named screen in Figma comparison
+
+1. Create a regular map from launch for the app and platform you plan to test.
+   Review the route and use **Approve for export**.
+2. Switch to **One app against Figma designs** and select that installed app.
+   In **Scenario**, choose **Choose a screen from an approved map** and select
+   **Find approved screens**.
+3. Select the screen name and route, then enter the PNG path and design
+   revision. The tool replays the approved path and verifies the target.
+
+If the map missed the screen, write a [JSON or Excel procedure](SCENARIOS.md)
+that opens it, or prepare the page by hand and use **Capture the screen already
+open**. For a printer-specific screen, confirm the intended model/profile
+and whether it survives relaunch. [Test data preparation](TEST_DATA_PREPARATION.md)
+
 ## Keep the baseline app open
 
 For an installed baseline, open the app on the device before starting. In

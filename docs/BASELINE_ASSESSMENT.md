@@ -23,6 +23,13 @@ now describe these limitations directly. Read `DEVELOPER_GUIDE.md`,
 `CONFIGURATION.md`, and `ARTIFACTS.md` alongside this historical assessment.
 Executable behavior remains the imported baseline; no issue below is marked fixed.
 
+The paragraph above describes the historical documentation pass. Later
+versions added screen mapping, the local dashboard, and Figma comparison.
+Use the [developer guide](DEVELOPER_GUIDE.md#testing-and-evidence) for current
+test evidence and the [architecture](ARCHITECTURE.md) for current execution
+paths. The original findings and test failure counts below retain their
+baseline context.
+
 ### Actual automated test results
 
 Environment: Windows, Python 3.14.7, project-local virtual environment.

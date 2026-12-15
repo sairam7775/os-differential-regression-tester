@@ -1,12 +1,11 @@
 # Usage procedure — v0.5.0
 
-Start with a scripted scenario on disposable virtual devices. Use the same
-test app binary on a known baseline OS and the candidate OS you want to assess.
-To compare two apps already installed on the same device, use the
-[same-device workflow](#compare-two-installed-apps-on-one-device) after setup.
-Review the unresolved crawler, privacy, and evidence defects before running
-automatic comparisons.
-[Baseline assessment](BASELINE_ASSESSMENT.md)
+Choose the workflow for your question and prepare the starting state before
+opening the dashboard. Use [prerequisites](PREREQUISITES.md) for host and
+device setup and [test data preparation](TEST_DATA_PREPARATION.md) for account,
+gallery, permission, theme, and design-reference inputs. Review the
+[baseline assessment](BASELINE_ASSESSMENT.md) before relying on automatic
+coverage or sharing artifacts.
 
 ## 1. Set up and check prerequisites
 
@@ -84,8 +83,9 @@ IDs. Raw hierarchy artifacts retain the original IDs.
 The report labels the baseline and candidate apps and records the shared OS
 version when Appium provides it. Results cover the supplied journeys on that
 device and its prepared state. For an SDK migration, record which SDK settings
-each variant was built with from your build pipeline. The command identifies
-apps by their installed IDs and has no SDK metadata check.
+each variant was built with from your build pipeline. The report includes
+available SDK metadata. Use the build records to verify the intended SDK
+settings for each installed variant.
 
 ## 2. Prepare a scripted comparison
 
@@ -131,18 +131,21 @@ loopback URL. Keep that terminal running while using the dashboard. Add
    a verified difference in OS release, build, or patch. For **One app on two
    virtual OS versions**, select two installed OS images or Simulator runtimes
    and enter a local APK or Simulator `.app` path. Both Android images must use
-   the same image variant. You can choose an installed app by name or enter its
-   package or bundle ID.
+   the same image variant. For **One app against Figma designs**, choose one
+   installed app. You can choose an installed app by name or enter its package
+   or bundle ID.
 3. In **Scenario**, choose **Map the baseline app** to capture screens and
-   review the draft, or **Use scenario files** to choose existing JSON. You can
+   review the draft, or **Use scenario files** to choose existing JSON or Excel.
+   In Figma mode, choose a procedure, an approved screen, or the open screen. You can
    map before choosing a candidate. Local paths may be absolute or relative to
    the repository. Review the actions before running them on a test device.
    [Screen mapping and approval](SCREEN_MAPPING.md)
 4. In **Run**, confirm the selected apps, devices, and scenario. Choose
    **Approve scenario and run** for a new map or **Start comparison** for a
-   previously approved map or scenario file. The dashboard checks readiness on
-   the current selection and stops at any setup blocker. Physical comparisons
-   relaunch the preinstalled app while preserving app data.
+   previously approved map or scenario file. Use **Compare with Figma** for
+   design comparisons. Readiness can launch the app to verify setup. The
+   already-open capture checks the foreground directly. Scripted comparisons
+   relaunch preinstalled apps while preserving app data.
 5. Follow the readiness checks and activity log. The dashboard opens **Results**
    when a report is available. Open the HTML or PDF there. Use **Saved results**
    to revisit older reports.
@@ -361,6 +364,9 @@ to open the PNG for that checkpoint.
 For automatic runs, check `coverage.json` and the candidate replay record for
 blockers, limits, failures, and reset evidence on both sides. For market runs,
 also check `device-provenance.json` against the verified app and OS identities.
+For Figma runs, check the design revision, capture dimensions, density when
+overridden, applied masks, and the individual threshold. A mismatch in app
+content can account for a substantial changed-pixel ratio.
 Count skipped, blocked, and failed branches as incomplete. A PASS label or
 exit zero alone cannot support compatibility sign-off on this baseline.
 [Artifact reference](ARTIFACTS.md)

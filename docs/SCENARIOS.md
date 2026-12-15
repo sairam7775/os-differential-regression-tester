@@ -22,6 +22,24 @@ In the dashboard, choose **Scenario → Use scenario files** and add the workboo
 You can also pass its path to the CLI with `--scenario`. Use JSON for scenarios
 that require other action types or different locators per platform.
 
+### Example checkpoint for an appearance procedure
+
+Set the workbook name in B2 to `mini_link_light_mode` and choose `android` in
+B3. A procedure run launches the selected app. Add ordered `tap` rows for
+Settings, Appearance, the light/dark menu, and the Light mode choice. Use
+locators verified on the installed app. Close with the expected capture, for
+example:
+
+| Action | Checkpoint ID | Locator type | Locator ID or value | Figma PNG |
+| --- | --- | --- | --- | --- |
+| `checkpoint` | `light_mode_selected` | `xpath` | `//android.widget.RadioButton[@text='Light mode' and @checked='true']` | `designs/light_mode_selected.png` |
+
+This example locator fits a visible Android radio button that exposes that
+text and checked state. If the dialog closes after selection, reopen it for
+that assertion or use a checkpoint that verifies the resulting Settings page
+and matches its reference. Review and restore any saved preferences changed
+by the procedure. [Test data preparation](TEST_DATA_PREPARATION.md)
+
 ## JSON scenarios
 
 Scenario mode (`run`) uses virtual devices and operator-supplied APK/Simulator

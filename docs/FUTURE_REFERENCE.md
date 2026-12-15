@@ -3,9 +3,11 @@
 ## Objective and current state
 
 Detect OS-caused regressions in an unchanged Android/iOS production build, including
-INSTAX companion apps, without rebuilding or replacing the app. The supplied ZIP
-is imported, the baseline reviewed, and unresolved defects documented. No functional
-fixes or real-device validations are claimed by the comment/documentation update.
+INSTAX companion apps, without rebuilding or replacing the app. The current
+tool also runs named or scripted visual checkpoints against local Figma PNGs.
+Use the current evidence record for emulator coverage, the limited physical
+Android design spot check, and pending paired-market validation.
+[Testing and evidence](DEVELOPER_GUIDE.md#testing-and-evidence)
 
 Start with [developer guide](DEVELOPER_GUIDE.md), [architecture](ARCHITECTURE.md),
 [configuration](CONFIGURATION.md), [artifacts](ARTIFACTS.md), and

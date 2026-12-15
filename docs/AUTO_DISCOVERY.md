@@ -1,5 +1,10 @@
 # Automatic discovery and replay
 
+This guide covers automatic OS comparisons. For the dashboard's reviewable
+screen map, keep-open mode, and approved Figma routes, see
+[Screen mapping and approval](SCREEN_MAPPING.md). Prepare equivalent target
+data and the reset strategy before an automatic run. [Test preparation](TEST_DATA_PREPARATION.md)
+
 Both `auto-run` and `market-run` use `osdiff.crawler`. Policy and limits are
 documented in [configuration](CONFIGURATION.md); persisted graph/trace fields
 are documented in [artifacts](ARTIFACTS.md).

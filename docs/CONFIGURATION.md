@@ -148,6 +148,31 @@ name) or `value` (inline fallback). Pattern matching uses the selected field lab
 The first match wins. A missing/empty value creates a blocker. Duplicate controls,
 failed clears, encoded secrets, and inline-value redaction need stabilization.
 
+## Design comparison options
+
+Design comparison uses the selected installed app, the local procedure or
+approved route, and PNG references. The workbook or manifest defines the
+checkpoints to compare. These per-test choices do not add any keys to
+`config/local-config.json`.
+
+| Input | Meaning |
+| --- | --- |
+| Excel **Figma PNG** (column G) | Optional local filename or path on a `checkpoint` row. Relative paths are resolved beside the workbook. |
+| `--design-manifest` | Local JSON containing the approved revision and the `scenario`, `checkpoint`, `frame`, and `png` for each selected screen. If supplied, its mappings define the reference images. |
+| Manifest `screenshotSize` and `crop` | Expected full screenshot dimensions and the viewport rectangle to compare, in pixels. The PNG must match the crop size exactly. |
+| Manifest `ignoreRegions` | Rectangles in cropped viewport coordinates. For a single PNG, the dashboard exposes top and bottom strips. Design ignore regions may cover at most 25% of the viewport when measured. |
+| Manifest `maxChangedRatio` | Per-frame limit for pixels above the difference threshold. The default is `0.005` (0.5%). The single-PNG workflow exposes the equivalent percentage field. |
+| `--viewport match` / `--density DPI` | Temporarily match the expected full screenshot size on the selected Android device. Density is optional and defaults to the device setting. Available for local Android procedure and named-route runs. |
+| `--current-screen` | Capture the verified foreground screen of the installed app at the current viewport. Use with `--screen-name`, `--reference-png`, and `--design-revision`. |
+| `--approved-map` / `--screen-name` | Select a canonical checkpoint by unique title or ID from an approved map for this app and platform. |
+
+Design mode uses `comparison.pixelThreshold` and
+`comparison.visualBlurRadius` for image measurement. Its frame-specific
+ignore regions and changed-pixel limits apply in place of the global OS
+comparison ignore regions and scoring thresholds. The configured
+`artifactPrivacy.sensitiveRegions` still applies to app screenshots before
+storage. [Figma procedure](USAGE_PROCEDURE.md#compare-an-installed-app-with-figma)
+
 ## Reset policy
 
 | Strategy | Current behavior | Intended allowed use |

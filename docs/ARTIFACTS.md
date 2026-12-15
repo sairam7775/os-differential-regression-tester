@@ -48,8 +48,14 @@ checkpoint. `summary.json` records the design revision and installed target.
 `comparison.json` records the frame name, SHA-256 of the normalized reference,
 viewport, masks, changed-pixel limit, and result. The PDF embeds the combined
 image. These private run folders can contain proprietary design exports.
-Runs with Android viewport matching also record the original and applied
-size and density and whether restoration was verified.
+
+| Evidence | Location or interpretation |
+| --- | --- |
+| Execution inputs | A procedure with Excel PNGs or a manifest, a named route from an approved map, or a verified already-open capture. `runDetails.designReference.navigation` records the selection. |
+| Captures | Design checkpoint evidence is under the platform folder. With viewport matching, a dimension folder such as `720x1280/` groups captures made under that display size. An already-open capture writes a screenshot and execution summary; it does not save a replay route. |
+| Report copies | `report/screen-captures/` holds the normalized reference and app image used for comparison. `report/screen-comparisons/` holds the highlighted and combined PNGs. |
+| Android viewport | `runDetails.designReference.viewports` records requested, original, and applied size/density and whether restoration was verified. |
+| Result scope | A visual PASS means that the selected checkpoints were captured and scored within tolerance. Missing evidence, a size mismatch, or failed procedure execution makes a checkpoint invalid. |
 
 ## Runtime dictionaries (in memory)
 

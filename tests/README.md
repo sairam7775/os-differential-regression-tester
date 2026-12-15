@@ -18,6 +18,10 @@ directories, and fake/mocked drivers/processes; they do not operate real devices
 | `test_market_mode.py` | Version/build/origin/OS/model/environment gates, preinstalled runtimes, metadata parsing |
 | `test_hardening.py` | Deny precedence, truncation, fingerprints, missing ordinals, replay failures, reset, traces, XML/report validity, permissions, timeouts/lock helper |
 | `test_regressions.py` | Empty checkpoints, baseline/candidate execution failure, duplicate hierarchy nodes, HTML escaping, readiness order, path resolution |
+| `test_screen_map.py` | Approval, checkpoint identity, device-input gates, stable capture and keep-open navigation |
+| `test_scenario_file.py` | Excel template, legacy compatibility, approved exports, and workbook PNG references |
+| `test_dashboard.py` | Local request validation, job binding, screen maps, and design navigation |
+| `test_design.py` | Visual outcomes, named and workbook references, viewport grouping, and restoration on failure |
 
 The original Windows/Python 3.14.7 attempt returned exit 1: 14 passing methods,
 one test-method error, two module-discovery errors, and `Ran 17 tests`.
@@ -25,9 +29,10 @@ Pillow (`PIL`) was missing for two modules; the iOS metadata test's partial
 Appium mock failed to supply options imports. Installation was attempted but
 unavailable in this environment. This is not a passing full-suite baseline.
 
-The current suite passed 79 tests, with zero failures, errors, or skips. All
-seven modules also passed independently. The tests use the installed Appium and
-Selenium clients, with scoped mocks for driver and process calls.
+The current suite passed **138 tests**, with zero failures, errors, or skips.
+The tests use installed Appium and Selenium clients, with scoped mocks for
+driver and process calls. Separate Android emulator runs exercised navigation,
+viewport matching and restoration, and Excel-selected Figma references.
 
 See [baseline assessment](../docs/BASELINE_ASSESSMENT.md) for actual evidence and
 [developer guide](../docs/DEVELOPER_GUIDE.md) for compilation/AST/documentation

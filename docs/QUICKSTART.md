@@ -12,6 +12,7 @@ Set `JAVA_HOME` on Windows or Linux. On macOS the tool can resolve an installed
 JDK automatically. Virtual Android also needs SDK command-line tools and an
 emulator. iOS needs macOS/Xcode, installed simulator runtimes for virtual
 testing, or trusted real iPhones with Developer Mode and WDA signing for market mode.
+[Full prerequisites and troubleshooting](PREREQUISITES.md)
 
 Windows:
 
@@ -40,6 +41,9 @@ before setup. The wrappers use this project's `.venv`, not an arbitrary activate
 test credentials, masks, and policy values using [configuration guidance](CONFIGURATION.md).
 Do not commit secrets or personal accounts. The tool does not automatically load
 `.env`; set `TEST_USER_EMAIL`/`TEST_USER_PASSWORD` in the process environment.
+Write down the starting app screen, theme, locale, permissions, sample content,
+and expected checkpoint before the run. Keep those conditions equivalent on the
+targets you compare. [Test data preparation](TEST_DATA_PREPARATION.md)
 
 Paths in JSON resolve relative to that JSON file's directory. Global `--config`
 precedes the subcommand:
@@ -101,7 +105,25 @@ scenario locators; these must be replaced.
 `OLD_API`/`NEW_API` are placeholders. Virtual setup may recreate/wipe named devices
 and install the supplied binary. Do not use it for physical market testing.
 
-## 6. Read the result
+## 6. Compare an installed app with Figma
+
+1. Install the app on a connected phone or a booted virtual device. Prepare the
+   intended test state and export an opaque Figma PNG at the capture size.
+2. Open the dashboard with `./scripts/osdiff.sh dashboard --open`, or the
+   PowerShell wrapper on Windows. Choose **One app against Figma designs** and
+   select the device and app.
+3. Use **Run a JSON or Excel procedure** for a repeatable journey. In the
+   [Excel template](../scenarios/examples/mini_link_settings.xlsx), put the
+   reference image name in **Figma PNG** (column G) on its checkpoint row.
+   With a JSON procedure, supply a manifest. You can also select a named route
+   from an approved map or capture an already-open screen.
+4. For an Android procedure or named route, enable **Match the Android viewport
+   to the Figma reference** when the design requires a different capture size.
+   Choose the density if known. Run and review the PDF or HTML.
+
+[Full Figma procedure](USAGE_PROCEDURE.md#compare-an-installed-app-with-figma)
+
+## 7. Read the result
 
 Inspect report status, provenance, coverage blockers, reset evidence, and actual
 failures together. Partial coverage is INVALID, not a compatibility PASS.
