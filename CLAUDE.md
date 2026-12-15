@@ -1,7 +1,7 @@
 # Claude orientation
 
 Follow [AGENTS.md](AGENTS.md) and the user's current instructions.
-This repository implements OS Differential Regression Tester v0.5.0, with a
+This repository implements UI review v0.5.0, with a
 physical-device market mode and separate virtual-device modes.
 
 Start with [developer guide](docs/DEVELOPER_GUIDE.md), then

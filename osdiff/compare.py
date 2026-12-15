@@ -1,9 +1,8 @@
 """Compare persisted checkpoints and render a local HTML/JSON report.
 
 Inputs are per-device run summaries plus screenshot, hierarchy, and state files.
-INVALID means comparison evidence is insufficient; FAIL means a scored candidate
-regression. Current artifact-loading and baseline-assertion gaps are documented
-in docs/BASELINE_ASSESSMENT.md. See docs/ARTIFACTS.md for persisted field meanings.
+INVALID means comparison evidence is insufficient. FAIL means a candidate
+regression. See docs/ARTIFACTS.md for persisted field meanings.
 """
 
 from __future__ import annotations
@@ -19,12 +18,16 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
+from osdiff import DISPLAY_NAME
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
-from osdiff.pdf_report import write_pdf_report
+from osdiff.pdf_report import design_capture_notes, write_pdf_report
 
 DEFAULT_HIERARCHY_ATTRIBUTES = (
-    "type", "class", "name", "label", "resource-id", "content-desc", "enabled", "clickable",
+    "type", "class", "name", "label", "text", "value", "resource-id", "content-desc", "enabled", "clickable",
 )
+DEFAULT_SEMANTIC_ATTRIBUTES = ("text", "label", "content-desc", "value", "enabled", "checked", "selected")
+DEFAULT_CONTROL_STATES = {"enabled": {"true", "1"}, "checked": {"false", "0"}, "selected": {"false", "0"}}
+SYSTEM_KINDS = {"permission", "camera", "photo_picker", "file_picker"}
 CAPTURES_DIR = "screen-captures"
 COMPARISONS_DIR = "screen-comparisons"
 
@@ -37,12 +40,12 @@ def prepare_report_dir(report_root):
     return root
 
 
-def _load(path, default=None):
-    """Load JSON or return default on any error; malformed evidence is currently hidden."""
+def _load(path):
+    """Return None for unreadable JSON evidence."""
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception:
-        return default
+    except (OSError, ValueError):
+        return None
 
 
 def _normalized_attr(key, value, cfg):
@@ -62,12 +65,14 @@ def _signature_counts(path, cfg):
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
         root = ET.fromstring(raw)
     except Exception as exc:
-        return Counter(), f"{type(exc).__name__}: {exc}"
+        return Counter(), Counter(), type(exc).__name__
 
     keys = cfg.get("hierarchyAttributes", DEFAULT_HIERARCHY_ATTRIBUTES)
     if len(root) == 0 and not any(root.get(key) for key in DEFAULT_HIERARCHY_ATTRIBUTES):
-        return Counter(), "Hierarchy has no captured controls"
+        return Counter(), Counter(), "Hierarchy has no captured controls"
     counts = Counter()
+    semantics = Counter()
+    semantic_keys = cfg.get("semanticAttributes", DEFAULT_SEMANTIC_ATTRIBUTES)
 
     def walk(element, depth=0, parent_kind="ROOT"):
         attrs = [
@@ -79,20 +84,24 @@ def _signature_counts(path, cfg):
         if attrs:
             signature = f"depth={depth}|parent={parent_kind}|tag={element.tag}|" + "|".join(attrs)
             counts[signature] += 1
+        values = tuple((key, _normalized_attr(key, element.attrib[key], cfg))
+                       for key in semantic_keys if element.attrib.get(key) not in (None, "")
+                       and element.attrib[key].lower() not in DEFAULT_CONTROL_STATES.get(key, ()))
+        if values:
+            identity = tuple(_normalized_attr(key, element.get(key, ""), cfg)
+                             for key in ("resource-id", "name", "type", "class"))
+            semantics[identity, values] += 1
         for child in list(element):
             walk(child, depth + 1, kind)
 
     walk(root)
-    return counts, None
+    return counts, semantics, None
 
 
 def hierarchy_result(a, b, cfg):
-    """Return hierarchy validity and a multiset Jaccard difference ratio in the range 0..1.
-    
-    Default signatures omit Android text and iOS value. Empty hierarchy documents
-    are capture failures, even when the screenshots look identical."""
-    aa, error_a = _signature_counts(a, cfg)
-    bb, error_b = _signature_counts(b, cfg)
+    """Compare hierarchy signatures and changes to UI text and control states."""
+    aa, semantic_a, error_a = _signature_counts(a, cfg)
+    bb, semantic_b, error_b = _signature_counts(b, cfg)
     if error_a or error_b:
         return {
             "valid": False,
@@ -100,14 +109,13 @@ def hierarchy_result(a, b, cfg):
             "baselineError": error_a,
             "candidateError": error_b,
         }
-    if not aa and not bb:
-        return {"valid": True, "ratio": 0.0, "baselineError": None, "candidateError": None}
     keys = set(aa) | set(bb)
     intersection = sum(min(aa[key], bb[key]) for key in keys)
     union = sum(max(aa[key], bb[key]) for key in keys)
     return {
         "valid": True,
-        "ratio": 1.0 - (intersection / max(1, union)),
+        "ratio": 1.0 - intersection / union if union else 0.0,
+        "semanticChanged": semantic_a != semantic_b,
         "baselineError": None,
         "candidateError": None,
     }
@@ -138,7 +146,8 @@ def _mask_regions(img, regions):
     return out
 
 
-def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold):
+def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold,
+                            labels):
     """Render the original views and the measured difference mask in a single PNG."""
     difference = ImageOps.grayscale(aligned_candidate).convert("RGB")
     ignored = ImageChops.invert(_mask_regions(Image.new("L", difference.size, 255), regions))
@@ -174,7 +183,6 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
         draw.rectangle((padding + scaled(300), scaled(52), padding + scaled(313), scaled(65)), fill="#536278")
         draw.text((padding + scaled(320), scaled(49)), "Ignored region", fill="#182c43", font=label_font)
 
-    labels = ("Baseline", "Candidate", "Detected differences")
     for index, (panel, label) in enumerate(zip(panels, labels)):
         left = padding + index * (panel_width + padding)
         center = left + panel_width // 2
@@ -186,16 +194,19 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
     private_file(path)
 
 
-def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
+def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_reference=False):
     """Measure blurred pixel changes and write an unblurred highlighted overlay.
     
     Candidate pixels are resized for measurement when dimensions differ; original
     sizes are retained in the result. ignoreRegions affects measurement, whereas
-    artifactPrivacy.sensitiveRegions is applied before screenshot storage."""
+    artifactPrivacy.sensitiveRegions is applied before screenshot storage.
+    Design comparisons require equal dimensions and measure unmasked pixels."""
     with Image.open(base) as baseline, Image.open(cand) as candidate:
         original_a = baseline.convert("RGB")
         original_b = candidate.convert("RGB")
     dimension_changed = original_a.size != original_b.size
+    if design_reference and dimension_changed:
+        raise ValueError("Figma frame and app viewport dimensions differ.")
     resized_b = original_b.resize(original_a.size) if dimension_changed else original_b
 
     regions = cfg.get("ignoreRegions", {}).get(platform, [])
@@ -217,24 +228,30 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
     total = original_a.size[0] * original_a.size[1]
     r, g, blue = diff.split()
     max_channel = ImageChops.lighter(ImageChops.lighter(r, g), blue)
+    if regions:
+        included = _mask_regions(Image.new("L", a.size, 255), regions)
+        if design_reference:
+            total = included.histogram()[255]
+            if total < a.width * a.height * .75:
+                raise ValueError("Ignored regions cover more than 25% of the viewport.")
+        max_channel = ImageChops.multiply(max_channel, included)
     histogram = max_channel.histogram()
     changed = sum(histogram[threshold + 1:])
     means = ImageStat.Stat(diff).mean
     delta = sum(means) / (3 * 255)
 
-    # The display overlay uses the unblurred images so reviewers can see real pixels.
-    display_diff = ImageChops.difference(a, b)
-    mask = display_diff.convert("L").point(lambda value: 255 if value > threshold else 0)
+    changed_mask = max_channel.point(lambda value: 255 if value > threshold else 0)
     overlay = Image.new("RGB", original_a.size, (255, 0, 0))
     result = resized_b.copy()
-    result.paste(overlay, (0, 0), mask=mask.point(lambda value: int(value * 0.45)))
+    result.paste(overlay, (0, 0), mask=changed_mask.point(lambda value: int(value * 0.45)))
     result.save(diff_out)
 
     if comparison_out is not None:
-        changed_mask = max_channel.point(lambda value: 255 if value > threshold else 0)
         _write_comparison_image(
             comparison_out, original_a, original_b, resized_b, changed_mask,
             regions, changed / max(1, total), threshold,
+            ("Figma frame", "App screenshot", "Detected differences") if design_reference
+            else ("Baseline", "Candidate", "Detected differences"),
         )
 
     return {
@@ -247,10 +264,7 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
 
 
 def _behavior(baseline_state, candidate_state, cfg):
-    """Compare baseline-passed assertions and common-prefix action status/timing.
-    
-    Failed baseline assertions and absent trailing candidate actions are not yet
-    invalidated. Action indices are compared without verifying their identity."""
+    """Compare assertion outcomes and recorded actions."""
     out = []
     baseline_assertions = baseline_state.get("assertions", [])
     candidate_assertions = candidate_state.get("assertions", [])
@@ -260,7 +274,7 @@ def _behavior(baseline_state, candidate_state, cfg):
             if index < len(candidate_assertions)
             else {"passed": False, "message": "candidate assertion missing"}
         )
-        if baseline.get("passed") and not candidate.get("passed"):
+        if baseline.get("passed") and (not candidate.get("passed") or baseline.get("type") != candidate.get("type")):
             out.append(
                 {
                     "type": "assertion_regression",
@@ -274,10 +288,11 @@ def _behavior(baseline_state, candidate_state, cfg):
     candidate_actions = candidate_state.get("recentActions", [])
     factor = float(cfg.get("durationRegressionFactor", 1.75))
     extra = float(cfg.get("minimumDurationRegressionSeconds", 1.0))
-    for index in range(min(len(baseline_actions), len(candidate_actions))):
+    for index in range(len(baseline_actions)):
         baseline = baseline_actions[index]
-        candidate = candidate_actions[index]
-        if baseline.get("status") == "passed" and candidate.get("status") == "failed":
+        candidate = candidate_actions[index] if index < len(candidate_actions) else None
+        if (candidate is None or candidate["status"] != "passed"
+                or candidate.get("type") != baseline.get("type")):
             out.append(
                 {
                     "type": "action_failure",
@@ -317,58 +332,107 @@ def _discover(root):
 
 
 def _summary_map(path):
-    """Index run-summary entries by scenario; duplicate names overwrite earlier entries."""
-    data = _load(path, []) or []
-    return {entry.get("scenario"): entry for entry in data if entry.get("scenario")}
+    """Index complete summary records and reject ambiguous execution evidence."""
+    data = _load(path)
+    if not isinstance(data, list) or not data:
+        return None
+    entries = {}
+    for entry in data:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("scenario")
+        if not isinstance(name, str) or not name or name in entries or entry.get("status") not in ("passed", "failed"):
+            return None
+        if (not _valid_actions(entry.get("actions", []))
+                or any(not isinstance(entry.get(key), (str, type(None))) for key in ("error", "captureFailedCheckpoint"))
+                or any(not isinstance(entry.get(key, False), bool) for key in ("setupFailed", "blockedSystemUI"))):
+            return None
+        failures = entry.get("checkpointFailures", {})
+        if not isinstance(failures, dict) or any(
+            not isinstance(failure, dict) or failure.get("kind") not in ("navigation", "evidence")
+            or not isinstance(failure.get("error"), str) or not isinstance(failure.get("trace"), list)
+            for failure in failures.values()
+        ):
+            return None
+        for key in ("checkpointsExpected", "checkpointsCaptured"):
+            values = entry.get(key, [])
+            if (not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values)
+                    or len(set(values)) != len(values)):
+                return None
+        entries[name] = entry
+    return entries
 
 
-def _execution_results(results_root, platform):
+def _valid_actions(actions):
+    return isinstance(actions, list) and all(
+        isinstance(action, dict) and action.get("status") in ("passed", "failed")
+        and isinstance(action.get("durationSeconds", 0), (int, float))
+        and 0 <= action.get("durationSeconds", 0) < float("inf")
+        for action in actions
+    )
+
+
+def _checkpoint_state(folder, platform, scenario, checkpoint):
+    state = _load(folder / "state.json")
+    if (not isinstance(state, dict) or not _valid_actions(state.get("recentActions"))
+            or not isinstance(state.get("assertions"), list)
+            or any(not isinstance(item, dict) or not isinstance(item.get("passed"), bool)
+                   for item in state["assertions"])
+            or any(state.get(key, value) != value for key, value in (
+                ("platform", platform), ("scenario", scenario), ("checkpoint", checkpoint)))):
+        return None
+    return state
+
+
+def _checkpoint_hierarchy(baseline_dir, candidate_dir, baseline_state, candidate_state, cfg):
+    paths = [folder / "source.xml" for folder in (baseline_dir, candidate_dir)]
+    kinds = [state.get("verifiedSystemKind") for state in (baseline_state, candidate_state)]
+    if kinds == [None, None]:
+        return hierarchy_result(*paths, cfg)
+    if not isinstance(kinds[0], str) or kinds[0] not in SYSTEM_KINDS or kinds[0] != kinds[1]:
+        return {"valid": False, "ratio": 0.0}
+    try:
+        roots = [ET.parse(path).getroot() for path in paths]
+    except (ET.ParseError, OSError):
+        return {"valid": False, "ratio": 0.0}
+    verified = all(root.tag == "system-ui" and root.get("kind") == kinds[0] and not len(root)
+                   for root in roots)
+    return {"valid": verified, "ratio": 0.0}
+
+
+def _execution_failed(entry):
+    return (entry["status"] != "passed" or bool(entry.get("setupFailed") or entry.get("captureFailedCheckpoint")
+                                              or entry.get("blockedSystemUI"))
+            or any(action["status"] != "passed" for action in entry.get("actions", [])))
+
+
+def _execution_results(results_root, platform, *, summaries=None):
     """Create execution-level INVALID/FAIL rows from run summaries.
     
-    A baseline failure invalidates the experiment; candidate failure is a regression.
-    Malformed or empty summaries currently need additional fail-closed validation."""
+    A baseline failure or unavailable evidence invalidates the comparison."""
     base_path = Path(results_root) / platform / "baseline" / "run-summary.json"
     cand_path = Path(results_root) / platform / "candidate" / "run-summary.json"
-    baseline = _summary_map(base_path)
-    candidate = _summary_map(cand_path)
+    baseline, candidate = summaries if summaries is not None else (_summary_map(base_path), _summary_map(cand_path))
     output = []
 
-    if not base_path.exists():
-        output.append(
-            {
+    for role, path, entries in (("baseline", base_path, baseline), ("candidate", cand_path, candidate)):
+        if entries is None:
+            condition = "invalid" if path.exists() else "missing"
+            output.append({
                 "platform": platform,
                 "scenario": "__run__",
                 "checkpoint": "__execution__",
                 "comparisonStatus": "INVALID",
                 "riskScore": 100,
                 "severity": "Invalid",
-                "reasons": ["baseline_run_summary_missing"],
+                "reasons": [f"{role}_run_summary_{condition}"],
                 "behaviorRegressions": [],
                 "hierarchyChangeRatio": 0.0,
                 "visual": {},
-                "missingBaseline": True,
-                "missingCandidate": False,
-            }
-        )
-        return output
-
-    if not cand_path.exists():
-        output.append(
-            {
-                "platform": platform,
-                "scenario": "__run__",
-                "checkpoint": "__execution__",
-                "comparisonStatus": "INVALID",
-                "riskScore": 100,
-                "severity": "Invalid",
-                "reasons": ["candidate_run_summary_missing"],
-                "behaviorRegressions": [],
-                "hierarchyChangeRatio": 0.0,
-                "visual": {},
-                "missingBaseline": False,
-                "missingCandidate": True,
-            }
-        )
+                "missingBaseline": role == "baseline",
+                "missingCandidate": role == "candidate",
+            })
+    if output:
         return output
 
     for scenario in sorted(set(baseline) | set(candidate)):
@@ -392,7 +456,7 @@ def _execution_results(results_root, platform):
                 }
             )
             continue
-        if b.get("status") != "passed":
+        if _execution_failed(b):
             capture_failure = b.get("captureFailedCheckpoint")
             reason = "baseline_evidence_unavailable" if capture_failure else "baseline_execution_failed"
             if b.get("blockedSystemUI"):
@@ -438,12 +502,14 @@ def _execution_results(results_root, platform):
                 }
             )
             continue
-        if c.get("status") != "passed":
+        if _execution_failed(c):
             capture_failure = c.get("captureFailedCheckpoint")
             reason = "candidate_evidence_unavailable" if capture_failure else "candidate_execution_failed"
             if c.get("blockedSystemUI"):
                 reason = "candidate_system_ui_blocked"
-            invalid = bool(capture_failure or c.get("blockedSystemUI"))
+            if c.get("setupFailed"):
+                reason = "candidate_session_setup_failed"
+            invalid = bool(capture_failure or c.get("blockedSystemUI") or c.get("setupFailed"))
             output.append(
                 {
                     "platform": platform,
@@ -472,11 +538,17 @@ def _execution_results(results_root, platform):
 def _score(item, cfg):
     """Assign the maximum applicable risk score and reason labels, rather than summing scores."""
     if item["missingCandidate"]:
-        return 98, ["checkpoint_missing_on_new_os"]
+        reasons = ["checkpoint_missing_on_new_os"]
+        if item.get("candidateNavigationFailure"):
+            reasons.append("candidate_navigation_failed")
+        return 98, reasons
     if item["missingBaseline"]:
         return 60, ["baseline_coverage_missing"]
     score = 0
     reasons = []
+    if item.get("candidateNavigationFailure"):
+        score = 98
+        reasons.append("candidate_navigation_failed")
     for behavior in item["behaviorRegressions"]:
         if behavior["type"] in ("assertion_regression", "action_failure"):
             score = max(score, 92)
@@ -508,6 +580,9 @@ def _score(item, cfg):
     ):
         score = max(score, 50)
         reasons.append("ui_hierarchy_change")
+    if item.get("semanticChanged"):
+        score = max(score, 45)
+        reasons.append("ui_semantics_changed")
     return score, sorted(set(reasons))
 
 
@@ -553,12 +628,38 @@ def compare_platform(results_root, platform, cfg, report_root):
     baseline = _discover(results_root / platform / "baseline")
     candidate = _discover(results_root / platform / "candidate")
     captures, capture_failures = _export_captures(results_root, platform, report_root)
-    output = _execution_results(results_root, platform)
+    roles = ("baseline", "candidate")
+    summaries = tuple(_summary_map(results_root / platform / role / "run-summary.json") for role in roles)
+    candidate_issues = {
+        (scenario, checkpoint): failure for scenario, entry in (summaries[1] or {}).items()
+        for checkpoint, failure in entry.get("checkpointFailures", {}).items()
+    }
+    output = _execution_results(results_root, platform, summaries=summaries)
+    for role, entries, discovered in zip(roles, summaries, (baseline, candidate)):
+        if entries is None:
+            continue
+        captured_scenarios = {scenario for scenario, _checkpoint in discovered}
+        for scenario, entry in entries.items():
+            promised = set(entry.get("checkpointsCaptured", []))
+            if not _execution_failed(entry):
+                promised.update(entry.get("checkpointsExpected", []))
+                if scenario not in captured_scenarios and not promised:
+                    capture_failures.setdefault((scenario, "__no_checkpoints__"), ["no_checkpoints_captured"])
+            for checkpoint in promised:
+                key = (scenario, checkpoint)
+                route_failure = (role == "candidate" and checkpoint not in entry.get("checkpointsCaptured", [])
+                                 and candidate_issues.get(key, {}).get("kind") == "navigation")
+                if key not in discovered and not route_failure:
+                    capture_failures.setdefault((scenario, checkpoint), []).append(f"{role}_checkpoint_state_missing")
+        for scenario, checkpoint in discovered:
+            entry = entries.get(scenario)
+            if entry is None or ("checkpointsCaptured" in entry and checkpoint not in entry["checkpointsCaptured"]):
+                capture_failures.setdefault((scenario, checkpoint), []).append(f"{role}_checkpoint_unrecorded")
     for row in output:
         if checkpoint := row.get("captureFailedCheckpoint"):
             capture_failures.setdefault((row["scenario"], checkpoint), []).extend(row["reasons"])
 
-    checkpoint_keys = sorted(set(baseline) | set(candidate) | set(captures) | set(capture_failures))
+    checkpoint_keys = sorted(set(baseline) | set(candidate) | set(captures) | set(capture_failures) | set(candidate_issues))
     if not checkpoint_keys:
         # A successful run with zero checkpoints is not a valid compatibility result.
         if not any(item.get("comparisonStatus") == "INVALID" for item in output):
@@ -595,22 +696,40 @@ def compare_platform(results_root, platform, cfg, report_root):
             "visual": {},
         }
         images = captures.get((scenario, checkpoint), {})
+        failure = candidate_issues.get((scenario, checkpoint))
+        if failure and failure["kind"] == "navigation":
+            item["candidateNavigationFailure"] = True
         evidence_errors = list(capture_failures.get((scenario, checkpoint), []))
+        if any(entries is None for entries in summaries):
+            evidence_errors.append("checkpoint_execution_unverified")
         if images:
             item["images"] = images
+            for role, folder in zip(roles, (baseline_dir, candidate_dir)):
+                if role in images and folder is None:
+                    evidence_errors.append(f"{role}_checkpoint_state_missing")
         if not baseline_dir and not candidate_dir:
             evidence_errors.append("checkpoint_state_missing")
         if baseline_dir and candidate_dir:
-            baseline_state = _load(baseline_dir / "state.json", {}) or {}
-            candidate_state = _load(candidate_dir / "state.json", {}) or {}
-            item["behaviorRegressions"] = _behavior(
-                baseline_state, candidate_state, cfg
-            )
-            hierarchy = hierarchy_result(
-                baseline_dir / "source.xml", candidate_dir / "source.xml", cfg
-            )
+            baseline_state = _checkpoint_state(baseline_dir, platform, scenario, checkpoint)
+            candidate_state = _checkpoint_state(candidate_dir, platform, scenario, checkpoint)
+            if baseline_state is None or candidate_state is None:
+                evidence_errors.append("checkpoint_state_invalid")
+            elif any(not assertion["passed"] for assertion in baseline_state["assertions"]):
+                evidence_errors.append("baseline_checkpoint_assertion_failed")
+            elif any(action["status"] == "failed" for action in baseline_state["recentActions"]):
+                evidence_errors.append("baseline_checkpoint_action_failed")
+            else:
+                item["behaviorRegressions"] = _behavior(baseline_state, candidate_state, cfg)
+                metadata = candidate_state.get("metadata")
+                if (isinstance(metadata, dict) and metadata.get("destinationVerified") is False
+                        and not item.get("candidateNavigationFailure")):
+                    evidence_errors.append("candidate_destination_unverified")
+            hierarchy = _checkpoint_hierarchy(
+                baseline_dir, candidate_dir, baseline_state or {}, candidate_state or {}, cfg)
             item["hierarchyChangeRatio"] = hierarchy["ratio"]
             item["hierarchyValid"] = hierarchy["valid"]
+            if hierarchy.get("semanticChanged"):
+                item["semanticChanged"] = True
             if not hierarchy["valid"]:
                 item["comparisonStatus"] = "INVALID"
                 item["riskScore"] = 100
@@ -646,6 +765,12 @@ def compare_platform(results_root, platform, cfg, report_root):
         if evidence_errors:
             item.update(comparisonStatus="INVALID", riskScore=100, severity="Invalid")
             item.setdefault("reasons", []).extend(evidence_errors)
+        if failure:
+            item["behaviorRegressions"].append({
+                "type": "candidate_navigation_failed" if failure["kind"] == "navigation" else "candidate_evidence_unavailable",
+                "error": failure["error"],
+                "trace": failure["trace"],
+            })
         if item.get("comparisonStatus") != "INVALID":
             score, reasons = _score(item, cfg)
             item["riskScore"] = score
@@ -673,9 +798,7 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
                  installed_apps=None, run_details=None):
     """Write HTML, PDF, and JSON with authoritative overall status.
     
-    INVALID outranks FAIL, then REVIEW, then PASS. Supplied incomplete coverage or
-    invalid provenance overrides scores; an empty results list alone is not validated.
-    The current checkpoint count also includes invalid non-synthetic rows."""
+    INVALID outranks FAIL, then REVIEW, then PASS."""
     report_root = prepare_report_dir(report_root)
     results = sorted(
         results,
@@ -690,12 +813,25 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
     rows = []
     details = []
     title = "OS Differential Regression Report"
+    design = (run_details or {}).get("designReference")
     baseline_label, candidate_label = "Old stable OS", "New OS"
     scope = (
         "<p>Compared the same app journeys on the old stable OS and the new OS. "
         "Functional differences are weighted more heavily than visual changes.</p>"
     )
-    if installed_apps:
+    if design:
+        title = "Figma Design Comparison"
+        baseline_label, candidate_label = "Figma frame", "App screenshot"
+        target = next(iter(run_details.get("targets", [])), {})
+        scope = (
+            f"<p><b>Design revision:</b> {_e(design['revision'])}<br>"
+            f"<b>App:</b> {_e(target.get('appId', ''))}<br>"
+            f"<b>Device and OS:</b> {_e(target.get('model') or 'Model unavailable')} · "
+            f"{_e(target.get('osVersion') or 'Version unavailable')}<br>"
+            "Results cover the mapped visual checkpoints.</p>"
+        )
+        scope += "".join(f"<p>{_e(note)}</p>" for note in design_capture_notes(design))
+    elif installed_apps:
         title = "Same-Device App Comparison"
         baseline_label = f"Baseline · {installed_apps['baselineAppId']}"
         candidate_label = f"Candidate · {installed_apps['candidateAppId']}"
@@ -736,18 +872,25 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
             if images.get("comparison"):
                 panels += f"<p><a href='{_image_href(images['comparison'])}'>Open combined comparison image</a></p>"
         visual_result = result.get("visual", {})
-        behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
+        if design:
+            ratio = visual_result.get("changedPixelRatio")
+            metrics = "" if ratio is None else f"<p><b>Changed pixels:</b> {ratio:.2%}</p>"
+            execution = ""
+        else:
+            metrics = (
+                f"<p><b>Changed pixels:</b> {visual_result.get('changedPixelRatio',0):.2%} &nbsp; "
+                f"<b>Mean difference:</b> {visual_result.get('meanDifference',0):.3%} &nbsp; "
+                f"<b>UI hierarchy change:</b> {result.get('hierarchyChangeRatio',0):.2%}</p>"
+            )
+            behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
+            execution = f"<h3>Behavior / execution differences</h3><pre>{behavior_json}</pre>"
         details.append(
             f"<section id='d{index}'><h2>{_e(result['platform'])} · "
             f"{_e(result['scenario'])} · {_e(result['checkpoint'])}</h2>"
             f"<p><b>Status:</b> {_e(result.get('comparisonStatus',''))} &nbsp; "
             f"<b>Risk:</b> {result['riskScore']} ({_e(result['severity'])}) &nbsp; "
             f"<b>Reason:</b> {_e(reason)}</p>"
-            f"<p><b>Changed pixels:</b> {visual_result.get('changedPixelRatio',0):.2%} &nbsp; "
-            f"<b>Mean difference:</b> {visual_result.get('meanDifference',0):.3%} &nbsp; "
-            f"<b>UI hierarchy change:</b> {result.get('hierarchyChangeRatio',0):.2%}</p>"
-            f"{panels}<h3>Behavior / execution differences</h3>"
-            f"<pre>{behavior_json}</pre></section>"
+            f"{metrics}{panels}{execution}</section>"
         )
 
     css = """body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:28px;line-height:1.45}
@@ -770,15 +913,18 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
     )
     provenance_invalid = bool(provenance) and not bool((provenance.get("validation") or {}).get("valid"))
     invalid = checkpoint_invalid + int(coverage_invalid) + int(provenance_invalid)
+    if not invalid and not results:
+        invalid = 1
     overall_status = "INVALID" if invalid else ("FAIL" if high else ("REVIEW" if review else "PASS"))
+    total_checkpoints = sum(not result["checkpoint"].startswith("__") for result in results)
     valid_checkpoints = sum(
         1
         for result in results
-        if not result["checkpoint"].startswith("__")
+        if not result["checkpoint"].startswith("__") and result.get("comparisonStatus") != "INVALID"
     )
     invalid_detail = (
         "One or more scenario or capture prerequisites failed."
-        if installed_apps else
+        if installed_apps or design else
         "One or more provenance, baseline, execution, hierarchy, or automatic-coverage prerequisites failed. "
         "Do not interpret this run as an OS compatibility PASS."
     )
@@ -804,7 +950,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
                 f"<b>OS:</b> {_e(item.get('osVersion',''))}"
                 + (f" / API {_e(item.get('apiLevel'))}" if item.get('apiLevel') else "")
                 + f"<br><b>App ID:</b> {_e(item.get('appId',''))}<br>"
-                f"<b>Market app:</b> {_e(app_v)} (build {_e(app_b)})<br>"
+                f"<b>Market app at preflight:</b> {_e(app_v)} (build {_e(app_b)})<br>"
                 f"<b>Market origin:</b> {_e(market)}<br>"
                 f"<b>Verification:</b> {_e(item.get('marketOriginMethod',''))}<br>"
                 f"<b>Tool installed/replaced app:</b> {_e(item.get('toolInstalledApp', False))}</p>"
@@ -817,7 +963,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "<p>This mode uses applications already installed on physical devices. "
             "The tool does not sideload or replace the app under test.</p>"
             f"<p><b>Provenance gate:</b> {_e(validation_text)}"
-            f" &nbsp; <b>Exact version/build match:</b> {_e(validation.get('sameAppVersionAndBuild', False))}</p>"
+            f" &nbsp; <b>Preflight version/build match:</b> {_e(validation.get('sameAppVersionAndBuild', False))}</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
 
@@ -853,6 +999,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "as proof that every hidden server- or feature-flag-driven state exists in the graph.</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
+    title = f"{DISPLAY_NAME} — {title}"
     body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
 <style>{css}</style></head><body><h1>{_e(project_name)} — {title}</h1>
 {banner}
@@ -868,6 +1015,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
     summary = {
         "overallStatus": overall_status,
         "checkpoints": valid_checkpoints,
+        "totalCheckpoints": total_checkpoints,
         "highRisk": high,
         "review": review,
         "invalid": invalid,

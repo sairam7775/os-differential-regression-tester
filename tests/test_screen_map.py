@@ -3,12 +3,13 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 from xml.etree import ElementTree as ET
 
 from PIL import Image
+from selenium.common.exceptions import NoAlertPresentException
 
-from osdiff import runner, screen_map
+from osdiff import live_screen_map, runner, screen_map
 
 
 class AndroidApp:
@@ -143,6 +144,92 @@ class ScreenMapTests(unittest.TestCase):
     def map(self, driver, **limits):
         return screen_map.crawl(driver, "android", driver.app_id, self.root, {**self.cfg, **limits},
                                 progress=lambda _message: None)
+
+    def test_crawl_recaptures_launch_screen_after_late_content_settles(self):
+        class LateHome(AndroidApp):
+            settled = False
+
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "home" and not self.settled:
+                    return xml.replace('text="Home"', 'text="Loading Home"')
+                return xml
+
+            def save_screenshot(self, path):
+                if self.screen == "home":
+                    self.settled = True
+                return super().save_screenshot(path)
+
+        graph = self.map(LateHome())
+        self.assertIsNone(graph["error"])
+        self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+
+    def test_keep_open_follows_back_controls_without_app_relaunch(self):
+        driver = AndroidApp()
+        with patch.object(driver, "terminate_app") as close, patch.object(driver, "activate_app") as launch:
+            graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                                 (), (), lambda _: None, None).run()
+        self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings", "Help"})
+        self.assertEqual(driver.clicked, ["Settings", "Back", "Help", "Back"])
+        close.assert_not_called()
+        launch.assert_not_called()
+        self.assertIsNone(graph["stopReason"])
+        self.assertFalse(graph["replayVerified"])
+        draft = screen_map.draft_scenario("keep-open", graph)
+        self.assertEqual(draft["steps"], [])
+        with self.assertRaisesRegex(ValueError, "cannot be replayed"):
+            screen_map.validate_review(draft)
+
+    def test_keep_open_stops_at_unverified_return_without_tapping_another_path(self):
+        class NoReturn(AndroidApp):
+            @property
+            def page_source(self):
+                xml = super().page_source
+                return xml.replace('clickable="true"', 'clickable="false"') if self.screen == "settings" else xml
+
+        driver = NoReturn()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertEqual(driver.clicked, ["Settings"])
+        self.assertIn("previous screen", graph["stopReason"])
+        self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings"})
+
+    def test_keep_open_recaptures_a_late_loading_destination_without_tapping_again(self):
+        class LateContent(AndroidApp):
+            settled = False
+
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "settings" and not self.settled:
+                    return xml.replace('text="Settings"', 'text="Loading"')
+                return xml
+
+            def save_screenshot(self, path):
+                if self.screen == "settings":
+                    self.settled = True
+                return super().save_screenshot(path)
+
+        driver = LateContent()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
+        self.assertEqual(driver.clicked, ["Settings", "Back", "Help", "Back"])
+        self.assertIsNone(graph["stopReason"])
+
+    def test_keep_open_ios_only_scopes_wda_to_a_foreground_app(self):
+        driver = Mock()
+        driver.query_app_state.side_effect = [4, 3]
+        driver.execute_script.return_value = {"bundleId": "com.apple.springboard"}
+        with patch.object(type(driver.switch_to), "alert", new_callable=PropertyMock, create=True,
+                          side_effect=NoAlertPresentException()):
+            mapper = live_screen_map.OpenScreenMap(driver, "ios", "example.ios", self.root, self.cfg,
+                                                  (), (), lambda _: None, None)
+            mapper._verify_foreground()
+        driver.update_settings.assert_called_once_with({"defaultActiveApplication": "example.ios"})
+        with self.assertRaisesRegex(screen_map.MappingBlocked, "foreground"):
+            mapper._verify_foreground()
 
     def test_crawl_records_destinations_cycles_clickables_and_unverified_controls(self):
         driver = AndroidApp()
@@ -427,6 +514,18 @@ class ScreenMapTests(unittest.TestCase):
         scenario["steps"][0]["type"] = "tap"
         with self.assertRaisesRegex(ValueError, "approval"):
             screen_map.validate_review(scenario)
+
+    def test_replay_allows_reviewed_app_dialog_and_stops_at_permission_surface(self):
+        mapping = {"appId": "example.app", "screens": [
+            {"id": "choice", "match": {"fingerprint": "fixture", "markers": []}},
+        ]}
+        playback = screen_map.Playback(Mock(), "android", {"udid": "fixture"}, None, {"screenMap": mapping})
+        observed = screen_map.Snapshot("fixture", {}, (), [], False, {}, {}, "Choose a test option.", "region")
+        with patch.object(screen_map, "snapshot", return_value=observed):
+            self.assertIs(playback.require_screen("choice"), observed)
+            observed.user_gate = "permission"
+            with self.assertRaises(screen_map.MappingBlocked):
+                playback.require_screen("choice")
 
     def test_permission_window_blocks_controls_and_live_external_app_stops_replay(self):
         class WithOverlay(AndroidApp):

@@ -1,17 +1,21 @@
-# OS Differential Regression Tester — v0.5.0
+# UI review — v0.5.0
 
-Compare one mobile application version/build on baseline and candidate OS
-identities, using Appium to collect screenshots, native hierarchy, action traces,
-and timing evidence. The preferred production workflow uses the same
-market-installed app on two physical devices; developers do not rebuild that app.
+Use Appium to compare a mobile app across OS versions, compare two installed
+app variants, or check an installed app against approved Figma PNGs. The tool
+collects screenshots, native hierarchy, and action evidence and writes local
+HTML and PDF reports. The physical OS comparison uses the same market-installed
+app build on both phones.
 
 ## Current development status
 
-The review fixes were verified with synthetic artifacts and mocked devices.
-Physical-device release validation is pending. The [baseline assessment](docs/BASELINE_ASSESSMENT.md)
-records historical results, fixes, and remaining validity and privacy gaps.
+The automated suite and fixture runs cover the dashboard, screen mapping,
+and Figma workflows. A limited Mini Link+ top-screen check exercised the
+physical Android capture and display override. Full physical market-run
+release validation remains pending. [Validation scope](docs/DEVELOPER_GUIDE.md#testing-and-evidence) · [Baseline assessment](docs/BASELINE_ASSESSMENT.md)
 
 ## Choose a mode
+
+![UI review Test type screen with installed-app, store-app, virtual OS, and Figma comparison choices](docs/images/dashboard-test-types.png)
 
 | Command | Devices | App source | Execution |
 | --- | --- | --- | --- |
@@ -19,12 +23,17 @@ records historical results, fixes, and remaining validity and privacy gaps.
 | `auto-run` | Android emulators or iOS simulators | Operator-supplied APK or Simulator `.app` | Baseline discovery, candidate path replay |
 | `run` | Android emulators or iOS simulators | Configured APK or Simulator `.app` | Explicit scenario steps/checkpoints |
 | `compare-installed` | One Android or iOS device | Two apps already installed under distinct IDs | Same explicit scenarios for both apps |
+| `compare-design` | One Android or iOS device | One installed app and approved Figma PNG exports | Compare mapped scenario screenshots against the selected design revision |
 
 Virtual modes use the same configured binary path on both targets; they do not
 independently inspect installed version/build metadata as market mode does.
 Both virtual modes require a verified difference between the booted OS targets.
 iOS execution requires macOS and Xcode. `doctor`, `list-targets`,
 `list-real-devices`, and `open-report` are supporting commands.
+
+For example, use `market-run` to compare the same store build across two
+verified Android security patches. Use `compare-design` to check one installed
+app's Settings screen against an approved PNG.
 
 ## Local dashboard
 
@@ -35,19 +44,27 @@ Start the dashboard from the repository root.
 ```
 
 Follow **Test type**, **Apps and devices**, **Scenario**, **Run**, and **Results**.
-Choose **Android** or **iOS** and compare two installed apps on the same device,
-one app across two virtual OS versions, or the same store build on two phones
-with different OS identities. Select installed apps by name or enter their IDs.
-Map and review baseline screens or choose existing scenario files. The dashboard
-checks readiness before running the scenario and opens the results when it finishes.
+Choose **Android** or **iOS** and select the comparison that fits your inputs.
+Select installed apps by name or enter their IDs. Use a reviewed map, a procedure
+file, or an already-open screen where the workflow supports it. The dashboard
+checks readiness and opens the results when the run finishes.
 The server listens on `127.0.0.1:8765` by default.
 Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
 [Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard) · [Screen mapping and approval](docs/SCREEN_MAPPING.md)
 
+Choose **One app against Figma designs** to compare scenario screenshots with
+local design exports and save a highlighted image and PDF. Set the **Figma PNG**
+column in Excel, use a JSON manifest, or pair a single PNG with a named route
+or an open screen. Local Android procedures and named routes can match the
+design viewport and restore the previous display settings after capturing. See the
+[Figma comparison procedure](docs/USAGE_PROCEDURE.md#compare-an-installed-app-with-figma).
+
 ## Install and run locally
 
-Follow the [usage procedure](docs/USAGE_PROCEDURE.md) for setup, a first scripted
-comparison, command templates, and report review.
+Start with [prerequisites](docs/PREREQUISITES.md) and
+[test data preparation](docs/TEST_DATA_PREPARATION.md). The
+[usage procedure](docs/USAGE_PROCEDURE.md) covers the dashboard, command
+templates, and report review.
 
 Prerequisites: Python 3.10+, Node `^20.19.0 || ^22.12.0 || >=24`, npm 10+,
 Java/`JAVA_HOME` and Android platform-tools for Android, or macOS/Xcode/signing
@@ -96,8 +113,7 @@ for Android locator substitution, iOS usage, and report scope.
 
 Install the exact same market version/build on both dedicated devices, disable
 automatic app updates, align comparable environment settings, and use test accounts.
-After reviewing the [known safety defects](docs/BASELINE_ASSESSMENT.md), a configured
-Android command has this form:
+After preparing both devices, run the Android comparison with this command:
 
 ```bash
 ./scripts/osdiff.sh market-run \
@@ -114,10 +130,10 @@ For iOS on macOS:
   --ios-app-store-confirmed --open
 ```
 
-These are command templates, not evidence that the baseline is safe or validated.
-All identifiers are placeholders. Market runtimes omit the Appium `app`
-capability. Android normally clears only app data/permissions between paths;
-it preserves the installed binary. iOS store origin requires operator attestation.
+The device IDs are placeholders. Android normally clears app data and permissions
+between paths while preserving the installed binary. iOS store origin requires
+operator attestation. The tool rechecks each target's installed version and build
+after capture.
 See [market-mode details](docs/REAL_DEVICE_MARKET_MODE.md).
 
 ## Reset, safety, and coverage
@@ -128,11 +144,12 @@ and must preserve the store binary. Simulator reinstall is a virtual-mode operat
 
 Baseline discovery records blockers, failures, truncation, and exhausted limits.
 `PARTIAL` automatic coverage makes the report `INVALID`. Complete coverage
-requires baseline exploration, candidate replay of every retained path, usable
+requires verified candidate destinations for every retained baseline path, usable
 test inputs, and deterministic reset evidence on both targets.
 
 Safe mode checks the live control's identity, visibility, enabled state, and deny
-policy before clicking. An unverified target leaves the path incomplete.
+policy before clicking. It stops at external apps or system prompts. An
+unverified target leaves the path incomplete.
 Pairing, Bluetooth connections, printing/reprinting, firmware, purchases, and
 destructive actions are excluded from automatic safe-mode operation. Review the
 actions in explicit scenarios before running them.
@@ -144,13 +161,15 @@ actions in explicit scenarios before running them.
 | `0` | Reported PASS/REVIEW with no reported High/Critical regression |
 | `1` | Setup/configuration/tool exception |
 | `2` | Reported candidate High/Critical regression |
-| `3` | INVALID comparison or incomplete automatic coverage |
+| `3` | INVALID comparison or incomplete requested coverage, including skipped platforms |
 | `130` | Cancelled |
 
 The intended compatibility sign-off also requires valid baseline evidence, exact
 app version/build, verified OS difference, complete explored scope, valid artifacts,
 and deterministic reset on both devices. Known baseline gaps mean exit zero alone
 is not sufficient evidence. Overall report precedence is INVALID, FAIL, REVIEW, PASS.
+In Figma mode, the verdict applies to the visual checkpoints against the supplied
+references and tolerance. It does not establish OS compatibility.
 
 ```text
 runs/<local-timestamp>-<token>[-mode]/
@@ -168,11 +187,10 @@ runs/<local-timestamp>-<token>[-mode]/
     device-provenance.json # market mode
 ```
 
-Artifacts are local. POSIX permissions are applied best-effort; Windows ACLs are
-not configured. Screenshot masking is opt-in. Provenance masks/hashes primary
-device IDs, but errors and traces need further sanitization; current XML redaction
-can corrupt syntax. Use dedicated non-personal data and preserve artifact privacy.
-Retention is disabled by default; positive `retentionDays` deletes old run folders.
+Artifacts are local. Screenshot masking is opt-in. Checkpoint XML and trace
+redaction use configured test values, and provenance masks primary device IDs.
+Use dedicated non-personal test data. A positive `retentionDays` removes old run
+folders while preserving approved maps and active comparison inputs.
 The CLI uses an operating-system file lock to prevent concurrent runs from the
 same checkout.
 
@@ -191,6 +209,6 @@ Agent instructions are in [AGENTS.md](AGENTS.md); Claude-specific orientation is
 
 ## Credits
 
-sairam7775 created the OS Differential Regression Tester. OpenAI Codex assisted
+sairam7775 created UI review. OpenAI Codex assisted
 with screen mapping, scenario review, and verification.
 [Creator’s GitHub profile](https://github.com/sairam7775)

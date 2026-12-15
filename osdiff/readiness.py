@@ -196,7 +196,9 @@ def _installed_targets(args):
     app_ids = args.app_id or []
     if not app_ids or any(not APP_ID.fullmatch(app) for app in app_ids):
         raise Blocked("App selection", "Enter a valid package or bundle ID for each app.")
-    if args.mode == "compare-installed":
+    if args.mode in {"compare-installed", "compare-design"}:
+        if args.mode == "compare-design" and len(app_ids) != 1:
+            raise Blocked("App selection", "Choose one installed app for the design comparison.")
         if not args.device:
             raise Blocked("Device selection", "Choose a device with the app installed.")
         return [("Selected device", args.device, tuple(dict.fromkeys(app_ids)))]

@@ -51,6 +51,52 @@ class DashboardTests(unittest.TestCase):
         (self.root / "sample.apk").touch()
         (self.root / "Sample.app").mkdir()
 
+    def test_android_inventory_reports_unusable_connections_without_ids(self):
+        with (
+            patch.object(dashboard.devices, "adb_path", return_value="adb"),
+            patch.object(dashboard, "_ios_inventory", return_value=AVAILABLE["ios"]),
+            patch.object(dashboard, "_optional_command", side_effect=[
+                "List of devices attached\nprivate-offline\toffline\nprivate-unauthorized\tunauthorized\nready\tdevice",
+                "[ro.product.model]: [Test phone]",
+            ]) as command,
+        ):
+            android = dashboard.inventory(self.root)["android"]
+        self.assertEqual(android["connectionIssues"], {"offline": 1, "unauthorized": 1})
+        self.assertEqual([device["id"] for device in android["devices"]], ["ready"])
+        self.assertNotIn("private-", json.dumps(android))
+        command.assert_called_with(["adb", "-s", "ready", "shell", "getprop"])
+
+    def test_design_job_uses_one_installed_app_and_a_local_manifest(self):
+        Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
+        (self.root / "design.json").write_text(json.dumps({
+            "version": 1, "revision": "Approved v1",
+            "frames": [{"scenario": "flow", "checkpoint": "home", "frame": "Home", "png": "home.png"}],
+        }))
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "scenarios": ["flow.json"], "designManifest": "design.json"}
+        _, args, identifiers = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(args, ["compare-design", "--platform", "android", "--scenario", str((self.root / "flow.json").resolve()),
+                                "--device", "test-a", "--app-id", "example.app", "--design-manifest",
+                                str((self.root / "design.json").resolve())])
+        self.assertEqual(identifiers, ["test-a"])
+        self.assertEqual(dashboard.build_readiness_job(spec, AVAILABLE, self.cfg, self.root)[0],
+                         ["check-readiness", "--mode", "compare-design", "--platform", "android",
+                          "--device", "test-a", "--app-id", "example.app"])
+
+    def test_current_screen_design_job_bypasses_launching_readiness(self):
+        Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "designNavigation": "current",
+                "designScreenName": "Home", "designPng": "home.png", "designRevision": "Mock v1"}
+        board = dashboard.Dashboard(self.root, Path("config.json"))
+        with patch.object(dashboard, "inventory", return_value=AVAILABLE), patch.object(board, "_begin") as begin:
+            board.start(spec)
+        _, phase, _, _, (_, command, readiness, _) = begin.call_args.args
+        self.assertEqual(phase, "comparison")
+        self.assertIn("--current-screen", command)
+        self.assertNotIn("--scenario", command)
+        self.assertIsNone(readiness)
+
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
             "mode": "run", "platform": "android", "scenarios": ["flow.json"],
@@ -139,6 +185,14 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("mappingInput", workspace.job)
         with self.assertRaisesRegex(ValueError, "no matching"):
             workspace.respond_to_mapping({"promptId": "active", "decision": "skip"})
+
+    def test_keep_open_mapping_passes_the_flag_for_an_installed_baseline(self):
+        spec = {"mode": "compare-installed", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.baseline", "keepOpen": True}
+        _, args, _, _ = dashboard.build_mapping_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertIn("--keep-open", args)
+        with self.assertRaisesRegex(ValueError, "installed baseline"):
+            dashboard.build_mapping_job({**spec, "mode": "run"}, AVAILABLE, self.cfg, self.root)
 
     def test_only_reviewed_snapshot_reaches_comparison(self):
         workspace = dashboard.Dashboard(self.root, "config.json")
@@ -254,24 +308,35 @@ class DashboardTests(unittest.TestCase):
             patch.object(sys, "argv", argv),
             patch.object(cli, "start_appium"),
             patch.object(cli, "stop_appium"),
-            patch.object(market, "probe_android_market_device", side_effect=targets) as probe,
+            patch.object(market, "probe_android_market_device", side_effect=[
+                *targets, targets[0], targets[1], *targets, targets[0], {**targets[1], "appBuild": "2"},
+            ]) as probe,
             patch.object(installed.webdriver, "Remote", side_effect=[Driver(), Driver()]) as remote,
             patch.object(crawler, "crawl_baseline") as crawler_start,
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(cli.main(), 0)
-        self.assertEqual([call.kwargs["app_activity"] for call in probe.call_args_list], [".ScenarioEntry"] * 2)
-        self.assertEqual(launches, [("mobile: startActivity", "example.market/.ScenarioEntry")] * 2)
-        self.assertEqual(remote.call_count, 2)
+            report = next(self.root.glob("runs/*/report"))
+            validation = json.loads((report / "device-provenance.json").read_text())["validation"]
+            self.assertTrue(all(facts["verified"] for facts in validation["postCaptureIdentity"].values()))
+            remote.side_effect = [Driver(), Driver()]
+            self.assertEqual(cli.main(), 3)
+        self.assertEqual([call.kwargs["app_activity"] for call in probe.call_args_list], [".ScenarioEntry"] * 8)
+        self.assertEqual([call.args[0] for call in probe.call_args_list], ["test-a", "test-b", "test-a", "test-b"] * 2)
+        self.assertEqual(launches, [("mobile: startActivity", "example.market/.ScenarioEntry")] * 4)
+        self.assertEqual(remote.call_count, 4)
         for call in remote.call_args_list:
             caps = call.kwargs["options"].to_capabilities()
             self.assertTrue(caps["appium:noReset"])
             self.assertNotIn("appium:app", caps)
         crawler_start.assert_not_called()
-        report = next(self.root.glob("runs/*/report"))
         self.assertTrue((report / "test-details.pdf").is_file())
         self.assertFalse((report / "coverage.json").exists())
+        failed_report, = set(self.root.glob("runs/*/report")) - {report}
+        validation = json.loads((failed_report / "device-provenance.json").read_text())["validation"]
+        self.assertIn("candidate_post_capture_identity_unverified", validation["errors"])
+        self.assertEqual(json.loads((failed_report / "summary.json").read_text())["overallStatus"], "INVALID")
 
     def test_checks_one_installed_app_without_scenarios(self):
         spec = {

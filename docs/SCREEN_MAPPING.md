@@ -29,6 +29,12 @@ approved file in a compatible comparison. An edit to its scenario content
 invalidates the approval. Generated files and screenshots belong in local run
 folders.
 
+![Screen map review for a synthetic Android fixture, with the captured screen, navigation path, and control outcome](images/dashboard-map-review.png)
+
+The fixture map contains Home and Settings. The route into Settings was
+captured, while a return attempt remained blocked. Review the outcome of each
+control before deciding which journeys to reuse.
+
 ## Download or reuse a map in Excel
 
 In **Scenario**, open the map review and select **Download Excel** to see the
@@ -47,6 +53,45 @@ new navigation steps in a separate explicit JSON or Excel scenario.
 Under **Use scenario files**, select the approved workbook on its own or add
 it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
 at once, or enter one local path per line. The path list sets execution order.
+
+## Reuse a named screen in Figma comparison
+
+```mermaid
+flowchart LR
+    Map["Map from launch"] --> Review["Review the Settings route"]
+    Review --> Approve["Approve for export"]
+    Approve --> Name["Select Settings in Figma mode"]
+    Name --> PNG["Pair the reference PNG and run"]
+```
+
+1. Create a regular map from launch for the app and platform you plan to test.
+   Review the route and use **Approve for export**.
+2. Switch to **One app against Figma designs** and select that installed app.
+   In **Scenario**, choose **Choose a screen from an approved map** and select
+   **Find approved screens**.
+3. Select the screen name and route, then enter the PNG path and design
+   revision. The tool replays the approved path and verifies the target.
+
+If the map missed the screen, write a [JSON or Excel procedure](SCENARIOS.md)
+that opens it, or prepare the page by hand and use **Capture the screen already
+open**. For a printer-specific screen, confirm the intended model/profile
+and whether it survives relaunch. [Test data preparation](TEST_DATA_PREPARATION.md)
+
+## Keep the baseline app open
+
+For an installed baseline, open the app on the device before starting. In
+**Scenario → Map the baseline app**, select **Keep the baseline app open during
+mapping**. The mapper starts at the current screen and checks each return using
+an available Back or Close control, or the opposite swipe in the same pager.
+If it cannot verify the previous screen, return there on the device when prompted.
+If the return remains unverified, the mapper saves the screens already observed.
+To skip an in-app decision, dismiss the prompt and return to the previous screen
+on the device before choosing **Skip this route**. Mapping resumes after it
+verifies that screen. The skipped route remains a coverage gap.
+
+Keep-open maps and their Excel exports are for review. Clear the option and
+map again when you need a scenario with verified routes from launch. For the
+CLI, pass `--keep-open` with `map-screens --device`.
 
 ## What the map can find
 

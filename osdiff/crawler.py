@@ -15,15 +15,15 @@ import re
 import shutil
 import subprocess
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from appium import webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 
-from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_values, write_json, write_text
-from osdiff.runner import _options
+from osdiff.fsutil import private_dir, redact_data, redact_xml, write_json, write_text
+from osdiff.runner import _options, _save_verified_screenshot
 
 DEFAULT_ANDROID_SYSTEM_PACKAGES = {
     "com.android.permissioncontroller",
@@ -48,9 +48,15 @@ CONTROL_ATTRIBUTES = {
     "ios": ("name", "label", "value", "type"),
 }
 REQUIRED_DENIES = (
-    r"\b(?:pair(?:ing)?|connect(?:ing|ion)?|bluetooth|(?:re)?print(?:ing)?|firmware)\b",
-    r"\b(?:buy|purchase|pay|delete|erase|remove|uninstall|reset)\b",
+    r"\b(?:(?:un|re)?pair(?:ing)?|(?:dis|re)?connect(?:ing|ion)?|bluetooth|(?:re)?print(?:er|ing)?|firmware)\b",
+    r"\b(?:buy|purchase|pay(?:ment)?|subscribe|checkout|check out|upgrade|transfer|delete|erase|remove|uninstall|reset)\b",
 )
+UNSUPPORTED_CONTAINERS = ("viewpager", "horizontalscrollview", "webview", "surfaceview", "textureview",
+                          "xcuielementtypepageindicator")
+
+
+class CrawlNavigationError(RuntimeError):
+    """A verified app screen lacks an expected control or leads to another known screen."""
 
 
 def _truthy(value):
@@ -114,6 +120,12 @@ def _is_input(platform, attrs):
     if platform == "android":
         return "EditText" in attrs.get("class", "") or _truthy(attrs.get("editable"))
     return attrs.get("type") in {"XCUIElementTypeTextField", "XCUIElementTypeSecureTextField"}
+
+
+def _is_secure_input(platform, attrs):
+    if platform == "android":
+        return _truthy(attrs.get("password"))
+    return attrs.get("type") == "XCUIElementTypeSecureTextField"
 
 
 def _is_scrollable(platform, attrs):
@@ -240,12 +252,33 @@ def _normalize_for_fingerprint(source, cfg):
 def state_fingerprint(source, cfg, context=None):
     """Hash normalized UI plus supplied foreground context into a 16-character state key.
     
-    Transient iOS pid is currently included by callers, so relaunches can generate
-    new keys for the same screen. This is a discovery identity, not a safety proof."""
+    Device process IDs can change on every relaunch and are excluded."""
     normalized = _normalize_for_fingerprint(source, cfg)
-    if context:
-        normalized += "\n@context:" + "|".join(f"{k}={context[k]}" for k in sorted(context) if context[k])
+    foreground = {key: value for key, value in (context or {}).items() if key != "pid" and value}
+    if foreground:
+        normalized += "\n@context:" + "|".join(f"{key}={foreground[key]}" for key in sorted(foreground))
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def _screen_markers(source, platform, cfg):
+    """Hash stable native screen labels and IDs without retaining screen text."""
+    root = _xml_root(source)
+    markers = set()
+    if root is None:
+        return markers
+    patterns = [re.compile(pattern) for pattern in cfg.get("fingerprintIgnorePatterns", [])]
+    keys = ("resource-id", "content-desc", "text") if platform == "android" else ("name", "label")
+    for node in root.iter():
+        if _is_input(platform, node.attrib):
+            continue
+        values = [str(node.get(key) or "").strip() for key in keys]
+        if not any(values):
+            continue
+        marker = "\0".join(values)
+        for pattern in patterns:
+            marker = pattern.sub("<dynamic>", marker)
+        markers.add(hashlib.sha256(marker.encode()).hexdigest())
+    return markers
 
 
 def discover_actions(source, platform, cfg):
@@ -259,6 +292,12 @@ def discover_actions(source, platform, cfg):
     has_scrollable = False
     for node in root.iter():
         attrs = node.attrib
+        control_type = (attrs.get("class") or attrs.get("type") or "").lower()
+        if any(kind in control_type for kind in UNSUPPORTED_CONTAINERS):
+            blocked.append({"label": "(container)", "reason": "unsupported_container"})
+        elif _is_scrollable(platform, attrs) and control_type not in {"android.widget.scrollview", "android.widget.listview",
+                                                                       "xcuielementtypetable"}:
+            blocked.append({"label": "(scroll container)", "reason": "scroll_direction_unverified"})
         bounds = _bounds_android(attrs.get("bounds")) if platform == "android" else _bounds_ios(attrs)
         if _is_input(platform, attrs):
             input_attrs = {key: value for key, value in attrs.items() if key not in {"text", "value"}}
@@ -268,7 +307,8 @@ def discover_actions(source, platform, cfg):
                 "locators": _locators(platform, input_attrs),
                 "controlIdentity": _control_identity(platform, input_attrs, input_field=True),
                 "bounds": bounds,
-                "secure": attrs.get("type") == "XCUIElementTypeSecureTextField" or "password" in label.lower(),
+                "secure": _is_secure_input(platform, attrs),
+                "matchingLabel": label.rsplit(":id/", 1)[-1],
             })
             if cfg.get("safeMode", True):
                 continue
@@ -297,8 +337,14 @@ def discover_actions(source, platform, cfg):
             "ordinal": ordinal, "bounds": bounds, "controlIdentity": _control_identity(platform, attrs),
         })
 
-    if has_scrollable and cfg.get("enableScrolling", True):
-        actions.append({"kind": "scroll_down", "label": "Scroll down"})
+    if has_scrollable:
+        if cfg.get("enableScrolling", True):
+            actions.append({"kind": "scroll_down", "label": "Scroll down"})
+        else:
+            blocked.append({"label": "(scroll container)", "reason": "scrolling_disabled"})
+    if not actions and not blocked and not input_nodes:
+        if not any(node.get(key) for node in root.iter() for key in ("text", "label", "content-desc", "value")):
+            blocked.append({"label": "(screen)", "reason": "no_observable_controls"})
 
     actions.sort(key=lambda a: (
         a.get("kind") == "scroll_down",
@@ -314,8 +360,8 @@ def discover_actions(source, platform, cfg):
     return actions[:max_actions], blocked, input_nodes
 
 
-def _find_elements(driver, locator):
-    """Query a locator and collapse exceptions to no matches; transport errors lose their cause."""
+def _find_elements(driver, locator, *, strict=False):
+    """Query a locator and optionally preserve transport errors."""
     mapping = {
         "id": AppiumBy.ID, "accessibility_id": AppiumBy.ACCESSIBILITY_ID,
         "xpath": AppiumBy.XPATH, "class_name": AppiumBy.CLASS_NAME,
@@ -326,6 +372,8 @@ def _find_elements(driver, locator):
     try:
         return driver.find_elements(by, locator["value"])
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -344,11 +392,14 @@ def _verified_control(driver, platform, action, cfg, *, input_field=False):
     expected = action.get("controlIdentity")
     if not expected:
         return None
+    queried, any_matches = False, False
     for locator in action["locators"]:
         if locator["strategy"] == "class_name":
             continue
+        elements = _find_elements(driver, locator, strict=True)
+        queried, any_matches = True, any_matches or bool(elements)
         matches = []
-        for element in _find_elements(driver, locator):
+        for element in elements:
             attrs = {key: element.get_attribute(key) for key in CONTROL_ATTRIBUTES[platform]}
             if _control_identity(platform, attrs, input_field=input_field) == expected:
                 matches.append((element, attrs))
@@ -362,6 +413,8 @@ def _verified_control(driver, platform, action, cfg, *, input_field=False):
                     or _control_danger(platform, attrs, cfg)):
                 return None
             return element
+    if not input_field and queried and not any_matches:
+        raise CrawlNavigationError("Expected control is absent on the app screen")
     return None
 
 
@@ -430,7 +483,7 @@ def _input_value(rule):
     return rule.get("value")
 
 
-def fill_known_inputs(driver, platform, source, cfg):
+def fill_known_inputs(driver, platform, source, cfg, *, confirm=None):
     """Fill recognized fields and return metadata plus blocked reasons without storing input values.
     
     Safe mode verifies the live field identity before entering test data."""
@@ -439,7 +492,8 @@ def fill_known_inputs(driver, platform, source, cfg):
     filled, blocked = [], []
     for field in inputs:
         haystack = field.get("label", "")
-        rule = next((r for r in rules if re.search(r.get("pattern", "$^"), haystack, re.I)), None)
+        label = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", field["matchingLabel"]).replace("_", " ")
+        rule = next((r for r in rules if re.search(r.get("pattern", "$^"), label, re.I)), None)
         if not rule:
             blocked.append({"label": haystack or "(input)", "reason": "no_auto_input_rule"})
             continue
@@ -447,12 +501,24 @@ def fill_known_inputs(driver, platform, source, cfg):
         if value in (None, ""):
             blocked.append({"label": haystack or "(input)", "reason": f"missing_input_value:{rule.get('env','inline')}"})
             continue
+        rule_label = f"{rule.get('env', '')} {rule.get('pattern', '')}".replace("_", " ").replace(r"\b", " ")
+        require_secure = rule.get("secure") is True or bool(re.search(r"password|passcode|\bpin\b", rule_label, re.I))
+        if require_secure and not field["secure"]:
+            blocked.append({"label": haystack, "reason": "secure_input_required"})
+            continue
         try:
+            if confirm:
+                confirm()
             element = (_verified_control(driver, platform, field, cfg, input_field=True)
                        if cfg.get("safeMode", True) else _find_for_action(driver, field))
             if element is None:
                 blocked.append({"label": haystack or "(input)", "reason": "input_not_verified"})
                 continue
+            if require_secure:
+                attribute = "password" if platform == "android" else "type"
+                if not _is_secure_input(platform, {attribute: element.get_attribute(attribute)}):
+                    blocked.append({"label": haystack, "reason": "secure_input_not_verified"})
+                    continue
             element.clear()
             element.send_keys(str(value))
             filled.append({"label": haystack or "(input)", "source": rule.get("env", "inline")})
@@ -465,35 +531,31 @@ def _sensitive_values(cfg):
     """Collect configured secrets and environment-backed input values for literal redaction."""
     values = list(cfg.get("sensitiveValues", []))
     for rule in cfg.get("autoInputRules", []):
-        env_name = rule.get("env")
-        if env_name and os.getenv(env_name):
-            values.append(os.getenv(env_name))
+        values.extend((_input_value(rule), rule.get("value")))
     return [v for v in values if v]
 
 
 def _redact_source(source, cfg):
-    """Apply literal hierarchy redaction; the current replacement can make XML invalid."""
-    return redact_values(source, _sensitive_values(cfg))
+    return redact_xml(source, _sensitive_values(cfg))
 
 
-def _save_checkpoint(driver, platform, checkpoint, state_id, path_actions, out_root, cfg, metadata=None, recent_actions=None):
-    """Persist a screenshot, source.xml, and state.json under auto_crawl/checkpoint.
-    
-    Screenshot masks are storage privacy masks. Source redaction currently breaks XML
-    attributes; path/trace/metadata fields require additional secret sanitization."""
+def _save_checkpoint(driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
+                     metadata=None, recent_actions=None, *, source=None, confirm=None):
+    """Persist verified screenshot, hierarchy and trace evidence."""
     folder = private_dir(Path(out_root) / "auto_crawl" / checkpoint)
     screenshot = folder / "screen.png"
-    driver.save_screenshot(str(screenshot))
-    mask_image_regions(screenshot, cfg.get("sensitiveRegions", {}).get(platform, []))
-    private_file(screenshot)
-    source = driver.page_source or ""
-    write_text(folder / "source.xml", _redact_source(source, cfg))
+    if source is None:
+        source = driver.page_source or ""
+    redacted_source = _redact_source(source, cfg)
+    _save_verified_screenshot(driver, screenshot, cfg.get("sensitiveRegions", {}).get(platform, []), confirm=confirm)
+    write_text(folder / "source.xml", redacted_source)
+    secrets = _sensitive_values(cfg)
     state = {
         "scenario": "auto_crawl", "checkpoint": checkpoint, "platform": platform,
-        "crawler": True, "stateFingerprint": state_id, "path": path_actions,
-        "assertions": [], "recentActions": recent_actions or [],
+        "crawler": True, "stateFingerprint": state_id, "path": redact_data(path_actions, secrets),
+        "assertions": [], "recentActions": redact_data(recent_actions or [], secrets),
         "windowSize": driver.get_window_size(), "capturedEpoch": time.time(),
-        "metadata": metadata or {},
+        "metadata": redact_data(metadata or {}, secrets),
     }
     write_json(folder / "state.json", state)
     return source
@@ -525,11 +587,8 @@ def _foreground_context(driver, platform):
     return {"bundleId": info.get("bundleId"), "pid": info.get("pid")}
 
 
-def _assert_allowed_foreground(driver, platform, runtime, cfg, *, after_activation=False):
-    """Require a known target app or built-in/configured system surface after reset/action.
-    
-    Configured packages extend built-in allowances. after_activation currently does
-    not tighten the policy; an allowed system surface may satisfy this check."""
+def _assert_allowed_foreground(driver, platform, runtime, cfg):
+    """Require the target app in safe mode and honor external allowances in unsafe mode."""
     context = _foreground_context(driver, platform)
     if platform == "android":
         expected = runtime.get("appPackage")
@@ -545,9 +604,26 @@ def _assert_allowed_foreground(driver, platform, runtime, cfg, *, after_activati
         raise RuntimeError("Unable to determine the foreground application")
     if current == expected:
         return context
-    if current in allowed:
+    if not cfg.get("safeMode", True) and current in allowed:
         return context
     raise RuntimeError(f"Navigation left target app: active={current!r}, expected={expected!r}")
+
+
+def _app_source(driver, platform, context, cfg):
+    source = driver.page_source or ""
+    if not cfg.get("safeMode", True):
+        return source
+    root = _xml_root(source)
+    if root is None:
+        raise RuntimeError("Native app hierarchy could not be read")
+    if platform == "ios":
+        overlay = any(node.get("type", node.tag) == "XCUIElementTypeAlert" for node in root.iter())
+    else:
+        external = DEFAULT_ANDROID_SYSTEM_PACKAGES - {context.get("package")}
+        overlay = any(node.get("package") in external for node in root.iter())
+    if overlay:
+        raise RuntimeError("A system surface or alert needs operator input")
+    return source
 
 
 def _run_reset_command(command, runtime, timeout):
@@ -573,15 +649,11 @@ def _prepare_path(driver, runtime, platform, cfg):
     Reset commands are trusted; explicit mode authorization is still incomplete."""
     app_id = runtime.get("appPackage") if platform == "android" else runtime.get("bundleId")
     if not app_id:
-        # Virtual auto-run may let Appium infer the identity from the APK/.app.
-        context = _foreground_context(driver, platform)
-        app_id = context.get("package") if platform == "android" else context.get("bundleId")
+        capabilities = driver.capabilities or {}
+        key = "appPackage" if platform == "android" else "bundleId"
+        app_id = capabilities.get(f"appium:{key}") or capabilities.get(key)
         if app_id:
-            if platform == "android":
-                runtime["appPackage"] = app_id
-                runtime.setdefault("appActivity", context.get("activity"))
-            else:
-                runtime["bundleId"] = app_id
+            runtime[key] = app_id
     if not app_id:
         raise RuntimeError("Unable to determine target app package/bundle ID for automatic crawling")
     try:
@@ -606,8 +678,8 @@ def _prepare_path(driver, runtime, platform, cfg):
             raise RuntimeError(f"Unable to clear target app data: {(proc.stderr or proc.stdout).strip()}")
         deterministic = True
     elif strategy == "ios_simulator_reinstall":
-        if platform != "ios" or not runtime.get("appPath"):
-            raise RuntimeError("ios_simulator_reinstall requires iOS and appPath")
+        if platform != "ios" or runtime.get("preinstalled") or not runtime.get("appPath"):
+            raise RuntimeError("ios_simulator_reinstall requires a virtual iOS build")
         xcrun = shutil.which("xcrun")
         if not xcrun:
             raise RuntimeError("xcrun is required for iOS simulator reset")
@@ -635,7 +707,7 @@ def _prepare_path(driver, runtime, platform, cfg):
     except Exception as exc:
         raise RuntimeError(f"Unable to activate target app {app_id}: {exc}") from exc
     time.sleep(float(cfg.get("settleSeconds", 0.6)))
-    _assert_allowed_foreground(driver, platform, runtime, cfg, after_activation=True)
+    _assert_allowed_foreground(driver, platform, runtime, cfg)
     return deterministic
 
 
@@ -652,20 +724,27 @@ def replay_path(server_url, runtime, platform, path_actions, cfg, driver=None):
     try:
         deterministic = _prepare_path(driver, runtime, platform, cfg)
         settle = float(cfg.get("settleSeconds", 0.6))
+
+        def confirm():
+            return _assert_allowed_foreground(driver, platform, runtime, cfg)
+
         for index, action in enumerate(path_actions):
-            source = driver.page_source or ""
-            filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg)
+            source = _app_source(driver, platform, confirm(), cfg)
+            filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg, confirm=confirm)
             started = time.time()
             rec = {
                 "index": index, "action": action, "status": "running",
                 "durationSeconds": 0.0, "inputsFilled": filled, "blockedInputs": blocked_inputs,
             }
             try:
+                confirm()
                 execute_action(driver, platform, action, settle, cfg=cfg)
-                _assert_allowed_foreground(driver, platform, runtime, cfg)
+                confirm()
                 rec["status"] = "passed"
             except Exception as exc:
                 rec["status"] = "failed"
+                if isinstance(exc, CrawlNavigationError):
+                    rec["failureKind"] = "navigation"
                 rec["error"] = f"{type(exc).__name__}: {exc}"
                 raise
             finally:
@@ -690,12 +769,24 @@ def _close_driver(driver):
             pass
 
 
+def _read_destination(driver, platform, runtime, cfg):
+    def confirm():
+        return _assert_allowed_foreground(driver, platform, runtime, cfg)
+
+    source = _app_source(driver, platform, confirm(), cfg)
+    filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg, confirm=confirm)
+    if filled:
+        time.sleep(float(cfg.get("afterInputSettleSeconds", 0.3)))
+        source = _app_source(driver, platform, confirm(), cfg)
+    return source, confirm(), filled, blocked_inputs, confirm
+
+
 def crawl_baseline(server_url, runtime, platform, out_root, cfg):
     """Breadth-first traversal of reset-to-launch action paths with checkpoint/graph persistence.
     
-    First-seen fingerprints keep one representative path. Blocked/failed/truncated
-    branches and exhausted limits force PARTIAL; intermediate input and stable-state
-    checks still have gaps. Edges currently lack resolved destination state IDs."""
+    First-seen fingerprints keep one representative path. Blocked, failed, and
+    truncated branches and exhausted limits force PARTIAL."""
+    cfg = {**cfg, "sensitiveValues": [*cfg.get("sensitiveValues", []), runtime.get("udid")]}
     max_screens = int(cfg.get("maxScreens", 120))
     max_depth = int(cfg.get("maxDepth", 12))
     max_total_paths = int(cfg.get("maxTotalPaths", 800))
@@ -717,54 +808,53 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
         while queue and len(visited) < max_screens and attempted_paths < max_total_paths:
             path_actions = queue.popleft()
             attempted_paths += 1
-            if driver is None:
-                driver = _new_driver(server_url, runtime, platform)
-            used_driver, trace, replay_error, deterministic = replay_path(
-                server_url, runtime, platform, path_actions, cfg, driver=driver
-            )
-            graph["deterministicReset"] = graph["deterministicReset"] and deterministic
-            graph["blockedInputs"].extend(
-                {"pathAttempt": attempted_paths, "step": action["index"], **item}
-                for action in trace for item in action.get("blockedInputs", [])
-            )
-            if used_driver is None:
-                graph["replayFailures"].append({"path": path_actions, "error": replay_error, "trace": trace})
+            trace = []
+            try:
+                if driver is None:
+                    driver = _new_driver(server_url, runtime, platform)
+                used_driver, trace, replay_error, deterministic = replay_path(
+                    server_url, runtime, platform, path_actions, cfg, driver=driver
+                )
+                graph["deterministicReset"] = graph["deterministicReset"] and deterministic
+                graph["blockedInputs"].extend(
+                    {"pathAttempt": attempted_paths, "step": action["index"], **item}
+                    for action in trace for item in action.get("blockedInputs", [])
+                )
+                if used_driver is None:
+                    raise RuntimeError(replay_error)
+                driver = used_driver
+                time.sleep(settle)
+                source, context, filled, blocked_inputs, confirm = _read_destination(driver, platform, runtime, cfg)
+                state_id = state_fingerprint(source, cfg, context)
+                graph["blockedInputs"].extend({"pathAttempt": attempted_paths, **item} for item in blocked_inputs)
+                if state_id in visited:
+                    continue
+                checkpoint = f"screen_{len(visited)+1:04d}_{state_id[:8]}"
+                actions, blocked, _ = discover_actions(source, platform, cfg)
+                markers = sorted(_screen_markers(source, platform, cfg))
+                _save_checkpoint(
+                    driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
+                    metadata={
+                        "depth": len(path_actions), "actionsDiscovered": len(actions),
+                        "inputsFilled": filled, "blockedInputs": blocked_inputs,
+                        "foreground": context,
+                    },
+                    recent_actions=trace, source=source, confirm=confirm,
+                )
+            except Exception as exc:
+                graph["replayFailures"].append({"path": path_actions, "error": f"{type(exc).__name__}: {exc}", "trace": trace})
                 _close_driver(driver)
                 driver = None
                 continue
-            driver = used_driver
-            time.sleep(settle)
-            source = driver.page_source or ""
-            context = _foreground_context(driver, platform)
-            state_id = state_fingerprint(source, cfg, context)
-            if state_id in visited:
-                continue
-
-            checkpoint = f"screen_{len(visited)+1:04d}_{state_id[:8]}"
             visited[state_id] = checkpoint
-            filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg)
-            if filled:
-                time.sleep(float(cfg.get("afterInputSettleSeconds", 0.3)))
-                source = driver.page_source or ""
-
-            actions, blocked, _ = discover_actions(source, platform, cfg)
             graph["actionsTruncated"] += sum(1 for item in blocked if item.get("reason") == "actions_truncated")
-            _save_checkpoint(
-                driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
-                metadata={
-                    "depth": len(path_actions), "actionsDiscovered": len(actions),
-                    "inputsFilled": filled, "blockedInputs": blocked_inputs,
-                    "foreground": context,
-                },
-                recent_actions=trace,
-            )
             graph["screens"].append({
                 "checkpoint": checkpoint, "stateFingerprint": state_id, "depth": len(path_actions),
                 "path": path_actions, "actionsDiscovered": len(actions),
                 "actionLabels": [a.get("label") for a in actions],
+                "markers": markers,
             })
             graph["blockedActions"].extend({"checkpoint": checkpoint, **item} for item in blocked)
-            graph["blockedInputs"].extend({"checkpoint": checkpoint, **item} for item in blocked_inputs)
 
             if len(path_actions) >= max_depth:
                 if actions:
@@ -797,12 +887,14 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
     )
 
     out_root = private_dir(out_root)
-    write_json(out_root / "auto-crawl-graph.json", graph)
+    write_json(out_root / "auto-crawl-graph.json", redact_data(graph, _sensitive_values(cfg)))
     summary = [{
         "scenario": "auto_crawl", "platform": platform,
         "status": "passed" if graph["discoveredScreens"] > 0 else "failed",
         "error": None if graph["discoveredScreens"] > 0 else "No screens discovered",
         "actions": [],
+        "checkpointsCaptured": list(visited.values()),
+        "checkpointsExpected": list(visited.values()),
         "crawler": {
             "discoveredScreens": graph["discoveredScreens"], "coverageStatus": graph["coverageStatus"],
             "baselineReplayFailures": graph["baselineReplayFailures"], "resetIsolationStatus": graph["resetIsolationStatus"],
@@ -814,67 +906,93 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
 
 def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_root, cfg):
     """Replay baseline paths and retain candidate reset, capture, and input evidence."""
+    cfg = {**cfg, "sensitiveValues": [*cfg.get("sensitiveValues", []), runtime.get("udid")]}
     reproduced, failures, input_blockers = 0, [], []
+    captured = []
+    screens = baseline_graph.get("screens", [])
+    marker_counts = Counter(marker for screen in screens for marker in screen.get("markers", []))
+    distinct_markers = {marker for marker, count in marker_counts.items() if count == 1}
+    known_fingerprints = {screen.get("stateFingerprint") for screen in screens}
     driver = None
     deterministic_all = True
     try:
-        for screen in baseline_graph.get("screens", []):
+        for screen in screens:
             checkpoint = screen["checkpoint"]
             path_actions = screen.get("path", [])
-            if driver is None:
-                driver = _new_driver(server_url, runtime, platform)
-            used_driver, trace, error, deterministic = replay_path(
-                server_url, runtime, platform, path_actions, cfg, driver=driver
-            )
-            deterministic_all = deterministic_all and deterministic
-            input_blockers.extend(
-                {"checkpoint": checkpoint, "step": action["index"], **item}
-                for action in trace for item in action.get("blockedInputs", [])
-            )
-            if used_driver is None:
-                failures.append({"checkpoint": checkpoint, "error": error, "path": path_actions, "trace": trace})
+            trace = []
+            try:
+                if driver is None:
+                    driver = _new_driver(server_url, runtime, platform)
+                used_driver, trace, error, deterministic = replay_path(
+                    server_url, runtime, platform, path_actions, cfg, driver=driver
+                )
+                deterministic_all = deterministic_all and deterministic
+                input_blockers.extend(
+                    {"checkpoint": checkpoint, "step": action["index"], **item}
+                    for action in trace for item in action.get("blockedInputs", [])
+                )
+                if used_driver is None:
+                    raise RuntimeError(error)
+                driver = used_driver
+                time.sleep(float(cfg.get("settleSeconds", 0.6)))
+                source, context, filled, blocked_inputs, confirm = _read_destination(driver, platform, runtime, cfg)
+                input_blockers.extend({"checkpoint": checkpoint, **item} for item in blocked_inputs)
+                state_id = state_fingerprint(source, cfg, context)
+                expected = distinct_markers.intersection(screen.get("markers", []))
+                seen = distinct_markers.intersection(_screen_markers(source, platform, cfg))
+                verified = state_id == screen.get("stateFingerprint") or bool(expected and expected == seen)
+                _save_checkpoint(
+                    driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
+                    metadata={
+                        "replayedFromBaseline": True,
+                        "baselineStateFingerprint": screen.get("stateFingerprint"),
+                        "destinationVerified": verified,
+                        "inputsFilled": filled, "blockedInputs": blocked_inputs,
+                        "foreground": context,
+                    },
+                    recent_actions=trace, source=source, confirm=confirm,
+                )
+                captured.append(checkpoint)
+                if not verified:
+                    if state_id in known_fingerprints:
+                        raise CrawlNavigationError("Candidate reached a different known baseline screen")
+                    raise RuntimeError("Candidate destination could not be verified")
+                reproduced += 1
+            except Exception as exc:
+                navigation = isinstance(exc, CrawlNavigationError) or bool(
+                    trace and trace[-1].get("failureKind") == "navigation"
+                )
+                failures.append({"checkpoint": checkpoint, "error": f"{type(exc).__name__}: {exc}",
+                                 "path": path_actions, "trace": trace,
+                                 "kind": "navigation" if navigation else "evidence"})
                 _close_driver(driver)
                 driver = None
-                continue
-            driver = used_driver
-            time.sleep(float(cfg.get("settleSeconds", 0.6)))
-            source = driver.page_source or ""
-            filled, blocked_inputs = fill_known_inputs(driver, platform, source, cfg)
-            input_blockers.extend({"checkpoint": checkpoint, **item} for item in blocked_inputs)
-            if filled:
-                time.sleep(float(cfg.get("afterInputSettleSeconds", 0.3)))
-                source = driver.page_source or ""
-            context = _foreground_context(driver, platform)
-            state_id = state_fingerprint(source, cfg, context)
-            _save_checkpoint(
-                driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
-                metadata={
-                    "replayedFromBaseline": True,
-                    "baselineStateFingerprint": screen.get("stateFingerprint"),
-                    "inputsFilled": filled, "blockedInputs": blocked_inputs,
-                    "foreground": context,
-                },
-                recent_actions=trace,
-            )
-            reproduced += 1
     finally:
         _close_driver(driver)
 
     result = {
         "platform": platform, "mode": "candidate_replay",
-        "baselineScreens": len(baseline_graph.get("screens", [])),
+        "baselineScreens": len(screens),
         "reproducedScreens": reproduced, "failedPaths": failures,
-        "deterministicReset": bool(reproduced) and deterministic_all, "blockedInputs": input_blockers,
+        "deterministicReset": bool(captured) and deterministic_all, "blockedInputs": input_blockers,
     }
     out_root = private_dir(out_root)
-    write_json(out_root / "auto-crawl-replay.json", result)
+    write_json(out_root / "auto-crawl-replay.json", redact_data(result, _sensitive_values(cfg)))
     summary = [{
         "scenario": "auto_crawl", "platform": platform,
-        "status": "passed" if baseline_graph.get("screens") else "failed",
-        "error": None if baseline_graph.get("screens") else "Baseline graph has no screens",
+        "status": "passed" if screens else "failed",
+        "error": None if screens else "Baseline graph has no screens",
         "actions": [],
+        "checkpointsCaptured": captured,
+        "checkpointsExpected": [screen["checkpoint"] for screen in screens],
+        "checkpointFailures": {
+            failure["checkpoint"]: redact_data(
+                {key: failure[key] for key in ("error", "trace")}, _sensitive_values(cfg)
+            ) | {"kind": failure["kind"]}
+            for failure in failures
+        },
         "crawler": {
-            "baselineScreens": len(baseline_graph.get("screens", [])),
+            "baselineScreens": len(screens),
             "reproducedScreens": reproduced, "failedPaths": len(failures),
         },
     }]

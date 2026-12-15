@@ -8,12 +8,31 @@ marketing version, and exact build. Its normal runtime contains no app binary:
 the `app` capability. The operator installs from Google Play/App Store beforehand.
 Never add sideloading, upgrade/downgrade, reinstall, or OS modification to this path.
 
-With `--scenario`, `market-run` runs the supplied scenario JSON on both devices
+With `--scenario`, `market-run` runs the supplied JSON or Excel procedure on both devices
 after preflight. The app is relaunched with its data intact. The local dashboard
 uses this scripted path. The CLI without scenarios uses automatic discovery
 and replay.
 
 ## Preflight data
+
+```mermaid
+flowchart TD
+    Targets["Two connected physical phones"] --> SameApp{"Same store app ID, version and build?"}
+    SameApp -->|No| Block["Block OS comparison"]
+    SameApp -->|Yes| OS{"Verified OS release, build, API, or patch difference?"}
+    OS -->|No| Block
+    OS -->|Yes| Policy["Check store origin and environment policy"]
+    Policy -->|Pass| Journey["Run the scenario or automatic discovery"]
+    Journey --> Verify["Recheck the installed build and OS after each target finishes"]
+    Verify -->|Evidence changed or unavailable| Block
+    Verify -->|Verified| Report["Generate comparison and reports"]
+    Policy -->|Blocked| Block
+```
+
+An example pair can use app version `7.1.1` and build `411` on both phones,
+with different verified Android security patches. That pair satisfies the
+app-identity and OS-difference checks. If the candidate is build `412`,
+the tool blocks the OS comparison even if the patch difference is verified.
 
 Android probes authorization, emulator indicators, installation, package
 versionCode/versionName, installer-source metadata, launch activity, manufacturer,
@@ -24,16 +43,18 @@ Android SDK location, with PATH as a fallback.
 iOS uses a temporary XCUITest session for device metadata and `mobile: listApps`
 with `returnAttributes`. Version/build are machine-read; App Store origin is
 operator attestation with `--ios-app-store-confirmed`. The probe quits its session.
-Missing simulator metadata currently results in assumed physical-device status;
-do not describe that as positive hardware proof.
+The market gate requires positive physical identity. If Appium does not declare
+the session type, the tool matches the selected device against Xcode's physical
+iOS inventory. Unknown device type blocks the comparison.
 
 `validate_market_pair` rejects equal device IDs, platform/app mismatch, unavailable
 or unequal app version/build, missing evidence of an OS difference, unverified origin, and policy
 violations. Same model is optional; comparable environment values are required
 to match by default. Unknown environment fields are skipped. An OS release, API,
 patch, or build difference must be observed in a field known on both targets.
-See the baseline assessment for remaining post-run app identity limitations.
-[Baseline assessment](BASELINE_ASSESSMENT.md)
+The tool rechecks each device's version, build, OS identity, and market origin
+after capture. A changed or unavailable identity produces INVALID while keeping
+the collected comparison evidence.
 
 ## Reset strategy
 
@@ -45,7 +66,8 @@ See the baseline assessment for remaining post-run app identity limitations.
 
 Relaunch-only automatic coverage is partial. Complete automatic coverage requires
 deterministic reset evidence on both devices. App-data reset affects only app
-state on the phone.
+state on the phone. Prepare dedicated accounts and seed data before testing the
+automatic path. [Prerequisites](PREREQUISITES.md) · [Test data preparation](TEST_DATA_PREPARATION.md)
 
 A hook is configured as an argument array, not shell text:
 
@@ -61,7 +83,8 @@ The executable must exist and must preserve the store binary. `{udid}` and
 
 Keep safe mode enabled for INSTAX and other companion apps. Pairing, connections,
 Bluetooth, printing/reprinting, firmware, payments, and destructive actions are
-excluded by policy. Safe-mode replay checks the live target before clicking.
+excluded by policy. Safe-mode replay checks the live target before clicking and
+stops at external apps or system prompts.
 Review explicit scenarios separately for hardware operations.
 
 Scripted Android `market-run` uses the selected launch activity on each device.
@@ -69,15 +92,16 @@ Scripted Android `market-run` uses the selected launch activity on each device.
 app. Appium starts the requested component and checks that the app is foreground.
 [UiAutomator2 activity launch](https://github.com/appium/appium-uiautomator2-driver#mobile-startactivity)
 
-Only the primary device ID in persisted provenance is masked/hashed. Raw installer
-output is dropped there; traces and errors still need sanitization. POSIX private
-permissions are best-effort, Windows ACLs are unchanged, and screenshot masks are
-opt-in. Keep artifacts private and use non-personal accounts/data.
+Persisted provenance masks and hashes the primary device ID and omits raw installer
+output. Traces and errors redact configured values. Screenshot masks are opt-in
+and artifact permissions follow the local filesystem. Keep artifacts private and
+use non-personal accounts and data.
 
 ## Actual acceptance evidence
 
 Record exact tested commit, dependency/driver versions, private target IDs,
 store app/version/build, verified OS/build/patch, model/environment, launch,
 reset, discovery, replay, capture, and report/exit-code outcomes. Verify the app
-binary/build stays unchanged through the run. No such physical-device validation
-has been performed for this baseline. [Quick start](QUICKSTART.md) contains commands.
+binary/build stays unchanged through the run. Full paired physical-market
+acceptance remains pending. The Mini Link+ physical Android spot check covered a
+single-app Figma capture and display restore. [Evidence scope](DEVELOPER_GUIDE.md#testing-and-evidence) · [Quick start](QUICKSTART.md)

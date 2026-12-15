@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>OSDiff Dashboard</title>
+  <title>UI review — Dashboard</title>
   <link rel="stylesheet" href="dashboard/dashboard.css">
   <script src="dashboard/dashboard.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="top-content">
-      <a class="brand" href="#top" aria-label="OSDiff home"><span class="mark" aria-hidden="true">⇄</span> OSDiff</a>
+      <a class="brand" href="#top" aria-label="UI review home"><span class="mark" aria-hidden="true">⇄</span> UI review</a>
       <nav aria-label="Dashboard"><button type="button" id="saved-results" hidden>Saved results</button></nav>
       <span class="connection"><i></i> Local workspace</span>
     </div>
@@ -49,6 +49,7 @@
             <label class="mode"><input type="radio" name="mode" value="compare-installed" checked><span><strong>Two apps on one device</strong><small>Compare two installed app variants on the same OS.</small></span></label>
             <label class="mode"><input type="radio" name="mode" value="market-run"><span><strong>One store app on two phones</strong><small>Compare the same installed app build on different OS releases, builds, or patches.</small></span></label>
             <label class="mode"><input type="radio" name="mode" value="run"><span><strong>One app on two virtual OS versions</strong><small>Compare a local APK or Simulator app across installed runtimes.</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="compare-design"><span><strong>One app against Figma designs</strong><small>Compare an installed app with approved Figma PNG exports.</small></span></label>
           </div>
         </fieldset>
         <div class="field compact-field"><label for="platform">Platform</label><select id="platform"><option value="android">Android</option><option value="ios">iOS</option></select></div>
@@ -89,6 +90,47 @@
           </div>
         </fieldset>
         <p id="scenario-hint" class="small" role="status"></p>
+        <div id="design-field" hidden>
+          <div class="field">
+            <label for="design-navigation">How to reach the screen</label>
+            <select id="design-navigation">
+              <option value="procedure">Run a JSON or Excel procedure</option>
+              <option value="screen">Choose a screen from an approved map</option>
+              <option value="current">Capture the screen already open on the device</option>
+            </select>
+          </div>
+          <div class="field" id="design-procedure">
+            <small>Add the PNG path to the <strong>Figma PNG</strong> column on each Excel checkpoint you want to compare.</small>
+            <label for="design-workbook-revision">Design revision (optional)</label>
+            <input id="design-workbook-revision" placeholder="Approved design version">
+            <label for="design-manifest">Design manifest path (optional)</label>
+            <input id="design-manifest" placeholder="designs/my-app/manifest.json" spellcheck="false">
+            <small>Use a <a href="/templates/figma-manifest.json" download>design manifest</a> for JSON procedures or for per-screen crop, masks, or tolerance.</small>
+          </div>
+          <div class="field" id="design-map-field" hidden>
+            <label for="design-screen">Approved screen and route</label>
+            <div class="scenario-picker"><select id="design-screen"><option value="">Choose a screen</option></select><button id="load-design-screens" type="button" class="secondary">Find approved screens</button></div>
+            <small id="design-screen-status" role="status"></small>
+          </div>
+          <div class="fields" id="design-reference" hidden>
+            <div class="field wide"><label for="design-png">Reference PNG path</label><input id="design-png" placeholder="designs/my-app/settings.png" spellcheck="false"></div>
+            <div class="field"><label for="design-revision">Design revision</label><input id="design-revision" placeholder="Approved design version"></div>
+            <div class="field" id="design-current-field" hidden><label for="design-current-name">Name of the open screen</label><input id="design-current-name" placeholder="Settings"></div>
+            <div class="field"><label for="design-budget">Maximum changed pixels (%)</label><input id="design-budget" type="number" min="0" max="10" step="0.01" value="0.50"></div>
+            <div class="field"><label for="design-ignore-top">Ignore top edge (pixels)</label><input id="design-ignore-top" type="number" min="0" step="1" value="0"></div>
+            <div class="field"><label for="design-ignore-bottom">Ignore bottom edge (pixels)</label><input id="design-ignore-bottom" type="number" min="0" step="1" value="0"></div>
+          </div>
+          <div id="design-viewport-field" hidden>
+            <label class="checkbox"><input id="design-match-viewport" type="checkbox"> Match the Android viewport to the Figma reference</label>
+            <small>The app relaunches at the test size. The tool restores the original display settings when capture ends.</small>
+            <div class="field" id="design-density-field" hidden>
+              <label for="design-density">Android test density (dpi)</label>
+              <input id="design-density" type="number" min="72" max="1000" step="1" placeholder="Keep device density">
+              <small>Use 320 dpi for a 2× export of a 360 × 640 logical frame. Leave blank to keep the existing density.</small>
+            </div>
+          </div>
+          <small id="design-open-note" hidden>Open the target page before starting. This mode preserves the open app and uses its current viewport.</small>
+        </div>
         <div id="scenario-files" hidden>
           <p><a href="/templates/mini_link_settings.xlsx" download>Download the Excel scenario template</a></p>
           <div class="field"><label for="scenarios">Scenario file paths</label>
@@ -98,6 +140,8 @@
           </div>
         </div>
         <div id="scenario-map">
+          <label id="keep-open-field" class="checkbox" hidden><input type="checkbox" id="keep-app-open"> Keep the baseline app open during mapping</label>
+          <p id="keep-open-note" class="small" hidden>Start with the baseline app open. This mode records observed paths for review. Use regular mapping to generate routes for replay.</p>
           <div class="form-footer" id="map-actions"><button id="map-screens" class="primary" type="button" disabled>Map baseline screens</button></div>
           <div id="mapping-activity"></div>
       <section class="map-review" id="screen-map" aria-labelledby="map-title" hidden>

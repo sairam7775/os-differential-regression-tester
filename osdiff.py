@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -32,10 +32,10 @@ HERE = Path(__file__).resolve().parent
 TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
-from osdiff import devices, report_metadata
-from osdiff.scenario_file import read_scenario
+from osdiff import DISPLAY_NAME, devices, report_metadata
+from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
-from osdiff.fsutil import private_dir, write_json, write_text
+from osdiff.fsutil import private_dir, redact_values, write_json, write_text
 
 
 class VirtualOSIdentityError(RuntimeError):
@@ -99,17 +99,13 @@ def appium_ready(url):
 
 
 def _redact_file(path, env_names):
-    """Best-effort literal secret replacement in a server log; other artifacts are unaffected."""
+    """Remove configured values from the retained server log."""
     path = Path(path)
     if not path.exists():
         return
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-        for env_name in env_names:
-            secret = os.getenv(env_name)
-            if secret:
-                text = text.replace(secret, "<REDACTED>")
-        path.write_text(text, encoding="utf-8")
+        path.write_text(redact_values(text, [os.getenv(name) for name in env_names]), encoding="utf-8")
     except Exception:
         pass
 
@@ -210,11 +206,10 @@ def stop_appium(handle, cfg):
                 pass
 
 
-def _cleanup_old_runs(cfg):
+def _cleanup_old_runs(cfg, protected_paths=()):
     """Best-effort removal of old run directories when retentionDays is positive.
     
-    Age uses directory mtime; zero disables cleanup. This deletes local artifacts,
-    so use a tool-owned runs directory and dedicated test data."""
+    Approved maps and current comparison inputs remain available for reuse."""
     days = int((cfg or {}).get("artifactPrivacy", {}).get("retentionDays", 0) or 0)
     if days <= 0:
         return
@@ -222,18 +217,21 @@ def _cleanup_old_runs(cfg):
     if not runs.exists():
         return
     cutoff = time.time() - (days * 86400)
+    protected = [Path(path).resolve() for path in protected_paths]
     for child in runs.iterdir():
         try:
-            if child.is_dir() and child.stat().st_mtime < cutoff:
+            if (child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff
+                    and not (child / "mapping" / "approved-scenario.json").is_file()
+                    and not any(path.is_relative_to(child.resolve()) for path in protected)):
                 shutil.rmtree(child)
         except Exception:
             # Retention is best effort and must never break a test run.
             pass
 
 
-def _new_run_root(suffix="", cfg=None):
+def _new_run_root(suffix="", cfg=None, *, protected_paths=()):
     """Create a private run directory named by local time, microseconds, token, and mode suffix."""
-    _cleanup_old_runs(cfg)
+    _cleanup_old_runs(cfg, protected_paths)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     token = uuid.uuid4().hex[:8]
     name = f"{stamp}-{token}{suffix}"
@@ -284,9 +282,9 @@ def _invalid_run_result(platform_name, reason, checkpoint="__execution__"):
 
 
 @contextmanager
-def _test_run(cfg, suffix, details):
+def _test_run(cfg, suffix, details, *, protected_paths=()):
     """Own the Appium lifecycle and preserve a report for interrupted test runs."""
-    run_root = _new_run_root(suffix, cfg)
+    run_root = _new_run_root(suffix, cfg, protected_paths=protected_paths)
     report_root = prepare_report_dir(run_root / "report")
     appium_handle = None
     try:
@@ -385,6 +383,9 @@ def runtime_for(cfg, platform_name, target, info):
 
 def _virtual_runtime(cfg, platform_name, role, info, report_targets, app_details):
     runtime = runtime_for(cfg, platform_name, role, info)
+    target_key = "appPackage" if platform_name == "android" else "bundleId"
+    if not runtime.get(target_key) and app_details.get("appId"):
+        runtime[target_key] = app_details["appId"]
     if report_targets is not None:
         platform_cfg = cfg[platform_name]
         model = platform_cfg.get("deviceType" if platform_name == "ios" else "deviceProfile")
@@ -603,14 +604,16 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     platform_cfg = cfg[platform_name]
     crawler_cfg = dict(cfg.get("crawler", {}))
-    crawler_cfg["sensitiveValues"] = [
+    crawler_cfg["sensitiveValues"] = [*crawler_cfg.get("sensitiveValues", []), *(
         os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", [])
         if os.getenv(name)
-    ]
+    )]
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
     app_path = resolve_path(cfg, platform_cfg["appPath"])
     ensure_app(app_path, platform_name)
-    app_details = report_metadata.binary_details(platform_name, app_path) if report_targets is not None else {}
+    identity_key = "appPackage" if platform_name == "android" else "bundleId"
+    app_details = (report_metadata.binary_details(platform_name, app_path)
+                   if report_targets is not None or not platform_cfg.get(identity_key) else {})
 
     if platform_name == "android":
         baseline = platform_cfg["baseline"]
@@ -729,6 +732,29 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
     return coverage_summary(baseline_graph, candidate_replay)
 
 
+def _available_virtual_platforms(cfg, platforms, details):
+    """Record the requested platforms that cannot participate in this run."""
+    enabled, skipped = [], {}
+    for system in platforms:
+        if not cfg.get(system, {}).get("enabled", True):
+            skipped[system] = "Disabled in configuration."
+        elif system == "ios" and platform.system() != "Darwin":
+            skipped[system] = "iOS Simulator requires macOS."
+        else:
+            enabled.append(system)
+    details["skippedPlatforms"] = skipped
+    for system, reason in skipped.items():
+        print(f"[{system}] skipped. {reason}")
+    return enabled
+
+
+def _virtual_scope_results(details):
+    return [
+        _invalid_run_result(system, reason, "__platform_skipped__")
+        for system, reason in details["skippedPlatforms"].items()
+    ]
+
+
 def auto_run_cmd(args):
     """Orchestrate virtual automatic discovery, artifacts, comparison, and the 0/2/3 result codes."""
     cfg = load_config(args.config)
@@ -744,26 +770,13 @@ def auto_run_cmd(args):
 
     details = {"mode": "auto-run", "platform": args.platform, "targets": []}
     with _test_run(cfg, "-auto", details) as (run_root, report_root):
-        executed = []
+        executed = _available_virtual_platforms(cfg, platforms, details)
         coverage = {}
-        for platform_name in platforms:
-            if not cfg.get(platform_name, {}).get("enabled", True):
-                print(f"[{platform_name}] disabled in configuration; skipping.")
-                continue
-            if platform_name == "ios" and platform.system() != "Darwin":
-                if args.platform == "all":
-                    print("[ios] skipped: iOS Simulator requires macOS.")
-                    continue
-                raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
+        for platform_name in executed:
             coverage[platform_name] = auto_crawl_one_platform(
                 cfg, platform_name, run_root, report_targets=details["targets"]
             )
-            executed.append(platform_name)
-
-        if not executed:
-            raise RuntimeError("No platform was executed.")
-
-        results = []
+        results = _virtual_scope_results(details)
         for platform_name in executed:
             results += compare_platform(
                 run_root, platform_name, cfg["comparison"], report_root
@@ -933,7 +946,7 @@ def doctor(args):
             ok, detail = _installed_appium_driver("xcuitest")
             add("XCUITest driver installed", ok, detail)
 
-    print(f"\nOS Differential Regression Tester — doctor ({mode}/{requested_platform})\n")
+    print(f"\n{DISPLAY_NAME} — doctor ({mode}/{requested_platform})\n")
     for name, ok, detail in rows:
         compact = " ".join(str(detail).split())
         if len(compact) > 180:
@@ -989,29 +1002,17 @@ def run_cmd(args):
     if missing_scenarios:
         raise RuntimeError("Scenario file(s) not found: " + ", ".join(missing_scenarios))
     documents = [read_scenario(path) for path in scenarios]
+    validate_artifact_paths(documents)
     for document in documents:
         screen_map.validate_review(document)
 
     details = {"mode": "run", "platform": args.platform, "targets": []}
-    with _test_run(cfg, "", details) as (run_root, report_root):
+    with _test_run(cfg, "", details, protected_paths=scenarios) as (run_root, report_root):
         platforms = ["android", "ios"] if args.platform == "all" else [args.platform]
-        executed = []
-        for platform_name in platforms:
-            if not cfg.get(platform_name, {}).get("enabled", True):
-                print(f"[{platform_name}] disabled in configuration; skipping.")
-                continue
-            if platform_name == "ios" and platform.system() != "Darwin":
-                if args.platform == "all":
-                    print("[ios] skipped: iOS Simulator requires macOS.")
-                    continue
-                raise RuntimeError("iOS Simulator testing requires macOS with Xcode.")
-            run_one_platform(cfg, platform_name, run_root, scenarios, report_targets=details["targets"])
-            executed.append(platform_name)
-
-        if not executed:
-            raise RuntimeError("No platform was executed.")
-
-        results = []
+        executed = _available_virtual_platforms(cfg, platforms, details)
+        for platform_name in executed:
+            run_one_platform(cfg, platform_name, run_root, documents, report_targets=details["targets"])
+        results = _virtual_scope_results(details)
         for platform_name in executed:
             results += compare_platform(
                 run_root, platform_name, cfg["comparison"], report_root
@@ -1050,7 +1051,8 @@ def compare_installed_cmd(args):
 
     cfg = load_config(args.config)
     platform_name = args.platform
-    scenarios = installed.load_scenarios(scenario_files(args), platform_name)
+    scenario_paths = scenario_files(args)
+    scenarios = installed.load_scenarios(scenario_paths, platform_name)
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     runtime = {
         "udid": args.device,
@@ -1069,7 +1071,7 @@ def compare_installed_cmd(args):
             for role, app_id in zip(("baseline", "candidate"), app_ids)
         ],
     }
-    with _test_run(cfg, "-installed", details) as (run_root, report_root):
+    with _test_run(cfg, "-installed", details, protected_paths=scenario_paths) as (run_root, report_root):
         comparison = installed.run_pair(
             server, runtime, platform_name, app_ids, scenarios, run_root / platform_name
         )
@@ -1091,6 +1093,100 @@ def compare_installed_cmd(args):
         if summary["highRisk"]:
             return 2
         return 0
+
+
+def compare_design_cmd(args):
+    """Compare one preinstalled app with approved Figma PNG exports."""
+    from osdiff import design, installed
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", args.app_id) or not args.device.strip():
+        raise ValueError("Supply a connected device and a valid installed app ID.")
+    cfg = load_config(args.config)
+    system = args.platform
+    server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+    density = design.viewport_density(args.viewport, args.density, system, server, current=args.current_screen)
+    if args.current_screen or args.approved_map:
+        if args.scenario or args.design_manifest or not all((args.reference_png, args.design_revision, args.screen_name)):
+            raise ValueError("Choose a design PNG, revision, and screen name for the selected navigation mode.")
+        revision, frames, selected = design.direct_reference(
+            Path(args.reference_png).expanduser().resolve(), args.design_revision, args.screen_name, system, args.app_id,
+            screen_map=Path(args.approved_map).expanduser().resolve() if args.approved_map else None,
+            budget=args.max_changed_ratio, ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom,
+        )
+        scenarios = [selected]
+    else:
+        if not args.scenario or any((
+            args.reference_png, args.screen_name, args.ignore_top, args.ignore_bottom,
+        )):
+            raise ValueError("Choose procedure files with Figma PNG references or a design manifest.")
+        scenarios = installed.load_scenarios(args.scenario, system)
+        manifest = Path(args.design_manifest).expanduser().resolve() if args.design_manifest else None
+        revision, frames = design.procedure_references(args.scenario, scenarios, system,
+                                                       manifest=manifest, revision=args.design_revision)
+    runtime = {
+        "udid": args.device, "preinstalled": True, "noReset": True,
+        "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
+        "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
+        "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+        "screenMapPolicy": cfg.get("crawler", {}),
+    }
+    target = {"platform": system, "role": "app", "appId": args.app_id}
+    details = {"mode": "compare-design", "platform": system, "targets": [target],
+               "designReference": {"revision": revision, "navigation": "current" if args.current_screen
+                                   else "approved-screen" if args.approved_map else "procedure",
+                                   "viewports": []}}
+    if args.approved_map:
+        runtime["approvedDesignCheckpoint"] = next(iter(frames))[1]
+
+    def inspect_session(driver):
+        if not driver.is_app_installed(args.app_id):
+            raise ValueError("The selected app is missing from the device.")
+        device, apps = report_metadata.installed_details(driver, server, system, args.device, [args.app_id])
+        target.update(device, **apps.get(args.app_id, {}))
+        target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
+
+    protected_paths = [frame["png"] for frame in frames.values()]
+    protected_paths.extend(args.scenario or [])
+    protected_paths.extend(Path(path).expanduser() for path in (args.design_manifest, args.approved_map) if path)
+    with _test_run(cfg, "-design", details, protected_paths=protected_paths) as (run_root, report_root):
+        references = design.stage_references(frames, report_root)
+        output = run_root / system
+        print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
+        failures = []
+        match_viewport = args.viewport == "match"
+        if args.current_screen:
+            cleanup = design.capture_open_screen(server, runtime, system, args.app_id, output, inspect_session)
+            if cleanup:
+                failures.append(cleanup)
+        else:
+            groups = {}
+            for (scenario_name, _), frame in frames.items():
+                size = frame["screenshotSize"] if match_viewport else None
+                groups.setdefault(size, set()).add(scenario_name)
+            for size, selected in groups.items():
+                evidence = {}
+                if size:
+                    details["designReference"]["viewports"].append(evidence)
+                    print(f"Matching Android viewport to {design.viewport_name(size)}…", flush=True)
+                context = design.android_viewport(args.device, size, density, evidence) if size else nullcontext()
+                with context:
+                    cleanup = installed.run_preinstalled_target(
+                        server, runtime, system, args.app_id,
+                        [scenario for scenario in scenarios if scenario["name"] in selected],
+                        output / design.viewport_name(size) if size else output, inspect_session=inspect_session,
+                    )
+                if size:
+                    print("Android display settings restored.", flush=True)
+                if cleanup:
+                    failures.append(cleanup)
+        results = design.evaluate(output, report_root, system, references, cfg["comparison"], by_viewport=match_viewport)
+        if failures:
+            results.append(_invalid_run_result(system, ", ".join(dict.fromkeys(failures)), "__session_cleanup__"))
+        summary = write_report(report_root, results, cfg.get("projectName", "Mobile App"), run_details=details)
+        _print_run_summary(summary)
+        print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
+        return 3 if summary["invalid"] else 2 if summary["highRisk"] else 0
 
 
 def list_real_devices_cmd(args):
@@ -1182,17 +1278,19 @@ def market_run_cmd(args):
     cfg = load_config(args.config)
     platform_name = args.platform
     scenarios = None
+    scenario_paths = []
     if getattr(args, "scenario", None):
         from osdiff import installed
 
         if args.unsafe_full_crawl:
             raise ValueError("--unsafe-full-crawl applies only to automatic market runs.")
-        scenarios = installed.load_scenarios(scenario_files(args), platform_name)
+        scenario_paths = scenario_files(args)
+        scenarios = installed.load_scenarios(scenario_paths, platform_name)
     policy = cfg.get("marketMode", {})
     crawler_cfg = dict(cfg.get("crawler", {}))
     crawler_cfg["sensitiveValues"] = [
-        os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", [])
-        if os.getenv(name)
+        *crawler_cfg.get("sensitiveValues", []),
+        *(os.getenv(name) for name in cfg.get("appium", {}).get("sensitiveEnvNames", []) if os.getenv(name)),
     ]
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
     if args.unsafe_full_crawl:
@@ -1205,26 +1303,16 @@ def market_run_cmd(args):
             for role in ("baseline", "candidate")
         ],
     }
-    with _test_run(cfg, "-market-real", details) as (run_root, report_root):
+    with _test_run(cfg, "-market-real", details, protected_paths=scenario_paths) as (run_root, report_root):
         server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
         if platform_name == "android":
             allowed = args.allow_android_installer or policy.get(
                 "androidAllowedInstallers", ["com.android.vending"]
             )
-            print("[market] Verifying baseline Android physical device and Play-installed app ...")
-            baseline = market.probe_android_market_device(
-                args.baseline_device,
-                args.app_id,
-                allowed_installers=allowed,
-                app_activity=args.app_activity,
-            )
-            print("[market] Verifying candidate Android physical device and Play-installed app ...")
-            candidate = market.probe_android_market_device(
-                args.candidate_device,
-                args.app_id,
-                allowed_installers=allowed,
-                app_activity=args.app_activity,
-            )
+
+            def probe(device_id):
+                return market.probe_android_market_device(
+                    device_id, args.app_id, allowed_installers=allowed, app_activity=args.app_activity)
         else:
             if platform.system() != "Darwin":
                 raise RuntimeError("iOS market-run requires macOS with Xcode.")
@@ -1236,16 +1324,15 @@ def market_run_cmd(args):
                     "not reliably prove App Store origin. Confirm both devices were installed "
                     "from the Apple App Store before proceeding."
                 )
-            print("[market] Inspecting baseline iOS physical device / preinstalled App Store app ...")
-            baseline = market.probe_ios_market_device(
-                server, args.baseline_device, args.app_id,
-                app_store_confirmed=args.ios_app_store_confirmed,
-            )
-            print("[market] Inspecting candidate iOS physical device / preinstalled App Store app ...")
-            candidate = market.probe_ios_market_device(
-                server, args.candidate_device, args.app_id,
-                app_store_confirmed=args.ios_app_store_confirmed,
-            )
+
+            def probe(device_id):
+                return market.probe_ios_market_device(
+                    server, device_id, args.app_id, app_store_confirmed=args.ios_app_store_confirmed)
+
+        print(f"[market] Verifying baseline {platform_name} device and preinstalled app ...")
+        baseline = probe(args.baseline_device)
+        print(f"[market] Verifying candidate {platform_name} device and preinstalled app ...")
+        candidate = probe(args.candidate_device)
 
         require_same_model = bool(
             args.require_same_model or policy.get("requireSameHardwareModel", False)
@@ -1288,6 +1375,17 @@ def market_run_cmd(args):
             return 3
 
         cleanup_results = []
+        verification = {}
+
+        def verify_capture_identity(role, before):
+            try:
+                verification[role] = market.market_capture_identity(before, probe(before["deviceId"]))
+            except Exception:
+                verification[role] = {"verified": False, "reason": "identity_probe_unavailable"}
+            if not verification[role]["verified"]:
+                validation["valid"] = False
+                validation["errors"].append(f"{role}_post_capture_identity_unverified")
+
         if scenarios:
             coverage = None
             for role, device in (("baseline", baseline), ("candidate", candidate)):
@@ -1304,6 +1402,7 @@ def market_run_cmd(args):
                 cleanup_error = installed.run_preinstalled_target(
                     server, runtime, platform_name, args.app_id, scenarios, run_root / platform_name / role,
                 )
+                verify_capture_identity(role, device)
                 if cleanup_error:
                     cleanup_results.append(_invalid_run_result(
                         platform_name, cleanup_error, f"__{role}_session_cleanup__",
@@ -1326,6 +1425,7 @@ def market_run_cmd(args):
                 run_root / platform_name / "baseline",
                 crawler_cfg,
             )
+            verify_capture_identity("baseline", baseline)
             print(
                 f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
                 "on candidate physical device ..."
@@ -1343,14 +1443,21 @@ def market_run_cmd(args):
                 run_root / platform_name / "candidate",
                 crawler_cfg,
             )
+            verify_capture_identity("candidate", candidate)
             coverage_item = coverage_summary(baseline_graph, candidate_replay)
             coverage = {platform_name: coverage_item}
             write_json(report_root / "coverage.json", coverage)
 
+        validation["postCaptureIdentity"] = verification
+        provenance = market.write_provenance(
+            report_root / "device-provenance.json", baseline, candidate, validation
+        )
         results = compare_platform(
             run_root, platform_name, comparison_cfg, report_root
         )
         results.extend(cleanup_results)
+        if not validation["valid"]:
+            results.append(_market_invalid_result(platform_name, validation))
         if scenarios:
             coverage = screen_map.write_coverage(report_root, scenarios, results)
         summary = write_report(
@@ -1417,8 +1524,11 @@ def _mapping_runtime(cfg, args):
 
 def map_screens_cmd(args):
     """Save a screen map and draft scenario without launching any comparison."""
-    from osdiff import crawler, readiness, screen_map
+    from osdiff import crawler, live_screen_map, readiness, screen_map
 
+    keep_open = getattr(args, "keep_open", False)
+    if keep_open and args.device is None:
+        raise ValueError("Keep-open mapping needs an installed baseline app on a connected device.")
     if args.device is not None and not args.device.strip():
         raise ValueError("Select a connected device for the installed app.")
     if (args.device is not None or args.app_id) and not readiness.APP_ID.fullmatch(args.app_id or ""):
@@ -1442,22 +1552,29 @@ def map_screens_cmd(args):
 
     handle = None
     try:
-        print("Opening the baseline app to map its native screens…", flush=True)
+        message = ("Attaching to the open baseline app to map its native screens…" if keep_open
+                   else "Opening the baseline app to map its native screens…")
+        print(message, flush=True)
         handle = start_appium(cfg, folder)
         with _mapping_runtime(cfg, args) as (runtime, app_id):
             runtime["skipUnlock"] = True
             runtime["waitForMappingInput"] = interactive
+            runtime["keepAppOpen"] = keep_open
             driver = crawler._new_driver(server, runtime, args.platform)
             try:
                 if not driver.is_app_installed(app_id):
                     raise screen_map.MappingBlocked("The selected app is missing from the baseline device.")
-                mapping = screen_map.crawl(
-                    driver, args.platform, app_id, output, policy, activity=runtime.get("appActivity"),
-                    secrets=[runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
-                    regions=cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
-                    progress=lambda message: print(message, flush=True),
-                    request_input=request_input if interactive else None,
-                )
+                options = {
+                    "secrets": [runtime["udid"], *(os.getenv(name) for name in cfg["appium"].get("sensitiveEnvNames", []))],
+                    "regions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}).get(args.platform, []),
+                    "progress": lambda message: print(message, flush=True),
+                    "request_input": request_input if interactive else None,
+                }
+                if keep_open:
+                    mapping = live_screen_map.OpenScreenMap(driver, args.platform, app_id, output, policy, **options).run()
+                else:
+                    mapping = screen_map.crawl(driver, args.platform, app_id, output, policy,
+                                               activity=runtime.get("appActivity"), **options)
             finally:
                 driver.quit()
     except (screen_map.MappingBlocked, ValueError) as exc:
@@ -1500,7 +1617,7 @@ def main():
     """Parse CLI arguments and translate execution errors/cancellation into process exit codes."""
     parser = argparse.ArgumentParser(
         prog="osdiff",
-        description="Local mobile UI regression tester for OS and installed-app comparisons",
+        description=f"{DISPLAY_NAME} compares mobile UI across OS versions, installed apps, and Figma designs.",
     )
     parser.add_argument(
         "--config", default=str(TOOL_ROOT / "config" / "local-config.json")
@@ -1511,7 +1628,7 @@ def main():
     doctor_parser.add_argument("--platform", choices=["android", "ios", "all"], default="all")
     doctor_parser.set_defaults(func=doctor)
     readiness_parser = sub.add_parser("check-readiness", help="Verify local setup and launch preinstalled test apps")
-    readiness_parser.add_argument("--mode", choices=["run", "compare-installed", "market-run"], required=True)
+    readiness_parser.add_argument("--mode", choices=["run", "compare-installed", "compare-design", "market-run"], required=True)
     readiness_parser.add_argument("--platform", choices=["android", "ios"], required=True)
     readiness_parser.add_argument("--device", help="Target for a same-device or single-app check")
     readiness_parser.add_argument("--app-id", action="append", help="Preinstalled package or bundle ID (repeatable)")
@@ -1525,7 +1642,26 @@ def main():
     mapping_target.add_argument("--device", help="Connected device with the baseline app installed")
     mapping_target.add_argument("--virtual-baseline", action="store_true", help="Provision the configured virtual baseline")
     map_parser.add_argument("--app-id", help="Package or bundle ID of the selected app")
+    map_parser.add_argument("--keep-open", action="store_true", help="Observe the currently open app without relaunching it")
     map_parser.set_defaults(func=map_screens_cmd)
+    design_parser = sub.add_parser("compare-design", help="Compare an installed app with local Figma PNG exports")
+    design_parser.add_argument("--platform", choices=["android", "ios"], required=True)
+    design_parser.add_argument("--device", required=True)
+    design_parser.add_argument("--app-id", required=True)
+    design_parser.add_argument("--scenario", action="append", help="Local JSON or Excel scenario")
+    design_parser.add_argument("--design-manifest", help="Local JSON mapping checkpoints to PNG exports, instead of Excel references")
+    design_target = design_parser.add_mutually_exclusive_group()
+    design_target.add_argument("--approved-map", help="Approved map containing the named screen")
+    design_target.add_argument("--current-screen", action="store_true", help="Capture the currently open app screen")
+    design_parser.add_argument("--screen-name", help="Screen name or approved screen ID")
+    design_parser.add_argument("--reference-png", help="PNG for a named or currently open screen")
+    design_parser.add_argument("--design-revision", help="Revision for an Excel or single-PNG reference")
+    design_parser.add_argument("--max-changed-ratio", type=float, default=.005)
+    design_parser.add_argument("--ignore-top", type=int, default=0, help="Ignore this many pixels at the top of a single PNG")
+    design_parser.add_argument("--ignore-bottom", type=int, default=0, help="Ignore this many pixels at the bottom of a single PNG")
+    design_parser.add_argument("--viewport", choices=["native", "match"], default="native")
+    design_parser.add_argument("--density", help="Optional Android density in dpi when matching the viewport")
+    design_parser.set_defaults(func=compare_design_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)
     run_parser = sub.add_parser("run", help="Run baseline and candidate OS comparison")
@@ -1631,7 +1767,8 @@ def main():
     args = parser.parse_args()
     lock = None
     try:
-        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "check-readiness", "map-screens"}:
+        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "compare-design",
+                        "check-readiness", "map-screens"}:
             lock = _acquire_run_lock()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:

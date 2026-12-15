@@ -1,14 +1,14 @@
 """Probe preinstalled physical-device apps and gate market-build comparisons.
 
 Android origin uses package-manager metadata; iOS origin is operator attestation.
-Exact marketing version and build must match before crawling. Market runtimes
+Exact marketing version and build must match before and after capture. Market runtimes
 omit the Appium app capability so the normal path preserves the installed binary.
-Post-run app revalidation remains stabilization work.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import platform
 import re
 import subprocess
@@ -209,8 +209,7 @@ def _normalize_ios_apps(raw):
 def probe_ios_market_device(server_url, udid, bundle_id, app_store_confirmed=False):
     """Use a temporary XCUITest session to inspect one preinstalled physical-device app.
     
-    The session is always quit after successful creation. Store origin is operator
-    attestation; absent simulator metadata currently does not prove physical identity."""
+    The session is always quit after successful creation. Store origin uses operator attestation."""
     if platform.system() != "Darwin":
         raise RuntimeError("iOS real-device market testing requires macOS with Xcode.")
     from appium import webdriver
@@ -234,8 +233,22 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
         info = driver.execute_script("mobile: deviceInfo", {}) or {}
     except Exception:
         info = {}
-    if str(caps.get("isSimulator", "")).lower() == "true" or info.get("simulator"):
-        raise RuntimeError(f"{udid} is a simulator. market-run requires a physical iOS device.")
+    indicators = [caps.get("isSimulator"), caps.get("appium:isSimulator"),
+                  info.get("simulator"), info.get("isSimulator")]
+    if any(str(flag).lower() == "true" for flag in indicators):
+        raise RuntimeError("The selected target is an iOS Simulator. Market mode requires a physical device.")
+    physical = any(str(flag).lower() == "false" for flag in indicators)
+    if not physical:
+        try:
+            inventory = json.loads(device_tools._run(["xcrun", "xcdevice", "list", "--timeout", "3"], timeout=7))
+        except (RuntimeError, OSError, ValueError):
+            inventory = []
+        physical = isinstance(inventory, list) and any(
+            isinstance(row, dict) and row.get("identifier") == udid
+            and row.get("available") is True and row.get("simulator") is False
+            and row.get("platform") == "com.apple.platform.iphoneos"
+            for row in inventory
+        )
 
     raw_apps = driver.execute_script(
         "mobile: listApps",
@@ -269,7 +282,7 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
         "screenSize": screen_size,
     }
     return {
-        "platform": "ios", "physicalDevice": True, "deviceId": udid,
+        "platform": "ios", "physicalDevice": True if physical else None, "deviceId": udid,
         "manufacturer": "Apple", "model": model, "modelVerified": not generic_model,
         "deviceName": name,
         "osVersion": str(caps.get("platformVersion") or info.get("productVersion") or info.get("ProductVersion") or "unknown"),
@@ -330,6 +343,9 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
         errors.append("platform_mismatch")
     if baseline.get("appId") != candidate.get("appId"):
         errors.append("app_id_mismatch")
+    for role, device in (("baseline", baseline), ("candidate", candidate)):
+        if device.get("physicalDevice") is not True:
+            errors.append(f"{role}_physical_device_unverified")
 
     bver, cver = baseline.get("appVersion"), candidate.get("appVersion")
     bbuild, cbuild = baseline.get("appBuild"), candidate.get("appBuild")
@@ -383,6 +399,17 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
         "baselineOsIdentity": baseline_os,
         "candidateOsIdentity": candidate_os,
     }
+
+
+def market_capture_identity(before, after):
+    """Verify that a captured target retained its approved installed build and OS."""
+    verified = (
+        after.get("physicalDevice") is True and after.get("marketOriginVerified") is True
+        and all(before.get(key) and str(before[key]) == str(after.get(key))
+                for key in ("deviceId", "appId", "appVersion", "appBuild"))
+        and _os_identity(before) == _os_identity(after)
+    )
+    return {"verified": bool(verified), "appVersion": after.get("appVersion"), "appBuild": after.get("appBuild")}
 
 
 def market_runtime(device, platform_name, *, reset_strategy=None, reset_command=None):

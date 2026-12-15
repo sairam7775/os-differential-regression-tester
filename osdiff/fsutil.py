@@ -1,15 +1,12 @@
-"""Shared artifact writing, best-effort POSIX permissions, and screenshot masking.
-
-This is not a complete artifact privacy boundary: callers can persist sensitive
-metadata elsewhere, Windows ACLs are not configured, and literal XML redaction
-currently corrupts attribute syntax. See docs/BASELINE_ASSESSMENT.md.
-"""
+"""Shared artifact writing, redaction, screenshot masking, and POSIX permissions."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
+from xml.etree import ElementTree
 
 
 def private_dir(path):
@@ -50,15 +47,40 @@ def write_json(path, value):
 
 
 def redact_values(text, values):
-    """Replace literal secret substrings; this is not XML-aware or structured-field sanitization.
-    
-    The literal <REDACTED> marker can invalidate XML attributes, and encoded secrets
-    are not matched. This known defect is documented rather than fixed here."""
+    """Redact configured values and their common text representations."""
     result = str(text or "")
-    for value in values or []:
-        if value:
-            result = result.replace(str(value), "<REDACTED>")
-    return result
+    secrets = set()
+    for raw in values or []:
+        if raw:
+            value = str(raw)
+            secrets.update((value, repr(value)[1:-1], json.dumps(value)[1:-1],
+                            json.dumps(value, ensure_ascii=False)[1:-1]))
+    if not secrets:
+        return result
+    pattern = "|".join(map(re.escape, sorted(secrets, key=lambda value: (-len(value), value))))
+    return re.sub(pattern, "<REDACTED>", result)
+
+
+def redact_data(value, secrets):
+    """Redact string values in a JSON-compatible document."""
+    if isinstance(value, dict):
+        return {key: redact_data(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_data(item, secrets) for item in value]
+    return redact_values(value, secrets) if isinstance(value, str) else value
+
+
+def redact_xml(source, secrets):
+    """Redact decoded attributes and text while preserving valid XML."""
+    root = ElementTree.fromstring(source)
+    for node in root.iter():
+        for key, value in node.attrib.items():
+            node.set(key, redact_values(value, secrets))
+        if node.text:
+            node.text = redact_values(node.text, secrets)
+        if node.tail:
+            node.tail = redact_values(node.tail, secrets)
+    return ElementTree.tostring(root, encoding="unicode")
 
 
 def mask_image_regions(path, regions):

@@ -103,6 +103,8 @@ def validate_review(scenario):
         return
     review = scenario.get("review")
     mapping = scenario.get("screenMap")
+    if isinstance(mapping, dict) and mapping.get("replayVerified") is False:
+        raise ValueError("A keep-open map records observed screens and cannot be replayed from launch.")
     if (not isinstance(mapping, dict) or mapping.get("version") != 1 or not mapping.get("screens")
             or not isinstance(review, dict) or review.get("status") != "approved"
             or review.get("digest") != scenario_digest(scenario)):
@@ -505,8 +507,8 @@ def _read_after_transition(driver, platform, app_id, cfg, secrets):
             time.sleep(min(.4, remaining))
 
 
-def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *, after_navigation,
-                         interactive=False):
+def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *,
+                         after_navigation, interactive=False, verify_foreground=None):
     """Discard an unstable capture and read the destination again without another tap."""
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
@@ -516,6 +518,8 @@ def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screen
             return current
 
         def confirm_capture():
+            if verify_foreground:
+                verify_foreground()
             observed = snapshot(driver, platform, app_id, cfg, secrets)
             if interactive and observed.user_action:
                 raise _UserActionRequired(observed.user_action, observed.user_gate)
@@ -626,13 +630,28 @@ def _operator_retry(driver, platform, app_id, cfg, secrets, issue, seen, prompt,
         issue = next_issue
 
 
+def _mapping_limits(cfg):
+    return {key: max(1, int(cfg.get(key, default))) for key, default in (
+        ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
+    )}
+
+
+def _finish_screens(screens, states, reason):
+    for screen in screens.values():
+        for control in screen["controls"]:
+            if control["status"] == "unexplored" and not control.get("reason"):
+                control["reason"] = reason
+        current = states[screen["id"]]
+        others = [other for key, other in states.items() if key != screen["id"]]
+        screen["title"] = _screen_title(current, others)
+        screen["match"] = _screen_spec(current, others)
+
+
 def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print,
           request_input=None):
     """Explore native taps before gestures with data-preserving relaunch and branch outcomes."""
     cfg = _app_policy(cfg, app_id)
-    limits = {key: max(1, int(cfg.get(key, default))) for key, default in (
-        ("maxScreens", 120), ("maxDepth", 12), ("maxActionsPerScreen", 24), ("maxTotalPaths", 800),
-    )}
+    limits = _mapping_limits(cfg)
     screens, seen, states = {}, {}, {}
     tested_pager_actions = set()
     prompted_routes = {}
@@ -671,9 +690,18 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 raise _UserActionRequired(current.user_action, current.user_gate)
             checkpoint = f"screen_{len(screens) + 1:04d}"
             capture = f"screens/{checkpoint}.png"
-            current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
-                                           out_root / capture, current, seen, after_navigation=bool(path),
-                                           interactive=request_input is not None)
+            try:
+                current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
+                                               out_root / capture, current, seen, after_navigation=bool(path),
+                                               interactive=request_input is not None)
+            except _HierarchyPending:
+                if path:
+                    raise
+                # Re-establish launch before retrying a root capture that changed.
+                current = _relaunch(driver, platform, app_id, cfg, secrets, activity, interactive=request_input is not None)
+                current = _capture_destination(driver, platform, app_id, cfg, secrets, regions,
+                                               out_root / capture, current, seen, after_navigation=False,
+                                               interactive=request_input is not None)
             destination = seen.get(current.fingerprint)
             if not destination:
                 destination = checkpoint
@@ -715,14 +743,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 break
             incoming.update(status="blocked" if isinstance(exc, MappingBlocked) else "failed", reason=reason)
 
-    for screen in screens.values():
-        for control in screen["controls"]:
-            if control["status"] == "unexplored" and not control.get("reason"):
-                control["reason"] = "Screen or path limit reached"
-        current = states[screen["id"]]
-        others = [other for key, other in states.items() if key != screen["id"]]
-        screen["title"] = _screen_title(current, others)
-        screen["match"] = _screen_spec(current, others)
+    _finish_screens(screens, states, "Screen or path limit reached")
     return {
         "version": 1, "appId": app_id, "platform": platform, "screens": list(screens.values()), "error": error,
         "coverageStatus": "PARTIAL", "coverageNote": _COVERAGE_NOTE, "attemptedPaths": attempted,
@@ -735,7 +756,8 @@ def draft_scenario(run_id, mapping):
         "name": "mapped_" + run_id,
         "description": "Generated from an observed native UI map. Review the paths and coverage before comparison.",
         "platforms": [mapping["platform"]], "screenMap": mapping,
-        "steps": _steps(mapping["screens"]), "review": {"status": "draft"},
+        "steps": _steps(mapping["screens"]) if mapping.get("replayVerified", True) else [],
+        "review": {"status": "draft"},
     }
 
 
@@ -759,6 +781,8 @@ class Playback:
     def require_screen(self, screen_id, *, wait_for_transition=False):
         read_screen = _read_after_transition if wait_for_transition else snapshot
         current = read_screen(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
+        if current.user_gate == "permission" or any(control["kind"] == "surface" for control in current.controls):
+            raise MappingBlocked(current.user_action or "An external surface is covering the app.")
         if current.splash:
             raise MappingBlocked("App is still on its splash screen.")
         exact = self.by_fingerprint.get(current.fingerprint)

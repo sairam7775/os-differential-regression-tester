@@ -23,7 +23,25 @@ now describe these limitations directly. Read `DEVELOPER_GUIDE.md`,
 `CONFIGURATION.md`, and `ARTIFACTS.md` alongside this historical assessment.
 Executable behavior remains the imported baseline; no issue below is marked fixed.
 
+The paragraph above describes the historical documentation pass. Later
+versions added screen mapping, the local dashboard, and Figma comparison.
+Use the [developer guide](DEVELOPER_GUIDE.md#testing-and-evidence) for current
+test evidence and the [architecture](ARCHITECTURE.md) for current execution
+paths. The original findings and test failure counts below retain their
+baseline context.
+
 ### Actual automated test results
+
+| Outcome | Entries in the original run |
+| --- | ---: |
+| Passed methods | 14 |
+| Method raised an error | 1 |
+| Modules failed to import during discovery | 2 |
+| Total entries reported by unittest | 17 |
+
+For example, Pillow was unavailable when two test modules imported it. Those
+two entries are discovery errors, so the 14 passing methods represent only
+part of the original suite. [Current test evidence](DEVELOPER_GUIDE.md#testing-and-evidence)
 
 Environment: Windows, Python 3.14.7, project-local virtual environment.
 

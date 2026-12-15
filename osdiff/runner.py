@@ -1,9 +1,7 @@
 """Execute explicit scenario steps and capture readiness-checked checkpoints.
 
 A scenario owns its Appium session and always attempts quit after execution.
-Checkpoint artifacts feed osdiff.compare; a returned status alone is not proof
-that all assertions/actions succeeded. See docs/SCENARIOS.md for the JSON format
-and docs/BASELINE_ASSESSMENT.md for continued-action and assertion validity gaps.
+Checkpoint artifacts and the execution summary feed osdiff.compare.
 """
 
 from __future__ import annotations
@@ -14,14 +12,13 @@ import time
 import traceback
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from xml.etree import ElementTree
 
 from PIL import Image
 
-from osdiff.scenario_file import read_scenario
+from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.system_ui import SystemUI, SystemUIBlocked, is_system_step, validate_scenario
 
-from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_values, write_json, write_text
+from osdiff.fsutil import mask_image_regions, private_dir, private_file, redact_data, redact_values, redact_xml, write_json, write_text
 
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
@@ -61,10 +58,7 @@ def _find(driver, platform, locator, timeout=10):
 
 
 def _assertion(driver, platform, assertion):
-    """Evaluate a checkpoint assertion and return passed/message metadata without raising.
-    
-    Messages may contain actual/expected text and are not yet comprehensively
-    redacted; failed baseline assertions need stronger comparator invalidation."""
+    """Evaluate an assertion. Its message is redacted when evidence is saved."""
     result = {"type": assertion.get("type"), "passed": False, "message": ""}
     try:
         typ = assertion["type"]
@@ -132,6 +126,10 @@ def _options(runtime, platform):
             opt.skip_unlock = True
         if runtime.get("waitForMappingInput"):
             opt.set_capability("appium:newCommandTimeout", 0)
+        if runtime.get("keepAppOpen"):
+            opt.set_capability("appium:autoLaunch", False)
+            opt.set_capability("appium:forceAppLaunch", False)
+            opt.set_capability("appium:shouldTerminateApp", False)
         return opt
 
     opt = XCUITestOptions()
@@ -146,6 +144,10 @@ def _options(runtime, platform):
     opt.no_reset = bool(runtime.get("noReset", preinstalled))
     if runtime.get("waitForMappingInput"):
         opt.set_capability("appium:newCommandTimeout", 0)
+    if runtime.get("keepAppOpen"):
+        opt.set_capability("appium:autoLaunch", False)
+        opt.set_capability("appium:forceAppLaunch", False)
+        opt.set_capability("appium:shouldTerminateApp", False)
     return opt
 
 
@@ -231,19 +233,6 @@ def _stop_installed(driver, app_id):
     )
 
 
-def _redact_checkpoint_xml(source, secrets):
-    """Redact parsed values so escaped credentials and the replacement remain valid XML."""
-    root = ElementTree.fromstring(source)
-    for node in root.iter():
-        for key, value in node.attrib.items():
-            node.set(key, redact_values(value, secrets))
-        if node.text:
-            node.text = redact_values(node.text, secrets)
-        if node.tail:
-            node.tail = redact_values(node.tail, secrets)
-    return ElementTree.tostring(root, encoding="unicode")
-
-
 def _save_verified_screenshot(driver, screenshot, regions, *, confirm=None, strict=False):
     folder = private_dir(screenshot.parent)
     with TemporaryDirectory(prefix=".capture-", dir=folder) as directory:
@@ -306,13 +295,8 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
         confirm_screen()
     secrets = [os.getenv(name) for name in (sensitive_env_names or []) if os.getenv(name)]
     try:
-        if strict_evidence:
-            secrets.append(device_id)
-            source = _redact_checkpoint_xml(source, secrets)
-            for assertion in assertions:
-                assertion["message"] = redact_values(assertion["message"], secrets)
-        else:
-            source = redact_values(source, secrets)
+        secrets.append(device_id)
+        source = redact_xml(source, secrets)
         write_text(folder / "source.xml", source)
         state = {
             "scenario": scenario_name,
@@ -323,44 +307,59 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
             "windowSize": driver.get_window_size(),
             "capturedEpoch": time.time(),
         }
-        write_json(folder / "state.json", state)
+        if system_checkpoint:
+            state["verifiedSystemKind"] = step["system"]["kind"]
+        write_json(folder / "state.json", redact_data(state, secrets))
     except Exception as exc:
         raise CheckpointCaptureError(f"Checkpoint evidence unavailable ({type(exc).__name__})") from exc
     return assertions
 
 
 def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=None, installed_app_id=None):
-    """Return scenario execution evidence using an owned or caller-supplied session.
-    
-    Strict evidence fails the scenario when an action or assertion fails. Installed
-    targets also start each scenario with an app relaunch."""
+    """Run an explicit scenario and retain failures through its final verdict."""
     from osdiff import screen_map
 
     screen_map.validate_review(scenario)
     validate_scenario(scenario)
     workbook_assertions = getattr(scenario, "workbook_assertions", {})
     active_steps = [step for step in scenario["steps"] if not step.get("platforms") or platform in step["platforms"]]
+    if checkpoint := runtime.get("approvedDesignCheckpoint"):
+        if "screenMap" not in scenario:
+            raise ValueError("A named design route requires an approved screen map.")
+        end = next((index for index, step in enumerate(active_steps)
+                    if step["type"] == "checkpoint" and step["id"] == checkpoint
+                    and step.get("mappedScreen") == checkpoint), None)
+        if end is None:
+            raise ValueError("The named screen has no approved checkpoint.")
+        start = max(index for index in range(end) if active_steps[index]["type"] == "mapped_relaunch")
+        active_steps = active_steps[start:end + 1]
     tests_system_ui = any(is_system_step(step) for step in active_steps)
     driver = session
     launch_activity = runtime.get("appActivity") if installed_app_id else None
     env_names = runtime.get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"])
     mapped = "screenMap" in scenario
     strict_evidence = tests_system_ui or mapped or bool(installed_app_id) or runtime.get("strictScenarioEvidence", False)
-    device_id = runtime["udid"] if strict_evidence else None
-    secrets = [os.getenv(name) for name in env_names] + [device_id] if strict_evidence else []
+    device_id = runtime.get("udid")
+    secrets = [os.getenv(name) for name in env_names] + [device_id]
     run = {
         "scenario": scenario["name"],
         "status": "running",
         "error": None,
         "actions": [],
         "checkpointsCaptured": [],
+        "checkpointsExpected": [step["id"] for step in active_steps if step["type"] == "checkpoint"],
         "completedSteps": 0,
     }
     recent = []
+    failed_assertions = []
     try:
         if session is None:
             options_runtime = {**runtime, "autoGrantPermissions": False} if tests_system_ui else runtime
-            driver = webdriver.Remote(server_url, options=_options(options_runtime, platform))
+            try:
+                driver = webdriver.Remote(server_url, options=_options(options_runtime, platform))
+            except Exception:
+                run["setupFailed"] = True
+                raise
         playback = screen_map.Playback(driver, platform, runtime, installed_app_id, scenario) if mapped else None
         test_app = installed_app_id or runtime.get("appPackage" if platform == "android" else "bundleId")
         system_ui = SystemUI(driver, platform, test_app, _loc) if tests_system_ui else None
@@ -427,8 +426,10 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 run["checkpointsCaptured"].append(step["id"])
                 run["completedSteps"] += 1
                 recent = []
-                if strict_evidence and any(not assertion["passed"] for assertion in assertions):
-                    raise RuntimeError(f"Checkpoint assertions failed: {step['id']}")
+                if any(not assertion["passed"] for assertion in assertions):
+                    failed_assertions.append(step["id"])
+                    if strict_evidence:
+                        raise RuntimeError(f"Checkpoint assertions failed: {step['id']}")
                 continue
 
             if playback and path_failed:
@@ -456,12 +457,11 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 rec["status"] = "passed"
             except Exception as exc:
                 rec["status"] = "failed"
-                rec["error"] = f"{type(exc).__name__}: {exc}"
-                if strict_evidence:
-                    rec["error"] = redact_values(rec["error"], secrets)
+                rec["error"] = redact_values(f"{type(exc).__name__}: {exc}", secrets)
                 if playback:
                     path_failed = True
-                    path_error = str(exc) if isinstance(exc, screen_map.MappingBlocked) else type(exc).__name__
+                    path_error = redact_values(
+                        str(exc) if isinstance(exc, screen_map.MappingBlocked) else type(exc).__name__, secrets)
                 elif not step.get("continueOnFailure", False):
                     raise
             finally:
@@ -473,7 +473,9 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
             raise SystemUIBlocked("The scenario ended before returning to the test app.")
         if playback and run["mappedPathFailures"]:
             raise RuntimeError(f"{len(run['mappedPathFailures'])} reviewed path(s) could not be verified")
-        if strict_evidence and any(action["status"] != "passed" for action in run["actions"]):
+        if failed_assertions:
+            raise RuntimeError("Checkpoint assertions failed: " + ", ".join(failed_assertions))
+        if any(action["status"] != "passed" for action in run["actions"]):
             raise RuntimeError("One or more scenario actions failed")
         run["status"] = "passed"
     except Exception as exc:
@@ -481,9 +483,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
         if isinstance(exc, SystemUIBlocked):
             run["blockedSystemUI"] = True
         run["error"] = f"{type(exc).__name__}: {exc}"
-        if strict_evidence:
-            run["error"] = redact_values(run["error"], secrets)
-        else:
+        if not strict_evidence:
             run["traceback"] = traceback.format_exc()
     finally:
         if installed_app_id and driver is not None:
@@ -498,17 +498,21 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 driver.quit()
             except Exception:
                 pass
+    for key in ("error", "traceback"):
+        if run.get(key):
+            run[key] = redact_values(run[key], secrets)
     return run
 
 
 def run_target(server_url, runtime, platform, scenarios, output):
-    """Load platform-applicable scenario files, execute them sequentially, and write run-summary.json."""
+    """Run validated scenario documents or files and write the execution summary."""
     from osdiff.screen_map import validate_review
 
+    documents = [scenario if isinstance(scenario, dict) else read_scenario(scenario) for scenario in scenarios]
+    validate_artifact_paths(documents)
     out = private_dir(output)
     summary = []
-    for scenario_path in scenarios:
-        scenario = read_scenario(scenario_path)
+    for scenario in documents:
         validate_review(scenario)
         if platform not in scenario.get("platforms", [platform]):
             continue

@@ -3,7 +3,7 @@
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from appium import webdriver
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +39,29 @@ class MarketModeTests(unittest.TestCase):
         result = validate_market_pair(device("baseline"), device("candidate"))
         self.assertTrue(result["valid"])
         self.assertTrue(result["sameAppVersionAndBuild"])
+
+    def test_ios_physical_identity_requires_positive_evidence(self):
+        from osdiff import market
+
+        driver = Mock(capabilities={"platformVersion": "26.0"})
+        driver.execute_script.side_effect = [
+            {"productType": "iPhone17,3"},
+            {"com.example.market": {"CFBundleVersion": "10", "CFBundleShortVersionString": "1.0"}},
+        ] * 2
+        driver.get_window_size.return_value = {"width": 390, "height": 844}
+        with patch.object(market.device_tools, "_run", side_effect=["[]", """[
+            {"identifier": "fixture", "available": true, "simulator": false, "platform": "com.apple.platform.iphoneos"}]
+        """]):
+            unknown = market.ios_market_facts(driver, "fixture", "com.example.market", True)
+            physical = market.ios_market_facts(driver, "fixture", "com.example.market", True)
+        self.assertIsNone(unknown["physicalDevice"])
+        self.assertIs(physical["physicalDevice"], True)
+        paired = {**physical, "deviceId": "other", "osVersion": "26.1"}
+        self.assertIn("baseline_physical_device_unverified", validate_market_pair(unknown, paired)["errors"])
+        driver.capabilities["appium:isSimulator"] = True
+        driver.execute_script.side_effect = [{}]
+        with self.assertRaisesRegex(RuntimeError, "Simulator"):
+            market.ios_market_facts(driver, "fixture", "com.example.market", True)
 
     def test_version_mismatch_invalid(self):
         result = validate_market_pair(
@@ -136,7 +159,7 @@ class MarketModeTests(unittest.TestCase):
 
         calls = []
         class Driver:
-            capabilities = {"platformVersion": "26.0", "deviceName": "iPhone"}
+            capabilities = {"platformVersion": "26.0", "deviceName": "iPhone", "isSimulator": False}
             def execute_script(self, name, args):
                 calls.append((name, args))
                 if name == "mobile: deviceInfo":

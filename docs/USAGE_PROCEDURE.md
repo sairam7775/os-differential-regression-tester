@@ -1,12 +1,11 @@
-# Usage procedure — v0.5.0
+# UI review usage procedure — v0.5.0
 
-Start with a scripted scenario on disposable virtual devices. Use the same
-test app binary on a known baseline OS and the candidate OS you want to assess.
-To compare two apps already installed on the same device, use the
-[same-device workflow](#compare-two-installed-apps-on-one-device) after setup.
-Review the unresolved crawler, privacy, and evidence defects before running
-automatic comparisons.
-[Baseline assessment](BASELINE_ASSESSMENT.md)
+Choose the workflow for your question and prepare the starting state before
+opening the dashboard. Use [prerequisites](PREREQUISITES.md) for host and
+device setup and [test data preparation](TEST_DATA_PREPARATION.md) for account,
+gallery, permission, theme, and design-reference inputs. Review the
+[baseline assessment](BASELINE_ASSESSMENT.md) before relying on automatic
+coverage or sharing artifacts.
 
 ## 1. Set up and check prerequisites
 
@@ -84,8 +83,9 @@ IDs. Raw hierarchy artifacts retain the original IDs.
 The report labels the baseline and candidate apps and records the shared OS
 version when Appium provides it. Results cover the supplied journeys on that
 device and its prepared state. For an SDK migration, record which SDK settings
-each variant was built with from your build pipeline. The command identifies
-apps by their installed IDs and has no SDK metadata check.
+each variant was built with from your build pipeline. The report includes
+available SDK metadata. Use the build records to verify the intended SDK
+settings for each installed variant.
 
 ## 2. Prepare a scripted comparison
 
@@ -131,18 +131,21 @@ loopback URL. Keep that terminal running while using the dashboard. Add
    a verified difference in OS release, build, or patch. For **One app on two
    virtual OS versions**, select two installed OS images or Simulator runtimes
    and enter a local APK or Simulator `.app` path. Both Android images must use
-   the same image variant. You can choose an installed app by name or enter its
-   package or bundle ID.
+   the same image variant. For **One app against Figma designs**, choose one
+   installed app. You can choose an installed app by name or enter its package
+   or bundle ID.
 3. In **Scenario**, choose **Map the baseline app** to capture screens and
-   review the draft, or **Use scenario files** to choose existing JSON. You can
+   review the draft, or **Use scenario files** to choose existing JSON or Excel.
+   In Figma mode, choose a procedure, an approved screen, or the open screen. You can
    map before choosing a candidate. Local paths may be absolute or relative to
    the repository. Review the actions before running them on a test device.
    [Screen mapping and approval](SCREEN_MAPPING.md)
 4. In **Run**, confirm the selected apps, devices, and scenario. Choose
    **Approve scenario and run** for a new map or **Start comparison** for a
-   previously approved map or scenario file. The dashboard checks readiness on
-   the current selection and stops at any setup blocker. Physical comparisons
-   relaunch the preinstalled app while preserving app data.
+   previously approved map or scenario file. Use **Compare with Figma** for
+   design comparisons. Readiness can launch the app to verify setup. The
+   already-open capture checks the foreground directly. Scripted comparisons
+   relaunch preinstalled apps while preserving app data.
 5. Follow the readiness checks and activity log. The dashboard opens **Results**
    when a report is available. Open the HTML or PDF there. Use **Saved results**
    to revisit older reports.
@@ -185,6 +188,78 @@ The picker uses the installed label, which can be shorter than the store
 listing name. On Android it lists launchable third-party apps. Android SDK
 Build Tools provide display names through AAPT2 when the label can be read.
 When the name is unavailable, the package ID is still shown.
+
+## Compare an installed app with Figma
+
+![Figma comparison setup with an Excel procedure, design revision, and Android viewport matching at 320 dpi](images/dashboard-figma-excel.png)
+
+In this example, the workbook supplies the PNG paths, so the manifest field
+is blank. The selected 320 dpi matches a 2× export of a 360 × 640 logical frame.
+
+1. Export an approved Figma frame as an opaque PNG for each screen state you
+   want to check. Set the scale so the PNG dimensions match the device viewport
+   in pixels. Keep the revision, platform, appearance, locale, and test data
+   consistent across exports and captures.
+2. Use a JSON or Excel scenario to reach each screen. Add an assertion for a
+   distinctive control and allow content to settle before capture. Use a
+   checkpoint ID for each screen state.
+3. In an Excel procedure, use **Figma PNG** (column G) to enter the image path on
+   each checkpoint row. A simple filename such as `light_mode_selected.png`
+   refers to an image in the workbook folder. For JSON procedures or per-screen
+   crop, mask, or tolerance settings, use the [sample manifest](examples/figma-manifest.json).
+   Set its `revision` and match each `scenario` and `checkpoint` to the procedure.
+4. In the [local dashboard](#local-dashboard), choose **One app against Figma
+   designs**, select the device and installed app, and choose how to reach the
+   screen. Choose **Compare with Figma** once the selection is ready.
+
+| Navigation | Inputs and behavior |
+| --- | --- |
+| Run a JSON or Excel procedure | Add the Excel scenario files with populated **Figma PNG** cells, or choose a manifest for the selected procedures. If supplied, the manifest defines the reference images. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
+| Choose a screen from an approved map | Use **Find approved screens**, select the screen name and route, then provide its PNG and revision. The tool replays that approved journey from launch and verifies arrival. If the screen is missing from the list, map and approve it first. |
+| Capture the screen already open | Open the correct page and supply its name, PNG, and revision. The tool verifies that the foreground screen stays stable during capture. Use this for states that depend on a manual choice or printer preparation. |
+
+For local Android procedures and approved routes, enable **Match the Android
+viewport to the Figma reference**. The tool applies the expected screenshot size
+before launching the app, then verifies that the original size and density were
+restored. A procedure containing different screenshot sizes runs once at each
+size with its matching checkpoints. Enter an optional density in dpi for the
+Figma export scale. For example, a 2× export of a 360 × 640 frame uses 320 dpi.
+The open-screen option uses the current viewport so it can preserve app state.
+The run report records the applied viewport and restoration result.
+
+The comparison uses the full screenshot by default. For a frame that excludes
+system bars, set `screenshotSize` to the expected full capture dimensions
+`[width, height]` and `crop` to `[left, top, right, bottom]` in screenshot
+pixels. The right and bottom edges are exclusive. The resulting crop must
+match the PNG dimensions exactly. A mismatch makes the checkpoint invalid.
+
+You can set `ignoreRegions` to a list of rectangles in the same format, measured
+from the cropped viewport. Keep them narrow and cover at most 25% of the viewport.
+They appear in gray in the combined image and are excluded from the changed-pixel
+ratio. For captures with a configured privacy mask, use the corresponding
+comparison ignore region when it overlaps the viewport.
+For a single PNG in the dashboard, use **Ignore top edge** and **Ignore bottom
+edge** for status or navigation bar pixels. The combined strips can cover up to
+25% of the reference height.
+
+The default `maxChangedRatio` is 0.005 (0.5%). Calibrate it with a known-good
+capture and an intentional layout or content change. PASS covers the explicitly
+mapped visual checkpoints. Missing capture evidence and failed scenario execution
+make the run invalid. The HTML, PDF, and image artifacts stay in the local run
+folder. The comparison uses the saved PNGs offline.
+
+The same workflow is available from the CLI:
+
+```bash
+./scripts/osdiff.sh compare-design --platform android --device DEVICE_ID \
+  --app-id com.example.app --scenario scenarios/settings.json \
+  --design-manifest designs/manifest.json --viewport match --density 320
+```
+
+For a named screen, use `--approved-map PATH --screen-name "Settings"` with
+`--reference-png PATH --design-revision "Approved revision"`. For an already-open
+page, use `--current-screen --screen-name "Settings"` and the same PNG and
+revision flags.
 
 ## 3. Run the scenario
 
@@ -294,6 +369,16 @@ to open the PNG for that checkpoint.
 For automatic runs, check `coverage.json` and the candidate replay record for
 blockers, limits, failures, and reset evidence on both sides. For market runs,
 also check `device-provenance.json` against the verified app and OS identities.
+For Figma runs, check the design revision, capture dimensions, density when
+overridden, applied masks, and the individual threshold. A mismatch in app
+content can account for a substantial changed-pixel ratio.
+
+![Synthetic Figma comparison showing the reference, matching app controls, and an intentionally missing magenta-highlighted block](images/figma-diff-fixture.png)
+
+The synthetic example measures 13.08% changed pixels. The highlighted block
+is present in the reference and missing from the app screenshot. Compare the
+measured change with your checkpoint's tolerance and inspect the region
+before deciding whether the change is expected.
 Count skipped, blocked, and failed branches as incomplete. A PASS label or
 exit zero alone cannot support compatibility sign-off on this baseline.
 [Artifact reference](ARTIFACTS.md)

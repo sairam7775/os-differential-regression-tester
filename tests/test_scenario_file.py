@@ -6,16 +6,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
+from PIL import Image
 
-from osdiff import dashboard, installed, runner, screen_map
+from osdiff import dashboard, design, installed, runner, screen_map
 from osdiff.mapped_workbook import export_workbook
-from osdiff.scenario_file import read_scenario
+from osdiff.scenario_file import read_scenario, validate_artifact_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKBOOK = ROOT / "scenarios/examples/mini_link_settings.xlsx"
 
 
 class ExcelScenarioTests(unittest.TestCase):
+    def test_checkpoint_id_can_be_shared_by_nonoverlapping_platforms(self):
+        validate_artifact_paths([{"name": "journey", "steps": [
+            {"type": "checkpoint", "id": "home", "platforms": ["android"]},
+            {"type": "checkpoint", "id": "home", "platforms": ["ios"]},
+        ]}])
+
     def test_mapped_export_preserves_approval_and_extra_checks_in_a_multi_file_run(self):
         mapping = {"version": 1, "platform": "android", "appId": "example.baseline", "coverageStatus": "PARTIAL",
                    "screens": [{"id": "screen_0001", "controls": [], "path": [], "title": "Home"}]}
@@ -79,3 +86,45 @@ class ExcelScenarioTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Scenario row 8.*plain values"):
                 read_scenario(path)
             book.close()
+
+    def test_figma_png_is_optional_and_only_accepted_on_checkpoints(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "edited.xlsx"
+            book = load_workbook(WORKBOOK)
+            sheet = book["Scenario"]
+            self.assertEqual(sheet["G6"].value, "Figma PNG")
+            self.assertNotIn("workbookFigmaPngs", read_scenario(WORKBOOK))
+            sheet["G8"] = "wrong-row.png"
+            book.save(path)
+            with self.assertRaisesRegex(ValueError, "Scenario row 8.*checkpoint action"):
+                read_scenario(path)
+            sheet.delete_cols(7)
+            book.save(path)
+            self.assertEqual(read_scenario(path), read_scenario(WORKBOOK))
+            book.close()
+
+    def test_excel_figma_references_build_dashboard_job_without_manifest(self):
+        with tempfile.TemporaryDirectory() as out:
+            root = Path(out).resolve()
+            path = root / "scenario.xlsx"
+            book = load_workbook(WORKBOOK)
+            book["Scenario"]["G9"] = "Figma designs/light_mode_selected.png"
+            book.save(path)
+            book.close()
+            png = root / "Figma designs" / "light_mode_selected.png"
+            png.parent.mkdir()
+            scenarios = installed.load_scenarios([path], "android")
+            with self.assertRaisesRegex(ValueError, "settings.*file was not found"):
+                design.procedure_references([path], scenarios, "android")
+            Image.new("RGB", (40, 80), "white").save(png)
+            label, frames = design.procedure_references([path], scenarios, "android", revision="Light theme v1")
+            self.assertEqual(label, "Light theme v1")
+            self.assertEqual(list(frames), [("mini_link_settings", "settings")])
+            self.assertEqual(frames["mini_link_settings", "settings"]["png"], png)
+            self.assertEqual(frames["mini_link_settings", "settings"]["screenshotSize"], (40, 80))
+            spec = {"mode": "compare-design", "platform": "android", "device": "test-device",
+                    "baselineAppId": "example.app", "scenarios": [path.name], "designRevision": label}
+            available = {"android": {"supported": True, "devices": [{"id": "test-device", "virtual": True}]}}
+            _, args, _ = dashboard.build_job(spec, available, {}, root)
+            self.assertNotIn("--design-manifest", args)
+            self.assertEqual(args[-2:], ["--design-revision", label])

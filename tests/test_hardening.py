@@ -9,11 +9,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree
 
 from PIL import Image
 
@@ -22,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from osdiff import crawler
 from osdiff.compare import compare_platform, write_report
+from osdiff.fsutil import redact_values
 
 
 class CrawlerHardeningTests(unittest.TestCase):
@@ -29,6 +32,119 @@ class CrawlerHardeningTests(unittest.TestCase):
         cfg = {"denyKeywords": [r"\bpay\b", r"\bprint\b"], "allowKeywords": [r"\bcontinue\b"]}
         self.assertIsNotNone(crawler._danger_reason("Continue to Pay", cfg))
         self.assertIsNotNone(crawler._danger_reason("Continue to Print", cfg))
+
+    def test_required_denies_cover_control_labels_and_resource_ids(self):
+        for label in ("Unpair", "disconnectDevice", "Subscribe", "Checkout", "Upgrade",
+                      "Transfer", "Add printer", "reconnect_printer"):
+            with self.subTest(label=label):
+                self.assertIsNotNone(crawler._danger_reason(label, {}))
+
+    def test_password_rules_verify_both_declared_and_live_secure_fields(self):
+        cfg = {"autoInputRules": [{"pattern": "password|pin", "env": "TEST_USER_PASSWORD"}]}
+        driver = Mock()
+        field = ('<hierarchy><node class="android.widget.EditText" resource-id="example.app:id/{}" '
+                 'password="{}" bounds="[0,0][24,24]"/></hierarchy>')
+        with (
+            patch.dict(os.environ, {"TEST_USER_PASSWORD": "sample-credential"}),
+            patch.object(crawler, "_verified_control", return_value=driver) as resolve,
+        ):
+            self.assertFalse(crawler.fill_known_inputs(driver, "android", field.format("shipping", "false"), cfg)[0])
+            resolve.assert_not_called()
+            driver.get_attribute.return_value = "false"
+            self.assertFalse(crawler.fill_known_inputs(driver, "android", field.format("password", "true"), cfg)[0])
+            driver.send_keys.assert_not_called()
+            driver.get_attribute.return_value = "true"
+            self.assertTrue(crawler.fill_known_inputs(driver, "android", field.format("password", "true"), cfg)[0])
+            driver.send_keys.assert_called_once_with("sample-credential")
+
+    def test_legacy_crawl_stops_at_external_foreground(self):
+        source = ('<hierarchy><node class="Button" resource-id="options" text="System options" '
+                  'clickable="true" bounds="[0,0][16,16]"/></hierarchy>')
+        driver = Mock(current_package="example.app", current_activity=".Root", page_source=source)
+        driver.save_screenshot.side_effect = lambda path: Image.new("RGB", (16, 16)).save(path) is None
+        driver.get_window_size.return_value = {"width": 16, "height": 16}
+        cfg = {"settleSeconds": 0, "allowedSystemPackages": {"android": ["com.android.settings"]}}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(crawler, "_new_driver", return_value=driver),
+            patch.object(crawler, "_prepare_path", return_value=True),
+            patch.object(crawler, "execute_action", side_effect=lambda *_a, **_kw:
+                         setattr(driver, "current_package", "com.android.settings")) as execute,
+        ):
+            graph = crawler.crawl_baseline("", {"appPackage": "example.app"}, "android", Path(folder), cfg)
+            self.assertEqual(graph["coverageStatus"], "PARTIAL")
+            self.assertEqual(graph["discoveredScreens"], 1)
+            self.assertEqual(len(graph["replayFailures"]), 1)
+            execute.assert_called_once()
+            driver.save_screenshot.assert_called_once()
+
+    def test_opaque_and_unsupported_containers_are_reported_as_blocked(self):
+        for role in ("android.view.View", "androidx.viewpager.widget.ViewPager", "android.webkit.WebView"):
+            with self.subTest(role=role):
+                self.assertTrue(crawler.discover_actions(f'<hierarchy><node class="{role}"/></hierarchy>', "android", {})[1])
+
+    def test_ios_fingerprint_is_stable_after_relaunch(self):
+        source = '<AppiumAUT><node type="XCUIElementTypeButton" label="Settings"/></AppiumAUT>'
+        self.assertEqual(
+            crawler.state_fingerprint(source, {}, {"bundleId": "example.app", "pid": 1}),
+            crawler.state_fingerprint(source, {}, {"bundleId": "example.app", "pid": 2}),
+        )
+
+    def test_candidate_replay_checks_destination_and_preserves_failed_captures(self):
+        platform = "android"
+        runtime = {"appPackage": "example.app"}
+        requested = '<hierarchy><node class="Text" resource-id="title" text="Settings"/></hierarchy>'
+        wrong = '<hierarchy><node class="Text" resource-id="title" text="Help"/></hierarchy>'
+        context = {"package": "example.app", "activity": ".Root"}
+        graph = {"screens": [{"checkpoint": "settings", "markers": sorted(crawler._screen_markers(requested, platform, {})),
+                              "stateFingerprint": crawler.state_fingerprint(requested, {}, context)}],
+                 "discoveredScreens": 1, "coverageStatus": "COMPLETE_WITHIN_POLICY", "resetIsolationStatus": "DETERMINISTIC"}
+        driver = Mock(current_package="example.app", current_activity=".Root", page_source=wrong)
+        driver.save_screenshot.side_effect = lambda path: Image.new("RGB", (16, 16)).save(path) is None
+        driver.get_window_size.return_value = {"width": 16, "height": 16}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(crawler, "_new_driver", return_value=driver),
+            patch.object(crawler, "_prepare_path", return_value=True),
+        ):
+            out = Path(folder)
+            replay = crawler.replay_candidate_graph("", runtime, platform, graph, out, {"settleSeconds": 0})
+            self.assertEqual(crawler.coverage_summary(graph, replay)["coverageStatus"], "PARTIAL")
+            self.assertEqual(replay["reproducedScreens"], 0)
+            self.assertTrue((out / "auto_crawl/settings/screen.png").exists())
+            driver.page_source = requested.replace('class="Text"', 'class="TextView"')
+            replay = crawler.replay_candidate_graph("", runtime, platform, graph, out, {"settleSeconds": 0})
+            self.assertEqual(crawler.coverage_summary(graph, replay)["coverageStatus"], "COMPLETE_WITHIN_POLICY")
+
+    def test_capture_error_keeps_prior_screens_and_marks_partial_coverage(self):
+        source = ('<hierarchy><node class="Button" resource-id="settings" text="Settings" '
+                  'clickable="true" bounds="[0,0][16,16]"/></hierarchy>')
+        destination = '<hierarchy><node class="Text" text="Settings details"/></hierarchy>'
+        driver = Mock(current_package="example.app", current_activity=".Root", page_source=source)
+        driver.get_window_size.return_value = {"width": 16, "height": 16}
+
+        def screenshot(path):
+            if driver.save_screenshot.call_count == 1:
+                Image.new("RGB", (16, 16)).save(path)
+                return True
+            return False
+
+        driver.save_screenshot.side_effect = screenshot
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(crawler, "_new_driver", return_value=driver),
+            patch.object(crawler, "_prepare_path", return_value=True),
+            patch.object(crawler, "execute_action", side_effect=lambda *_a, **_kw:
+                         setattr(driver, "page_source", destination)),
+        ):
+            out = Path(folder)
+            graph = crawler.crawl_baseline("", {"appPackage": "example.app"}, "android", out, {"settleSeconds": 0})
+            self.assertEqual(graph["coverageStatus"], "PARTIAL")
+            self.assertEqual(graph["discoveredScreens"], 1)
+            self.assertEqual(len(graph["replayFailures"]), 1)
+            summary, = json.loads((out / "run-summary.json").read_text())
+            checkpoint, = summary["checkpointsCaptured"]
+            self.assertTrue((out / "auto_crawl" / checkpoint / "screen.png").is_file())
 
     def test_action_truncation_is_recorded(self):
         xml = '''<hierarchy>
@@ -99,6 +215,18 @@ class CrawlerHardeningTests(unittest.TestCase):
             crawler.execute_action(driver, "ios", action, 0)
         button.click.assert_not_called()
 
+    def test_missing_control_is_distinct_from_transport_failure(self):
+        source = ('<hierarchy><node class="Button" resource-id="home" text="Home" '
+                  'clickable="true" bounds="[0,0][16,16]"/></hierarchy>')
+        action, = crawler.discover_actions(source, "android", {})[0]
+        driver = Mock()
+        driver.find_elements.return_value = []
+        with self.assertRaises(crawler.CrawlNavigationError):
+            crawler.execute_action(driver, "android", action, 0)
+        driver.find_elements.side_effect = OSError("connection unavailable")
+        with self.assertRaises(OSError):
+            crawler.execute_action(driver, "android", action, 0)
+
     def test_candidate_replay_collects_intermediate_and_final_input_blockers(self):
         driver = Mock(page_source="<hierarchy/>")
         blocker = {"reason": "input_not_verified"}
@@ -110,10 +238,11 @@ class CrawlerHardeningTests(unittest.TestCase):
             patch.object(crawler, "_new_driver", return_value=driver),
             patch.object(crawler, "replay_path", return_value=(driver, trace, None, True)),
             patch.object(crawler, "fill_known_inputs", return_value=([], [blocker])),
-            patch.object(crawler, "_foreground_context", return_value={}),
+            patch.object(crawler, "_foreground_context", return_value={"package": "example.app"}),
             patch.object(crawler, "_save_checkpoint"),
         ):
-            result = crawler.replay_candidate_graph("fake", {}, "android", graph, Path(directory), {"settleSeconds": 0})
+            result = crawler.replay_candidate_graph("fake", {"appPackage": "example.app"}, "android", graph,
+                                                    Path(directory), {"settleSeconds": 0})
         self.assertEqual(result["blockedInputs"], [
             {"checkpoint": "home", "step": 0, **blocker},
             {"checkpoint": "home", **blocker},
@@ -157,19 +286,21 @@ class CrawlerHardeningTests(unittest.TestCase):
 
     def test_checkpoint_persists_action_trace(self):
         class Driver:
-            page_source = '<hierarchy><node text="secret@example.com"/></hierarchy>'
+            page_source = '<hierarchy><node text="some &amp; value"/></hierarchy>'
             def save_screenshot(self, path): Image.new("RGB", (10, 10), "white").save(path)
             def get_window_size(self): return {"width": 10, "height": 10}
         trace = [{"status": "passed", "durationSeconds": 1.2, "action": {"kind": "tap"}}]
         with tempfile.TemporaryDirectory() as td:
             crawler._save_checkpoint(
-                Driver(), "android", "cp", "abc", [], Path(td),
-                {"sensitiveValues": ["secret@example.com"]}, recent_actions=trace,
+                Driver(), "android", "cp", "abc", [{"label": "some & value"}], Path(td),
+                {"autoInputRules": [{"value": "some & value"}]}, recent_actions=trace,
+                metadata={"error": "some & value"},
             )
             state = json.loads((Path(td)/"auto_crawl"/"cp"/"state.json").read_text())
             source = (Path(td)/"auto_crawl"/"cp"/"source.xml").read_text()
             self.assertEqual(state["recentActions"], trace)
-            self.assertNotIn("secret@example.com", source)
+            self.assertEqual(ElementTree.fromstring(source)[0].get("text"), "<REDACTED>")
+            self.assertNotIn("some & value", json.dumps(state))
 
     def test_android_clear_data_reset_is_deterministic(self):
         class Driver:
@@ -221,6 +352,13 @@ class CrawlerHardeningTests(unittest.TestCase):
 
 
 class ReportHardeningTests(unittest.TestCase):
+    def test_redaction_handles_assertion_and_log_escaping(self):
+        secret = "fixture\\line\nÅ"
+        raw = f"{secret} {secret!r} {json.dumps(secret)}"
+        scrubbed = redact_values(raw, [secret])
+        self.assertEqual(scrubbed.count("<REDACTED>"), 3)
+        self.assertNotIn("fixture", scrubbed)
+
     def test_partial_coverage_makes_report_invalid(self):
         with tempfile.TemporaryDirectory() as td:
             summary = write_report(
@@ -268,6 +406,45 @@ class InfrastructureHardeningTests(unittest.TestCase):
         with patch.object(devices.subprocess, "run", side_effect=subprocess.TimeoutExpired(["adb"], 1)):
             with self.assertRaises(RuntimeError):
                 devices._run(["adb"], timeout=1)
+
+    def test_retention_preserves_approved_maps_and_active_inputs(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.cli, "TOOL_ROOT", Path(folder)):
+            runs = Path(folder) / "runs"
+            approved = runs / "map/mapping/approved-scenario.json"
+            active = runs / "active/fixture.png"
+            obsolete = runs / "obsolete/report.png"
+            for artifact in (approved, active, obsolete):
+                artifact.parent.mkdir(parents=True)
+                artifact.touch()
+            old = time.time() - 86400 * 10
+            for run in runs.iterdir():
+                os.utime(run, (old, old))
+            self.cli._new_run_root(cfg={"artifactPrivacy": {"retentionDays": 1}}, protected_paths=[active])
+            self.assertTrue(approved.is_file())
+            self.assertTrue(active.is_file())
+            self.assertFalse(obsolete.exists())
+
+    def test_ios_preparation_cleans_up_only_a_simulator_started_by_the_run(self):
+        from osdiff import devices
+
+        for preexisting_state in ("Shutdown", "Booted"):
+            simulator = {"name": "test-sim", "udid": "fixture", "isAvailable": True, "state": preexisting_state}
+            with (
+                self.subTest(preexisting_state=preexisting_state),
+                patch.object(devices.platform, "system", return_value="Darwin"),
+                patch.object(devices, "_matching_ios_runtime", return_value={"identifier": "runtime"}),
+                patch.object(devices, "_run", side_effect=[
+                    '{"devicetypes":[{"name":"Test Phone","identifier":"phone"}]}',
+                    json.dumps({"devices": {"runtime": [simulator]}}),
+                    *(["", RuntimeError("bootstatus timed out"), ""] if preexisting_state == "Shutdown"
+                      else [RuntimeError("bootstatus timed out")]),
+                ]) as simctl,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "bootstatus timed out"):
+                    devices.prepare_ios("1", "Test Phone", "test-sim", recreate=False)
+                operations = [call.args[0][2] for call in simctl.call_args_list]
+                self.assertEqual(operations, ["list", "list", "boot", "bootstatus", "shutdown"]
+                                 if preexisting_state == "Shutdown" else ["list", "list", "bootstatus"])
 
     def test_run_lock_blocks_second_writer(self):
         cli = self.cli

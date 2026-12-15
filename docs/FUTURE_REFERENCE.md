@@ -3,9 +3,11 @@
 ## Objective and current state
 
 Detect OS-caused regressions in an unchanged Android/iOS production build, including
-INSTAX companion apps, without rebuilding or replacing the app. The supplied ZIP
-is imported, the baseline reviewed, and unresolved defects documented. No functional
-fixes or real-device validations are claimed by the comment/documentation update.
+INSTAX companion apps, without rebuilding or replacing the app. The current
+tool also runs named or scripted visual checkpoints against local Figma PNGs.
+Use the current evidence record for emulator coverage, the limited physical
+Android design spot check, and pending paired-market validation.
+[Testing and evidence](DEVELOPER_GUIDE.md#testing-and-evidence)
 
 Start with [developer guide](DEVELOPER_GUIDE.md), [architecture](ARCHITECTURE.md),
 [configuration](CONFIGURATION.md), [artifacts](ARTIFACTS.md), and
@@ -48,6 +50,19 @@ Preserve privacy, report real validation honestly, and document justified
 compatibility changes. These requirements outrank optimistic feature metadata.
 
 ## Before closing a fix
+
+```mermaid
+flowchart LR
+    Reproduce["Reproduce on the intended target"] --> Fix["Make a focused fix and regression test"]
+    Fix --> Verify["Run the suite and check relevant device behavior"]
+    Verify --> Record["Record commit, artifacts, and limitations"]
+    Record --> Review["Review the exact change"]
+```
+
+For example, a fixture emulator run that restores the viewport supports the
+Android viewport workflow. Record the observed dimensions and restoration result
+with that run. Full paired physical-market acceptance requires its own device
+and provenance evidence.
 
 Reproduce the issue, implement the smallest correct change, add a regression,
 run relevant checks, inspect error/cleanup/exit-code behavior, and update the

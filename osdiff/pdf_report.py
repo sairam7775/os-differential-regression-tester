@@ -12,6 +12,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Image, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
+from osdiff import DISPLAY_NAME
 from osdiff.fsutil import private_file
 
 
@@ -95,11 +96,13 @@ def _target_row(target):
     )
 
 
-def _comparison_images(root, result):
+def _comparison_images(root, result, *, design=False):
     images = result.get("images") or {}
+    reference = "Figma frame" if design else "Baseline screenshot"
+    actual = "App screenshot" if design else "Candidate screenshot"
     roles = (
         (("comparison", "Screen comparison"),) if images.get("comparison") else
-        (("baseline", "Baseline screenshot"), ("candidate", "Candidate screenshot"), ("diff", "Difference image"))
+        (("baseline", reference), ("candidate", actual), ("diff", "Difference image"))
     )
     for role, title in roles:
         reference = images.get(role)
@@ -114,8 +117,21 @@ def _footer(canvas, document):
     canvas.line(MARGIN, 29, PAGE[0] - MARGIN, 29)
     canvas.setFillColor(MUTED)
     canvas.setFont("Helvetica", 9)
-    canvas.drawString(MARGIN, 17, "UI comparison test details")
+    canvas.drawString(MARGIN, 17, f"{DISPLAY_NAME} test details")
     canvas.drawRightString(PAGE[0] - MARGIN, 17, f"Page {document.page}")
+
+
+def design_capture_notes(design):
+    if design.get("navigation") == "current":
+        yield "Captured the operator-selected open screen."
+    elif design.get("navigation") == "approved-screen":
+        yield "Opened the target by replaying its approved screen route."
+    for viewport in design.get("viewports", []):
+        settings = viewport.get("applied") or viewport.get("requested", {})
+        restored = "Original display settings verified after capture." if viewport.get("restored") else (
+            "Display restoration could not be verified."
+        )
+        yield f"Android viewport {settings.get('size', 'unavailable')} at {settings.get('density', 'device')} dpi. {restored}"
 
 
 def write_pdf_report(root, title, project_name, results, summary, *, run_details=None, provenance=None,
@@ -124,7 +140,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
     root = root.resolve()
     run_details = run_details or {}
     run_status = summary["overallStatus"]
-    stats = f"{run_status} | Checkpoints: {summary['checkpoints']} | High/Critical: {summary['highRisk']}"
+    stats = f"{run_status} | Valid checkpoints: {summary['checkpoints']} | High/Critical: {summary['highRisk']}"
     stats += f" | Review: {summary['review']} | Invalid: {summary['invalid']}"
     mode = run_details.get("mode") or (
         "compare-installed" if installed_apps else "market-run" if provenance else "auto-run" if coverage else "run"
@@ -134,8 +150,13 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         _paragraph(f"{project_name} | {mode} | {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}"),
         Spacer(1, 9), _paragraph(stats, "heading"),
     ]
+    for system, reason in run_details.get("skippedPlatforms", {}).items():
+        story.append(_paragraph(f"Skipped {system}. {reason}"))
     if installed_apps:
         story.append(_paragraph("Both installed apps ran sequentially on the same device and OS. Relaunch preserved app data."))
+    if design := run_details.get("designReference"):
+        story.append(_paragraph(f"Design revision {design['revision']} | Results cover the mapped visual checkpoints."))
+        story.extend(_paragraph(note) for note in design_capture_notes(design))
     if targets := _targets(run_details, provenance, installed_apps):
         story.extend([
             _paragraph("Apps and target OS", "heading"),
@@ -169,7 +190,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         story.append(_paragraph("No checkpoint results were recorded."))
 
     for row in results:
-        for label, path in _comparison_images(root, row):
+        for label, path in _comparison_images(root, row, design=bool(design)):
             picture = Image(str(path), lazy=2, hAlign="CENTER")
             factor = min(BODY_WIDTH / picture.imageWidth, 413 / picture.imageHeight)
             picture.drawWidth = picture.imageWidth * factor

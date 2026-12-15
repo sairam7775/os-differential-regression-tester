@@ -10,6 +10,10 @@ then replace the sample control IDs with your app's IDs.
 
 - `checkpoint` requires a unique **Checkpoint ID**. Fill in both locator columns
   to add a check that a control is displayed before capture.
+- For Figma comparison, enter a PNG filename or path in **Figma PNG** (column G)
+  on each checkpoint to compare. Relative paths resolve from the workbook
+  folder. Leave the column blank on action rows and checkpoints that only
+  capture evidence.
 - `tap`, `wait_for`, and `type_text` require both locator columns. Use **Text or
   seconds** for the text to type, and optionally set a locator timeout.
 - `sleep` uses **Text or seconds** for its duration. `back` needs only the action.
@@ -17,6 +21,37 @@ then replace the sample control IDs with your app's IDs.
 In the dashboard, choose **Scenario → Use scenario files** and add the workbook.
 You can also pass its path to the CLI with `--scenario`. Use JSON for scenarios
 that require other action types or different locators per platform.
+
+### Example checkpoint for an appearance procedure
+
+```mermaid
+flowchart LR
+    Start["Launch app"] --> Settings["Tap Settings"]
+    Settings --> Appearance["Open Appearance and mode selector"]
+    Appearance --> Light["Choose Light mode"]
+    Light --> Capture["Verify selection and capture checkpoint"]
+```
+
+Set the workbook name in B2 to `mini_link_light_mode` and choose `android` in
+B3. A procedure run launches the selected app. Add ordered `tap` rows for
+Settings, Appearance, the light/dark menu, and the Light mode choice. Use
+locators verified on the installed app. Close with the expected capture, for
+example:
+
+| Action | Checkpoint ID | Locator type | Locator ID or value | Figma PNG |
+| --- | --- | --- | --- | --- |
+| `checkpoint` | `light_mode_selected` | `xpath` | `//android.widget.RadioButton[@text='Light mode' and @checked='true']` | `designs/light_mode_selected.png` |
+
+This example locator fits a visible Android radio button that exposes that
+text and checked state. If the dialog closes after selection, reopen it for
+that assertion or use a checkpoint that verifies the resulting Settings page
+and matches its reference. Review and restore any saved preferences changed
+by the procedure. [Test data preparation](TEST_DATA_PREPARATION.md)
+
+The checkpoint ID links the procedure to its output. With scenario
+`mini_link_light_mode`, the capture is stored under
+`mini_link_light_mode/light_mode_selected/screen.png`. In an Excel Figma run,
+column G on that row links the capture to `designs/light_mode_selected.png`.
 
 ## JSON scenarios
 
@@ -58,10 +93,13 @@ capture. The runner verifies approval of the exact generated scenario content.
 | `activate_app` | `appId` | Activate specified app |
 | `checkpoint` | `id`, optional `assertions`, `settleSeconds` | Readiness assertions, settling, screenshot/hierarchy/state capture |
 
-Non-checkpoint steps may set `platforms` and `continueOnFailure`. The latter
-records a failed action and continues; current scenario status can still be
-passed. Failure evidence after the last checkpoint requires summary validation.
-`secure` is an example metadata hint on text entry; it does not enforce redaction.
+Use `platforms` to restrict a step to selected operating systems. For ordinary
+actions, `continueOnFailure` continues to collect evidence and records a failed
+scenario verdict, even when the failed action follows the last checkpoint.
+Use unique scenario IDs and checkpoint IDs that are unique on each applicable
+platform. IDs start with a letter or digit and can also contain dots,
+underscores, and dashes.
+`secure` in an explicit text-entry step is an informational hint.
 
 Locator shapes are shared `{strategy, value}` or per-platform dictionaries:
 

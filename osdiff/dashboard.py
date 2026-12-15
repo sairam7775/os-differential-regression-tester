@@ -33,6 +33,7 @@ _EXIT_STATUS = {0: "COMPLETE", 1: "ERROR", 2: "FAIL", 3: "INVALID", 130: "CANCEL
 _ASSETS = {"/": "dashboard.html", "/dashboard.html": "dashboard.html",
            "/dashboard/dashboard.css": "dashboard/dashboard.css",
            "/dashboard/dashboard.js": "dashboard/dashboard.js",
+           "/templates/figma-manifest.json": "docs/examples/figma-manifest.json",
            "/templates/mini_link_settings.xlsx": "scenarios/examples/mini_link_settings.xlsx"}
 
 
@@ -50,14 +51,18 @@ def _read_json(value, fallback):
         return fallback
 
 
-def _android_devices():
+def _android_devices(connection_issues=None):
     adb = devices.adb_path()
     if not adb:
         return []
     found = []
     for line in _optional_command([adb, "devices"]).splitlines()[1:]:
         parts = line.split()
-        if len(parts) < 2 or parts[1] != "device":
+        if len(parts) < 2:
+            continue
+        if parts[1] != "device":
+            if connection_issues is not None and parts[1] in {"offline", "unauthorized"}:
+                connection_issues[parts[1]] += 1
             continue
         serial = parts[0]
         props = _optional_command([adb, "-s", serial, "shell", "getprop"])
@@ -118,11 +123,15 @@ def _version_key(value):
 
 def inventory(root):
     images = devices.android_system_images()
+    connection_issues = {"offline": 0, "unauthorized": 0}
+    android_targets = _android_devices(connection_issues)
     return {
         "mappedWorkbook": True,
+        "keepOpenMapping": True,
         "android": {
             "supported": True,
-            "devices": _android_devices(),
+            "devices": android_targets,
+            "connectionIssues": connection_issues,
             "images": sorted(images, key=lambda image: _version_key(image["version"])),
             "virtualTools": bool(devices.sdk_tool("avdmanager") and devices.emulator_path() and devices.adb_path()),
         },
@@ -211,11 +220,13 @@ def build_job(spec, available, base, root, *, reviewed=None):
     """Validate dashboard choices and produce an allowlisted CLI invocation."""
     mode = _required(spec, "mode", "a test workflow")
     platform_name = _required(spec, "platform", "a platform")
-    if mode not in _MODES or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
+    if mode not in _MODES | {"compare-design"} or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
         raise ValueError("That workflow or platform is unavailable.")
     choices = available[platform_name]
     args = [mode, "--platform", platform_name]
     cfg = copy.deepcopy(base)
+    if mode == "compare-design":
+        return _build_design_job(spec, choices["devices"], cfg, root, args)
     scenarios = spec.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         raise ValueError("Choose at least one JSON or Excel scenario file.")
@@ -287,6 +298,63 @@ def build_job(spec, available, base, root, *, reviewed=None):
     return cfg, args, identifiers
 
 
+def _build_design_job(spec, devices_available, cfg, root, args):
+    from osdiff import design, installed
+
+    system = spec["platform"]
+    device = _target(spec, "device", devices_available)
+    app = _app_id(spec, "baselineAppId", "the app under test")
+    navigation = spec.get("designNavigation", "procedure")
+    viewport = spec.get("designViewport", "native")
+    if not isinstance(viewport, str):
+        raise ValueError("Choose the device viewport or Match Figma.")
+    density = design.viewport_density(viewport, spec.get("designDensity"), system,
+                                     cfg.get("appium", {}).get("serverUrl", "http://127.0.0.1:4723"),
+                                     current=navigation == "current")
+    if navigation == "procedure":
+        files = spec.get("scenarios")
+        if not isinstance(files, list) or not files:
+            raise ValueError("Choose at least one JSON or Excel scenario file.")
+        paths = []
+        for value in files:
+            if not isinstance(value, str) or Path(value).suffix.lower() not in SCENARIO_EXTENSIONS:
+                raise ValueError("Choose a .json or .xlsx scenario file.")
+            paths.append(_path(root, value, Path(value).suffix.lower()))
+        manifest = (_path(root, _required(spec, "designManifest", "a design manifest"), ".json")
+                    if spec.get("designManifest") else None)
+        revision = _required(spec, "designRevision", "the design revision") if spec.get("designRevision") else None
+        design.procedure_references(paths, installed.load_scenarios(paths, system), system,
+                                    manifest=manifest, revision=revision)
+        for path in paths:
+            args.extend(["--scenario", path])
+        args.extend(["--device", device, "--app-id", app])
+        if manifest:
+            args.extend(["--design-manifest", manifest])
+        elif revision:
+            args.extend(["--design-revision", revision])
+    elif navigation in ("screen", "current"):
+        revision = _required(spec, "designRevision", "a design revision")
+        name = _required(spec, "designScreenName", "a screen name")
+        png = _path(root, _required(spec, "designPng", "a reference PNG"), ".png")
+        budget = spec.get("designBudget", .005)
+        top, bottom = spec.get("designIgnoreTop", 0), spec.get("designIgnoreBottom", 0)
+        map_path = design.approved_map_path(root, spec.get("designMap")) if navigation == "screen" else None
+        design.direct_reference(Path(png), revision, name, system, app, screen_map=map_path, budget=budget,
+                                ignore_top=top, ignore_bottom=bottom)
+        args.extend(["--device", device, "--app-id", app, "--reference-png", png, "--design-revision", revision,
+                     "--screen-name", name, "--max-changed-ratio", str(budget)])
+        args.extend(["--approved-map", str(map_path)] if map_path else ["--current-screen"])
+        if top or bottom:
+            args.extend(["--ignore-top", str(top), "--ignore-bottom", str(bottom)])
+    else:
+        raise ValueError("Choose a way to reach the design screen.")
+    if viewport == "match":
+        args.extend(["--viewport", viewport])
+    if density is not None:
+        args.extend(["--density", str(density)])
+    return cfg, args, [device]
+
+
 def build_mapping_job(spec, available, base, root):
     """Select exactly one baseline independently of the comparison's candidate."""
     mode = _required(spec, "mode", "a test workflow")
@@ -296,6 +364,10 @@ def build_mapping_job(spec, available, base, root):
     cfg = copy.deepcopy(base)
     choices = available[system]
     args = ["map-screens", "--platform", system]
+    if spec.get("keepOpen") is True:
+        if mode == "run":
+            raise ValueError("Keep-open mapping needs an installed baseline app on a connected device.")
+        args.append("--keep-open")
     binding = {"mode": mode, "platform": system}
     if mode == "run":
         _configure_virtual(spec, system, choices, cfg, root, baseline_only=True)
@@ -323,7 +395,7 @@ def build_readiness_job(spec, available, cfg, root, *, virtual_configured=False)
     """Prepare a check with no scenario requirement and no run artifact target."""
     mode = _required(spec, "mode", "a test workflow")
     system = _required(spec, "platform", "a platform")
-    if mode not in _MODES or system not in {"android", "ios"} or not available[system]["supported"]:
+    if mode not in _MODES | {"compare-design"} or system not in {"android", "ios"} or not available[system]["supported"]:
         raise ValueError("That workflow or platform is unavailable.")
     choices = available[system]
     args = ["check-readiness", "--mode", mode, "--platform", system]
@@ -331,6 +403,10 @@ def build_readiness_job(spec, available, cfg, root, *, virtual_configured=False)
         if not virtual_configured:
             _configure_virtual(spec, system, choices, cfg, root)
         return args, []
+    if mode == "compare-design":
+        device = _target(spec, "device", choices["devices"])
+        args.extend(["--device", device, "--app-id", _app_id(spec, "baselineAppId", "the app under test")])
+        return args, [device]
     if mode == "compare-installed":
         device = _target(spec, "device", choices["devices"])
         app_ids = [
@@ -440,10 +516,17 @@ class Dashboard:
         with self.lock:
             self._require_idle()
             available = inventory(self.root)
+            current_design = spec.get("mode") == "compare-design" and spec.get("designNavigation") == "current"
             if readiness_only:
+                if current_design:
+                    raise ValueError("The current-screen check verifies the open app when capture starts.")
                 cfg, args = copy.deepcopy(self.config), None
             else:
-                cfg, args, _ = build_job(spec, available, self.config, self.root)
+                cfg, args, identifiers = build_job(spec, available, self.config, self.root)
+            if current_design:
+                self._begin(spec, "comparison", "Checking the open app…", self._execute,
+                            (cfg, args, None, identifiers))
+                return
             readiness_args, identifiers = build_readiness_job(
                 spec, available, cfg, self.root, virtual_configured=not readiness_only,
             )
@@ -565,10 +648,11 @@ class Dashboard:
                 if (mapping.get("version") != 1 or binding["platform"] != mapping.get("platform")
                         or (binding["appId"] and binding["appId"] != mapping.get("appId"))):
                     raise ValueError("Screen map does not match the selected baseline.")
-                can_approve = code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
+                can_approve = (code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
+                               and mapping.get("replayVerified") is not False)
                 review = {"id": run_id, "document": document, "digest": scenario_digest(document),
                           "binding": binding, "canApprove": can_approve, "approved": False}
-            if code == 0 and (not review or not review["canApprove"]):
+            if code == 0 and not (review and review["document"]["screenMap"].get("screens")):
                 raise ValueError("No reviewable screen map was produced.")
         except (OSError, RuntimeError, ValueError) as exc:
             code = 1
@@ -593,16 +677,19 @@ class Dashboard:
             with TemporaryDirectory(prefix="osdiff-dashboard-") as directory:
                 config = Path(directory) / "config.json"
                 write_json(config, cfg)
-                code = self._command(readiness_args, config, values)
-                with self.lock:
-                    if code == 0 and (not self.job["checks"]
-                                      or any(check["status"] == "BLOCKED" for check in self.job["checks"])):
-                        code = 1
-                        self.job["log"].append("The readiness check returned no usable result.")
+                code = 0
+                if readiness_args:
+                    code = self._command(readiness_args, config, values)
+                    with self.lock:
+                        if code == 0 and (not self.job["checks"]
+                                          or any(check["status"] == "BLOCKED" for check in self.job["checks"])):
+                            code = 1
+                            self.job["log"].append("The readiness check returned no usable result.")
                 if code == 0 and args is not None:
                     with self.lock:
                         self.job["phase"] = "comparison"
-                        self.job["log"].append("Readiness checks passed. Starting comparison…")
+                        if readiness_args:
+                            self.job["log"].append("Readiness checks passed. Starting comparison…")
                     code = self._command(args, config, values)
                     with self.lock:
                         if code == 0 and not self.job["report"]:
@@ -777,6 +864,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.dashboard.approve_mapping(spec)
             elif self.path == "/api/apps":
                 self._json(200, {"apps": self.dashboard.list_apps(spec)})
+                return
+            elif self.path == "/api/design-screens":
+                from osdiff import design
+
+                system = _required(spec, "platform", "a platform")
+                if system not in {"android", "ios"}:
+                    raise ValueError("Choose Android or iOS.")
+                app = _app_id(spec, "appId", "the app under test")
+                self._json(200, {"screens": design.approved_screens(self.dashboard.root, system, app)})
                 return
             elif self.path == "/api/store":
                 self.dashboard.open_google_play(spec)

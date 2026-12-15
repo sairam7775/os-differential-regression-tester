@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased — Developer documentation and comments
+```mermaid
+flowchart LR
+    Base["v0.3.0 UI discovery"] --> Devices["v0.4.0 Physical store builds"]
+    Devices --> Evidence["v0.5.0 Fail-closed evidence"]
+    Evidence --> Current["Unreleased Figma and Excel workflows"]
+```
+
+## Unreleased
+
+- Renamed the dashboard, reports, and documentation to **UI review**.
+- Added local Figma visual comparison from an approved screen, a JSON or Excel
+  procedure, or an already-open screen. Excel checkpoints can point to PNGs in
+  column G.
+- Added temporary Android viewport matching with optional density, restoration
+  verification, and capture settings in the report.
+- Updated the prerequisites, test data preparation, dashboard procedure,
+  architecture, scenario format, and artifact contracts.
+
+### Earlier developer documentation and comments
 
 - Added module/helper contract docstrings and test-module scope notes without changing executable Python statements.
 - Added AGENTS.md, CLAUDE.md, developer/configuration/artifact guides, and a complete reference for the shipped configuration fields.
