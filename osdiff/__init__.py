@@ -1,3 +1,4 @@
-"""Package version marker; the executable CLI is the root osdiff.py script."""
+"""Tool identity and version; the executable CLI is the root osdiff.py script."""
 
+DISPLAY_NAME = "UI review"
 VERSION = "0.5.0"

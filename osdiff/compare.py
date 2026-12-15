@@ -19,6 +19,7 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
+from osdiff import DISPLAY_NAME
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
 from osdiff.pdf_report import design_capture_notes, write_pdf_report
 
@@ -884,6 +885,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "as proof that every hidden server- or feature-flag-driven state exists in the graph.</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
+    title = f"{DISPLAY_NAME} — {title}"
     body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
 <style>{css}</style></head><body><h1>{_e(project_name)} — {title}</h1>
 {banner}

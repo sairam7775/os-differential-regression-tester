@@ -1,4 +1,4 @@
-# OS Differential Regression Tester — v0.5.0
+# UI review — v0.5.0
 
 Use Appium to compare a mobile app across OS versions, compare two installed
 app variants, or check an installed app against approved Figma PNGs. The tool
@@ -15,7 +15,7 @@ release validation remains pending. [Validation scope](docs/DEVELOPER_GUIDE.md#t
 
 ## Choose a mode
 
-![OSDiff Test type screen with installed-app, store-app, virtual OS, and Figma comparison choices](docs/images/dashboard-test-types.png)
+![UI review Test type screen with installed-app, store-app, virtual OS, and Figma comparison choices](docs/images/dashboard-test-types.png)
 
 | Command | Devices | App source | Execution |
 | --- | --- | --- | --- |
@@ -210,6 +210,6 @@ Agent instructions are in [AGENTS.md](AGENTS.md); Claude-specific orientation is
 
 ## Credits
 
-sairam7775 created the OS Differential Regression Tester. OpenAI Codex assisted
+sairam7775 created UI review. OpenAI Codex assisted
 with screen mapping, scenario review, and verification.
 [Creator’s GitHub profile](https://github.com/sairam7775)

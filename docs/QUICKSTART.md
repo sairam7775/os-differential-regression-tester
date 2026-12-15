@@ -1,4 +1,4 @@
-# Local quick start — v0.5.0
+# UI review quick start — v0.5.0
 
 Read the [baseline assessment](BASELINE_ASSESSMENT.md) first: shared locator
 resolution, redaction, and validity defects remain unresolved.

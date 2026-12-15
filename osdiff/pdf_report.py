@@ -12,6 +12,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Image, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
+from osdiff import DISPLAY_NAME
 from osdiff.fsutil import private_file
 
 
@@ -116,7 +117,7 @@ def _footer(canvas, document):
     canvas.line(MARGIN, 29, PAGE[0] - MARGIN, 29)
     canvas.setFillColor(MUTED)
     canvas.setFont("Helvetica", 9)
-    canvas.drawString(MARGIN, 17, "UI comparison test details")
+    canvas.drawString(MARGIN, 17, f"{DISPLAY_NAME} test details")
     canvas.drawRightString(PAGE[0] - MARGIN, 17, f"Page {document.page}")
 
 

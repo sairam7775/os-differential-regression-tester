@@ -9,6 +9,7 @@ flowchart LR
 
 ## Unreleased
 
+- Renamed the dashboard, reports, and documentation to **UI review**.
 - Added local Figma visual comparison from an approved screen, a JSON or Excel
   procedure, or an already-open screen. Excel checkpoints can point to PNGs in
   column G.

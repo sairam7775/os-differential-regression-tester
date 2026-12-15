@@ -1,4 +1,4 @@
-# Prerequisites and setup
+# UI review prerequisites and setup
 
 Use a dedicated test phone, emulator, or simulator. Start from the repository root.
 The [quick start](QUICKSTART.md) takes you from setup to your first comparison.

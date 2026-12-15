@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
-from osdiff import devices, report_metadata
+from osdiff import DISPLAY_NAME, devices, report_metadata
 from osdiff.scenario_file import read_scenario
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, write_json, write_text
@@ -933,7 +933,7 @@ def doctor(args):
             ok, detail = _installed_appium_driver("xcuitest")
             add("XCUITest driver installed", ok, detail)
 
-    print(f"\nOS Differential Regression Tester — doctor ({mode}/{requested_platform})\n")
+    print(f"\n{DISPLAY_NAME} — doctor ({mode}/{requested_platform})\n")
     for name, ok, detail in rows:
         compact = " ".join(str(detail).split())
         if len(compact) > 180:
@@ -1601,7 +1601,7 @@ def main():
     """Parse CLI arguments and translate execution errors/cancellation into process exit codes."""
     parser = argparse.ArgumentParser(
         prog="osdiff",
-        description="Local mobile UI regression tester for OS and installed-app comparisons",
+        description=f"{DISPLAY_NAME} compares mobile UI across OS versions, installed apps, and Figma designs.",
     )
     parser.add_argument(
         "--config", default=str(TOOL_ROOT / "config" / "local-config.json")

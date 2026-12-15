@@ -1,4 +1,4 @@
-# Usage procedure — v0.5.0
+# UI review usage procedure — v0.5.0
 
 Choose the workflow for your question and prepare the starting state before
 opening the dashboard. Use [prerequisites](PREREQUISITES.md) for host and
