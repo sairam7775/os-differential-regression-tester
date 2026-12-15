@@ -69,11 +69,14 @@ use `.\scripts\osdiff.ps1` and enter each command on one line.
 
 ```bash
 ./scripts/osdiff.sh compare-installed --platform android --device DEVICE_SERIAL \
-  --baseline-app-id com.example.baseline --candidate-app-id com.example.candidate \
+  --baseline-app-id com.fujifilm.instaxminiLink --candidate-app-id com.fujifilm.instaxminilinkforns \
   --scenario scenarios/test-navigation.json --open
 ```
 
 For iOS, use `--platform ios --device DEVICE_UDID` and supply the bundle IDs.
+The Android example pairs mini Link with its Nintendo Switch edition on one
+phone. Complete each edition's onboarding before comparing. The editions may
+expose different control IDs for the same destination. [Mini Link test evidence](MINI_LINK_VALIDATION.md)
 Repeat `--scenario` for each journey to compare. The tool checks both installs
 before executing the scenarios sequentially in one Appium session. It uses the
 existing comparison thresholds, includes native text and values in hierarchy
@@ -191,10 +194,11 @@ When the name is unavailable, the package ID is still shown.
 
 ## Compare an installed app with Figma
 
-![Figma comparison setup with an Excel procedure, design revision, and Android viewport matching at 320 dpi](images/dashboard-figma-excel.png)
+![Dashboard showing the real mini Link Excel procedure and Android viewport matching at 320 dpi](images/dashboard-figma-excel.png)
 
-In this example, the workbook supplies the PNG paths, so the manifest field
-is blank. The selected 320 dpi matches a 2× export of a 360 × 640 logical frame.
+The mini Link workbook supplied the Home and Settings PNG paths in column G.
+The Fold captured Home at 720 × 1280 and Settings at 720 × 1452, both at 320 dpi,
+then verified restoration of its original display overrides.
 
 1. Export an approved Figma frame as an opaque PNG for each screen state you
    want to check. Set the scale so the PNG dimensions match the device viewport
@@ -204,7 +208,7 @@ is blank. The selected 320 dpi matches a 2× export of a 360 × 640 logical fram
    distinctive control and allow content to settle before capture. Use a
    checkpoint ID for each screen state.
 3. In an Excel procedure, use **Figma PNG** (column G) to enter the image path on
-   each checkpoint row. A simple filename such as `light_mode_selected.png`
+   each checkpoint row. A simple filename such as `settings-menu.png`
    refers to an image in the workbook folder. For JSON procedures or per-screen
    crop, mask, or tolerance settings, use the [sample manifest](examples/figma-manifest.json).
    Set its `revision` and match each `scenario` and `checkpoint` to the procedure.
@@ -321,7 +325,7 @@ preinstalled store binaries. Do not supply an APK, IPA, Simulator `.app`, or
 any reset hook that replaces a store binary.
 
 ```bash
-./scripts/osdiff.sh --config config/test-local.json market-run --platform android --app-id com.example.app --baseline-device OLD_SERIAL --candidate-device NEW_SERIAL --open
+./scripts/osdiff.sh --config config/test-local.json market-run --platform android --app-id com.fujifilm.instaxminiLink --baseline-device OLD_SERIAL --candidate-device NEW_SERIAL --open
 ```
 
 ```bash
@@ -373,12 +377,13 @@ For Figma runs, check the design revision, capture dimensions, density when
 overridden, applied masks, and the individual threshold. A mismatch in app
 content can account for a substantial changed-pixel ratio.
 
-![Synthetic Figma comparison showing the reference, matching app controls, and an intentionally missing magenta-highlighted block](images/figma-diff-fixture.png)
+![Mini Link Settings comparison showing the Japanese design, English app capture, and differences in magenta](images/figma-diff-fixture.png)
 
-The synthetic example measures 13.08% changed pixels. The highlighted block
-is present in the reference and missing from the app screenshot. Compare the
-measured change with your checkpoint's tolerance and inspect the region
-before deciding whether the change is expected.
+Mini Link Settings measured **8.13% changed pixels** against a **0.50%**
+threshold. The supplied reference shows Japanese text, a connected-printer
+indicator, and version 5.4.0. The English capture shows a disconnected printer
+and version 7.1.1. The overlay identifies those differences and changes in
+row spacing. [Mini Link test evidence](MINI_LINK_VALIDATION.md)
 Count skipped, blocked, and failed branches as incomplete. A PASS label or
 exit zero alone cannot support compatibility sign-off on this baseline.
 [Artifact reference](ARTIFACTS.md)

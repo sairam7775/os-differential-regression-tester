@@ -1,8 +1,8 @@
 # UI review quick start — v0.5.0
 
-Read the [baseline assessment](BASELINE_ASSESSMENT.md) first: shared locator
-resolution, redaction, and validity defects remain unresolved.
-The following describes setup and command shapes; it is not device test evidence.
+Start with the [prerequisites](PREREQUISITES.md) and use the
+[connected-device mini Link example](MINI_LINK_VALIDATION.md) to see how the
+tool reports test outcomes and preflight blockers.
 
 ```mermaid
 flowchart LR
@@ -41,8 +41,8 @@ macOS/Linux:
 ./scripts/osdiff.sh doctor --mode market --platform android
 ```
 
-On macOS, substitute `--platform ios` to inspect iOS prerequisites. Keep the full
-installation output: Windows setup does not yet check every Python exit code.
+On macOS, substitute `--platform ios` to inspect iOS prerequisites. Keep the
+setup output to identify any dependency installation failure.
 If `python` is only a Windows Store alias, install/select a working interpreter
 before setup. The wrappers use this project's `.venv`, not an arbitrary activated one.
 
@@ -81,7 +81,7 @@ targeting and should not be pasted into public reports.
 
 ```bash
 ./scripts/osdiff.sh market-run --platform android \
-  --app-id com.example.app --baseline-device OLD_SERIAL \
+  --app-id com.fujifilm.instaxminiLink --baseline-device OLD_SERIAL \
   --candidate-device NEW_SERIAL --open
 ```
 

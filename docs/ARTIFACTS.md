@@ -1,10 +1,10 @@
 # Artifact data contracts — v0.5.0
 
 These fields describe the current dictionaries written by the code, not a formal
-JSON schema. Keep extensions backward compatible or document migrations. Values
-in examples are synthetic; do not publish real credentials, device identifiers,
-screenshots, or hierarchy. Retention is local and disabled by default.
-The documentation images use synthetic fixture data.
+JSON schema. Keep extensions backward compatible or document migrations.
+The guide images show a selected subset of the mini Link run. Keep raw device
+identifiers, personal screenshots, and hierarchy in the private run folders.
+Retention is local and disabled by default. [Mini Link test evidence](MINI_LINK_VALIDATION.md)
 
 ## Paths and mode distinctions
 
@@ -178,7 +178,7 @@ flowchart TD
     ReviewGate -->|No| Pass["PASS"]
 ```
 
-For example, a Figma screenshot with the expected dimensions and 2% changed
+For example, the mini Link Settings capture had the expected dimensions and 8.13% changed
 pixels fails a checkpoint with a 0.5% limit. If the captured screenshot has
 the wrong dimensions, that checkpoint is `INVALID` and has no eligible visual score.
 
