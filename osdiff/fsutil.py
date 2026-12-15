@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -46,12 +47,18 @@ def write_json(path, value):
 
 
 def redact_values(text, values):
-    """Replace configured literal values in plain text."""
+    """Redact configured values and their common text representations."""
     result = str(text or "")
-    for value in values or []:
-        if value:
-            result = result.replace(str(value), "<REDACTED>")
-    return result
+    secrets = set()
+    for raw in values or []:
+        if raw:
+            value = str(raw)
+            secrets.update((value, repr(value)[1:-1], json.dumps(value)[1:-1],
+                            json.dumps(value, ensure_ascii=False)[1:-1]))
+    if not secrets:
+        return result
+    pattern = "|".join(map(re.escape, sorted(secrets, key=lambda value: (-len(value), value))))
+    return re.sub(pattern, "<REDACTED>", result)
 
 
 def redact_data(value, secrets):

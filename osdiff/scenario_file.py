@@ -156,13 +156,15 @@ def validate_artifact_paths(scenarios):
         if name.casefold() in names:
             raise ValueError(f"Duplicate scenario name: {name!r}")
         names.add(name.casefold())
+        platforms = set(scenario.get("platforms", ("android", "ios")))
         for step in scenario["steps"]:
             if not isinstance(step, dict) or not isinstance(step.get("type"), str):
                 raise ValueError(f"Invalid step in scenario {name!r}")
             if step["type"] != "checkpoint":
                 continue
             checkpoint = _identifier(step.get("id"), f"Checkpoint ID in {name!r}")
-            asset = f"{name}__{checkpoint}".casefold()
-            if asset in assets:
+            applicable = platforms.intersection(step.get("platforms") or platforms)
+            checkpoint_assets = {(platform, f"{name}__{checkpoint}".casefold()) for platform in applicable}
+            if checkpoint_assets & assets:
                 raise ValueError(f"Duplicate checkpoint in {name!r}: {checkpoint!r}")
-            assets.add(asset)
+            assets.update(checkpoint_assets)

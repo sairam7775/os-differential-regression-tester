@@ -55,6 +55,10 @@ UNSUPPORTED_CONTAINERS = ("viewpager", "horizontalscrollview", "webview", "surfa
                           "xcuielementtypepageindicator")
 
 
+class CrawlNavigationError(RuntimeError):
+    """A verified app screen lacks an expected control or leads to another known screen."""
+
+
 def _truthy(value):
     """Normalize selected XML string booleans from Android/iOS hierarchy attributes."""
     return str(value).lower() in {"1", "true", "yes"}
@@ -356,8 +360,8 @@ def discover_actions(source, platform, cfg):
     return actions[:max_actions], blocked, input_nodes
 
 
-def _find_elements(driver, locator):
-    """Query a locator and collapse exceptions to no matches; transport errors lose their cause."""
+def _find_elements(driver, locator, *, strict=False):
+    """Query a locator and optionally preserve transport errors."""
     mapping = {
         "id": AppiumBy.ID, "accessibility_id": AppiumBy.ACCESSIBILITY_ID,
         "xpath": AppiumBy.XPATH, "class_name": AppiumBy.CLASS_NAME,
@@ -368,6 +372,8 @@ def _find_elements(driver, locator):
     try:
         return driver.find_elements(by, locator["value"])
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -386,11 +392,14 @@ def _verified_control(driver, platform, action, cfg, *, input_field=False):
     expected = action.get("controlIdentity")
     if not expected:
         return None
+    queried, any_matches = False, False
     for locator in action["locators"]:
         if locator["strategy"] == "class_name":
             continue
+        elements = _find_elements(driver, locator, strict=True)
+        queried, any_matches = True, any_matches or bool(elements)
         matches = []
-        for element in _find_elements(driver, locator):
+        for element in elements:
             attrs = {key: element.get_attribute(key) for key in CONTROL_ATTRIBUTES[platform]}
             if _control_identity(platform, attrs, input_field=input_field) == expected:
                 matches.append((element, attrs))
@@ -404,6 +413,8 @@ def _verified_control(driver, platform, action, cfg, *, input_field=False):
                     or _control_danger(platform, attrs, cfg)):
                 return None
             return element
+    if not input_field and queried and not any_matches:
+        raise CrawlNavigationError("Expected control is absent on the app screen")
     return None
 
 
@@ -732,6 +743,8 @@ def replay_path(server_url, runtime, platform, path_actions, cfg, driver=None):
                 rec["status"] = "passed"
             except Exception as exc:
                 rec["status"] = "failed"
+                if isinstance(exc, CrawlNavigationError):
+                    rec["failureKind"] = "navigation"
                 rec["error"] = f"{type(exc).__name__}: {exc}"
                 raise
             finally:
@@ -899,6 +912,7 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
     screens = baseline_graph.get("screens", [])
     marker_counts = Counter(marker for screen in screens for marker in screen.get("markers", []))
     distinct_markers = {marker for marker, count in marker_counts.items() if count == 1}
+    known_fingerprints = {screen.get("stateFingerprint") for screen in screens}
     driver = None
     deterministic_all = True
     try:
@@ -940,11 +954,17 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
                 )
                 captured.append(checkpoint)
                 if not verified:
+                    if state_id in known_fingerprints:
+                        raise CrawlNavigationError("Candidate reached a different known baseline screen")
                     raise RuntimeError("Candidate destination could not be verified")
                 reproduced += 1
             except Exception as exc:
+                navigation = isinstance(exc, CrawlNavigationError) or bool(
+                    trace and trace[-1].get("failureKind") == "navigation"
+                )
                 failures.append({"checkpoint": checkpoint, "error": f"{type(exc).__name__}: {exc}",
-                                 "path": path_actions, "trace": trace})
+                                 "path": path_actions, "trace": trace,
+                                 "kind": "navigation" if navigation else "evidence"})
                 _close_driver(driver)
                 driver = None
     finally:
@@ -965,6 +985,12 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
         "actions": [],
         "checkpointsCaptured": captured,
         "checkpointsExpected": [screen["checkpoint"] for screen in screens],
+        "checkpointFailures": {
+            failure["checkpoint"]: redact_data(
+                {key: failure[key] for key in ("error", "trace")}, _sensitive_values(cfg)
+            ) | {"kind": failure["kind"]}
+            for failure in failures
+        },
         "crawler": {
             "baselineScreens": len(screens),
             "reproducedScreens": reproduced, "failedPaths": len(failures),

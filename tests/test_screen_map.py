@@ -515,6 +515,18 @@ class ScreenMapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approval"):
             screen_map.validate_review(scenario)
 
+    def test_replay_allows_reviewed_app_dialog_and_stops_at_permission_surface(self):
+        mapping = {"appId": "example.app", "screens": [
+            {"id": "choice", "match": {"fingerprint": "fixture", "markers": []}},
+        ]}
+        playback = screen_map.Playback(Mock(), "android", {"udid": "fixture"}, None, {"screenMap": mapping})
+        observed = screen_map.Snapshot("fixture", {}, (), [], False, {}, {}, "Choose a test option.", "region")
+        with patch.object(screen_map, "snapshot", return_value=observed):
+            self.assertIs(playback.require_screen("choice"), observed)
+            observed.user_gate = "permission"
+            with self.assertRaises(screen_map.MappingBlocked):
+                playback.require_screen("choice")
+
     def test_permission_window_blocks_controls_and_live_external_app_stops_replay(self):
         class WithOverlay(AndroidApp):
             @property

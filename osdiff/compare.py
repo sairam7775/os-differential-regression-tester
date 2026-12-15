@@ -26,6 +26,7 @@ DEFAULT_HIERARCHY_ATTRIBUTES = (
     "type", "class", "name", "label", "text", "value", "resource-id", "content-desc", "enabled", "clickable",
 )
 DEFAULT_SEMANTIC_ATTRIBUTES = ("text", "label", "content-desc", "value", "enabled", "checked", "selected")
+DEFAULT_CONTROL_STATES = {"enabled": {"true", "1"}, "checked": {"false", "0"}, "selected": {"false", "0"}}
 SYSTEM_KINDS = {"permission", "camera", "photo_picker", "file_picker"}
 CAPTURES_DIR = "screen-captures"
 COMPARISONS_DIR = "screen-comparisons"
@@ -84,7 +85,8 @@ def _signature_counts(path, cfg):
             signature = f"depth={depth}|parent={parent_kind}|tag={element.tag}|" + "|".join(attrs)
             counts[signature] += 1
         values = tuple((key, _normalized_attr(key, element.attrib[key], cfg))
-                       for key in semantic_keys if element.attrib.get(key) not in (None, ""))
+                       for key in semantic_keys if element.attrib.get(key) not in (None, "")
+                       and element.attrib[key].lower() not in DEFAULT_CONTROL_STATES.get(key, ()))
         if values:
             identity = tuple(_normalized_attr(key, element.get(key, ""), cfg)
                              for key in ("resource-id", "name", "type", "class"))
@@ -341,7 +343,16 @@ def _summary_map(path):
         name = entry.get("scenario")
         if not isinstance(name, str) or not name or name in entries or entry.get("status") not in ("passed", "failed"):
             return None
-        if not _valid_actions(entry.get("actions", [])):
+        if (not _valid_actions(entry.get("actions", []))
+                or any(not isinstance(entry.get(key), (str, type(None))) for key in ("error", "captureFailedCheckpoint"))
+                or any(not isinstance(entry.get(key, False), bool) for key in ("setupFailed", "blockedSystemUI"))):
+            return None
+        failures = entry.get("checkpointFailures", {})
+        if not isinstance(failures, dict) or any(
+            not isinstance(failure, dict) or failure.get("kind") not in ("navigation", "evidence")
+            or not isinstance(failure.get("error"), str) or not isinstance(failure.get("trace"), list)
+            for failure in failures.values()
+        ):
             return None
         for key in ("checkpointsExpected", "checkpointsCaptured"):
             values = entry.get(key, [])
@@ -527,11 +538,17 @@ def _execution_results(results_root, platform, *, summaries=None):
 def _score(item, cfg):
     """Assign the maximum applicable risk score and reason labels, rather than summing scores."""
     if item["missingCandidate"]:
-        return 98, ["checkpoint_missing_on_new_os"]
+        reasons = ["checkpoint_missing_on_new_os"]
+        if item.get("candidateNavigationFailure"):
+            reasons.append("candidate_navigation_failed")
+        return 98, reasons
     if item["missingBaseline"]:
         return 60, ["baseline_coverage_missing"]
     score = 0
     reasons = []
+    if item.get("candidateNavigationFailure"):
+        score = 98
+        reasons.append("candidate_navigation_failed")
     for behavior in item["behaviorRegressions"]:
         if behavior["type"] in ("assertion_regression", "action_failure"):
             score = max(score, 92)
@@ -613,6 +630,10 @@ def compare_platform(results_root, platform, cfg, report_root):
     captures, capture_failures = _export_captures(results_root, platform, report_root)
     roles = ("baseline", "candidate")
     summaries = tuple(_summary_map(results_root / platform / role / "run-summary.json") for role in roles)
+    candidate_issues = {
+        (scenario, checkpoint): failure for scenario, entry in (summaries[1] or {}).items()
+        for checkpoint, failure in entry.get("checkpointFailures", {}).items()
+    }
     output = _execution_results(results_root, platform, summaries=summaries)
     for role, entries, discovered in zip(roles, summaries, (baseline, candidate)):
         if entries is None:
@@ -625,7 +646,10 @@ def compare_platform(results_root, platform, cfg, report_root):
                 if scenario not in captured_scenarios and not promised:
                     capture_failures.setdefault((scenario, "__no_checkpoints__"), ["no_checkpoints_captured"])
             for checkpoint in promised:
-                if (scenario, checkpoint) not in discovered:
+                key = (scenario, checkpoint)
+                route_failure = (role == "candidate" and checkpoint not in entry.get("checkpointsCaptured", [])
+                                 and candidate_issues.get(key, {}).get("kind") == "navigation")
+                if key not in discovered and not route_failure:
                     capture_failures.setdefault((scenario, checkpoint), []).append(f"{role}_checkpoint_state_missing")
         for scenario, checkpoint in discovered:
             entry = entries.get(scenario)
@@ -635,7 +659,7 @@ def compare_platform(results_root, platform, cfg, report_root):
         if checkpoint := row.get("captureFailedCheckpoint"):
             capture_failures.setdefault((row["scenario"], checkpoint), []).extend(row["reasons"])
 
-    checkpoint_keys = sorted(set(baseline) | set(candidate) | set(captures) | set(capture_failures))
+    checkpoint_keys = sorted(set(baseline) | set(candidate) | set(captures) | set(capture_failures) | set(candidate_issues))
     if not checkpoint_keys:
         # A successful run with zero checkpoints is not a valid compatibility result.
         if not any(item.get("comparisonStatus") == "INVALID" for item in output):
@@ -672,6 +696,9 @@ def compare_platform(results_root, platform, cfg, report_root):
             "visual": {},
         }
         images = captures.get((scenario, checkpoint), {})
+        failure = candidate_issues.get((scenario, checkpoint))
+        if failure and failure["kind"] == "navigation":
+            item["candidateNavigationFailure"] = True
         evidence_errors = list(capture_failures.get((scenario, checkpoint), []))
         if any(entries is None for entries in summaries):
             evidence_errors.append("checkpoint_execution_unverified")
@@ -694,7 +721,8 @@ def compare_platform(results_root, platform, cfg, report_root):
             else:
                 item["behaviorRegressions"] = _behavior(baseline_state, candidate_state, cfg)
                 metadata = candidate_state.get("metadata")
-                if isinstance(metadata, dict) and metadata.get("destinationVerified") is False:
+                if (isinstance(metadata, dict) and metadata.get("destinationVerified") is False
+                        and not item.get("candidateNavigationFailure")):
                     evidence_errors.append("candidate_destination_unverified")
             hierarchy = _checkpoint_hierarchy(
                 baseline_dir, candidate_dir, baseline_state or {}, candidate_state or {}, cfg)
@@ -737,6 +765,12 @@ def compare_platform(results_root, platform, cfg, report_root):
         if evidence_errors:
             item.update(comparisonStatus="INVALID", riskScore=100, severity="Invalid")
             item.setdefault("reasons", []).extend(evidence_errors)
+        if failure:
+            item["behaviorRegressions"].append({
+                "type": "candidate_navigation_failed" if failure["kind"] == "navigation" else "candidate_evidence_unavailable",
+                "error": failure["error"],
+                "trace": failure["trace"],
+            })
         if item.get("comparisonStatus") != "INVALID":
             score, reasons = _score(item, cfg)
             item["riskScore"] = score

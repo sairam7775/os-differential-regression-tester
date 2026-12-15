@@ -35,7 +35,7 @@ sys.path.insert(0, str(TOOL_ROOT))
 from osdiff import DISPLAY_NAME, devices, report_metadata
 from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
-from osdiff.fsutil import private_dir, write_json, write_text
+from osdiff.fsutil import private_dir, redact_values, write_json, write_text
 
 
 class VirtualOSIdentityError(RuntimeError):
@@ -99,17 +99,13 @@ def appium_ready(url):
 
 
 def _redact_file(path, env_names):
-    """Best-effort literal secret replacement in a server log; other artifacts are unaffected."""
+    """Remove configured values from the retained server log."""
     path = Path(path)
     if not path.exists():
         return
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-        for env_name in env_names:
-            secret = os.getenv(env_name)
-            if secret:
-                text = text.replace(secret, "<REDACTED>")
-        path.write_text(text, encoding="utf-8")
+        path.write_text(redact_values(text, [os.getenv(name) for name in env_names]), encoding="utf-8")
     except Exception:
         pass
 
@@ -1055,7 +1051,8 @@ def compare_installed_cmd(args):
 
     cfg = load_config(args.config)
     platform_name = args.platform
-    scenarios = installed.load_scenarios(scenario_files(args), platform_name)
+    scenario_paths = scenario_files(args)
+    scenarios = installed.load_scenarios(scenario_paths, platform_name)
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     runtime = {
         "udid": args.device,
@@ -1074,7 +1071,7 @@ def compare_installed_cmd(args):
             for role, app_id in zip(("baseline", "candidate"), app_ids)
         ],
     }
-    with _test_run(cfg, "-installed", details) as (run_root, report_root):
+    with _test_run(cfg, "-installed", details, protected_paths=scenario_paths) as (run_root, report_root):
         comparison = installed.run_pair(
             server, runtime, platform_name, app_ids, scenarios, run_root / platform_name
         )
@@ -1148,7 +1145,10 @@ def compare_design_cmd(args):
         target.update(device, **apps.get(args.app_id, {}))
         target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
 
-    with _test_run(cfg, "-design", details, protected_paths=[frame["png"] for frame in frames.values()]) as (run_root, report_root):
+    protected_paths = [frame["png"] for frame in frames.values()]
+    protected_paths.extend(args.scenario or [])
+    protected_paths.extend(Path(path).expanduser() for path in (args.design_manifest, args.approved_map) if path)
+    with _test_run(cfg, "-design", details, protected_paths=protected_paths) as (run_root, report_root):
         references = design.stage_references(frames, report_root)
         output = run_root / system
         print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
@@ -1278,12 +1278,14 @@ def market_run_cmd(args):
     cfg = load_config(args.config)
     platform_name = args.platform
     scenarios = None
+    scenario_paths = []
     if getattr(args, "scenario", None):
         from osdiff import installed
 
         if args.unsafe_full_crawl:
             raise ValueError("--unsafe-full-crawl applies only to automatic market runs.")
-        scenarios = installed.load_scenarios(scenario_files(args), platform_name)
+        scenario_paths = scenario_files(args)
+        scenarios = installed.load_scenarios(scenario_paths, platform_name)
     policy = cfg.get("marketMode", {})
     crawler_cfg = dict(cfg.get("crawler", {}))
     crawler_cfg["sensitiveValues"] = [
@@ -1301,7 +1303,7 @@ def market_run_cmd(args):
             for role in ("baseline", "candidate")
         ],
     }
-    with _test_run(cfg, "-market-real", details) as (run_root, report_root):
+    with _test_run(cfg, "-market-real", details, protected_paths=scenario_paths) as (run_root, report_root):
         server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
         if platform_name == "android":
             allowed = args.allow_android_installer or policy.get(

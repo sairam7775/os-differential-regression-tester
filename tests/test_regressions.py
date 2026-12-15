@@ -128,6 +128,38 @@ class ComparatorRegressionTests(unittest.TestCase):
             self.assertEqual(row["comparisonStatus"], "REVIEW")
             self.assertIn("ui_semantics_changed", row["reasons"])
 
+    def test_default_wrapper_state_does_not_create_a_semantic_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for role in ("baseline", "candidate"):
+                self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
+                self._checkpoint(root, role)
+                nodes = '<node class="Text" text="Sample" enabled="true"/>' * 50
+                if role == "candidate":
+                    nodes += '<node class="Wrapper" enabled="true" checked="false"/>'
+                (root / "android" / role / "flow/home/source.xml").write_text(f"<hierarchy>{nodes}</hierarchy>")
+            row, = compare_platform(root, "android", self.cfg, root / "report")
+            self.assertEqual(row["comparisonStatus"], "PASS")
+
+    def test_crawler_navigation_and_infrastructure_failures_have_distinct_rows(self):
+        for kind, status in (("navigation", "FAIL"), ("evidence", "INVALID")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                self._checkpoint(root, "baseline")
+                self._write_summary(root, "baseline", [{"scenario": "flow", "status": "passed",
+                                                       "checkpointsCaptured": ["home"]}])
+                self._write_summary(root, "candidate", [{"scenario": "flow", "status": "passed",
+                                                        "checkpointsExpected": ["home"], "checkpointsCaptured": [],
+                                                        "checkpointFailures": {"home": {
+                                                            "kind": kind, "error": "fixture failure", "trace": [],
+                                                        }}}])
+                rows = compare_platform(root, "android", self.cfg, root / "report")
+                row, = rows
+                self.assertEqual(row["comparisonStatus"], status)
+                self.assertEqual(row["behaviorRegressions"][0]["error"], "fixture failure")
+                summary = write_report(root / "report", rows, coverage={"android": {"coverageStatus": "PARTIAL"}})
+                self.assertEqual(summary["overallStatus"], "INVALID")
+
     def test_overlay_highlights_counted_blue_channel_changes(self):
         from osdiff.compare import visual
 

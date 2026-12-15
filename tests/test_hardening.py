@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from osdiff import crawler
 from osdiff.compare import compare_platform, write_report
+from osdiff.fsutil import redact_values
 
 
 class CrawlerHardeningTests(unittest.TestCase):
@@ -214,6 +215,18 @@ class CrawlerHardeningTests(unittest.TestCase):
             crawler.execute_action(driver, "ios", action, 0)
         button.click.assert_not_called()
 
+    def test_missing_control_is_distinct_from_transport_failure(self):
+        source = ('<hierarchy><node class="Button" resource-id="home" text="Home" '
+                  'clickable="true" bounds="[0,0][16,16]"/></hierarchy>')
+        action, = crawler.discover_actions(source, "android", {})[0]
+        driver = Mock()
+        driver.find_elements.return_value = []
+        with self.assertRaises(crawler.CrawlNavigationError):
+            crawler.execute_action(driver, "android", action, 0)
+        driver.find_elements.side_effect = OSError("connection unavailable")
+        with self.assertRaises(OSError):
+            crawler.execute_action(driver, "android", action, 0)
+
     def test_candidate_replay_collects_intermediate_and_final_input_blockers(self):
         driver = Mock(page_source="<hierarchy/>")
         blocker = {"reason": "input_not_verified"}
@@ -339,6 +352,13 @@ class CrawlerHardeningTests(unittest.TestCase):
 
 
 class ReportHardeningTests(unittest.TestCase):
+    def test_redaction_handles_assertion_and_log_escaping(self):
+        secret = "fixture\\line\nÅ"
+        raw = f"{secret} {secret!r} {json.dumps(secret)}"
+        scrubbed = redact_values(raw, [secret])
+        self.assertEqual(scrubbed.count("<REDACTED>"), 3)
+        self.assertNotIn("fixture", scrubbed)
+
     def test_partial_coverage_makes_report_invalid(self):
         with tempfile.TemporaryDirectory() as td:
             summary = write_report(
