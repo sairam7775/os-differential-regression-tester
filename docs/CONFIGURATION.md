@@ -35,18 +35,20 @@ config value. --allow-android-installer replaces the configured installer list.
 The explicit unsafe crawl flag disables keyword filtering but is unsuitable for
 the automatic safe-mode business workflow. No flag can waive app version/build equality.
 
-Auto-run --app overrides its virtual binary and clears sample identity to permit
-inference; --app-package/--app-activity/--bundle-id are only applied inside that
---app override path in the current code. Without --app, edit JSON app identity.
+Auto-run `--app` overrides its virtual binary and clears the sample identity.
+The tool reads the identity from the binary or the Appium session. Supply
+`--app-package` or `--bundle-id` with `--app` if it cannot verify that identity.
+Without `--app`, edit the app identity in the JSON configuration.
 --baseline-os/--candidate-os override virtual API/runtime values; --device-type
 overrides the iOS simulator profile. Run mode uses config plus explicit scenario files.
 Both virtual commands require evidence of a difference in the booted OS targets.
 Equal or unverified OS identity blocks comparison and saves an INVALID report.
+A requested platform skipped by the host or configuration also makes the run INVALID.
 
-The dashboard enables `strictScenarioEvidence` on virtual targets. In that mode
-an assertion failure, a continued action failure, or an unreadable capture fails
-the scenario. Scripted comparisons of already installed apps also use these checks.
-Strict `terminate_app` steps verify that the process stopped before continuing.
+All scripted modes record failed assertions and actions in the final verdict.
+`continueOnFailure` allows more evidence to be collected after a failed action.
+The dashboard enables `strictScenarioEvidence` on virtual targets. Strict execution
+stops immediately on failed checkpoint assertions and verifies `terminate_app`.
 
 Values are loosely validated dictionaries. Choose positive limits, non-negative
 seconds, 0..1 comparison fractions, valid regexes, and trusted path/identifier strings;
@@ -62,7 +64,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `appium.startupTimeoutSeconds` | `30` | Seconds allowed for owned server startup; independent of device boot, reset, and element timeouts. |
 | `appium.logLevel` | `"error"` | Appium server verbosity; higher levels can increase sensitive log exposure. |
 | `appium.saveServerLog` | `false` | Retain owned server log after attempted literal redaction when true; default false removes it on normal cleanup. |
-| `appium.sensitiveEnvNames` | `["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]` | Environment-variable names whose nonempty values are collected for some log/hierarchy redaction. Other artifact channels are not fully covered. |
+| `appium.sensitiveEnvNames` | `["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]` | Nonempty environment values are collected for log, hierarchy, and structured evidence redaction. |
 | `android.enabled` | `true` | Include Android in virtual run/auto-run and doctor selection; market-run uses its explicit platform argument. |
 | `android.appPath` | `"../apps/app-debug.apk"` | Virtual APK path, resolved relative to this config directory. ../apps points to the tool-root apps directory. Not used as a market binary. |
 | `android.appPackage` | `"com.example.mobile"` | Virtual target package ID; override/inference behavior differs when auto-run --app is supplied. |
@@ -99,10 +101,11 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `comparison.durationRegressionFactor` | `1.75` | Candidate duration multiplier relative to a positive baseline; extra-seconds threshold must also pass. |
 | `comparison.minimumDurationRegressionSeconds` | `1.0` | Minimum absolute candidate-minus-baseline seconds, used with the duration factor. |
 | `comparison.hierarchyChangeWarningRatio` | `0.15` | Multiset hierarchy difference fraction triggering REVIEW; not a semantic missing-control guarantee. |
-| `comparison.hierarchyAttributes` | `["type", "class", "name", "label", "resource-id", "content-desc", "enabled", "clickable"]` | Attributes used for hierarchy signatures. Shipped defaults omit Android text and iOS value; this known gap can miss text-only changes. |
+| `comparison.hierarchyAttributes` | See shipped JSON | Attributes used for hierarchy signatures, including native text and value. |
+| `comparison.semanticAttributes` | `["text", "label", "content-desc", "value", "enabled", "checked", "selected"]` when omitted | A change to these fields independently triggers REVIEW. Use the ignore patterns for expected dynamic values. |
 | `comparison.hierarchyIgnoreValuePatterns` | `[]` | Case-sensitive Python regex replacements for dynamic hierarchy values before comparison. |
 | `comparison.ignoreRegions` | see shipped JSON | Per-platform comparison masks. These do not redact stored screenshots or report originals. |
-| `crawler.safeMode` | `true` | Apply deny keyword filtering during discovery. Shared-locator targeting is a confirmed unresolved defect; true is not a safety certification. |
+| `crawler.safeMode` | `true` | Verify app foreground, live control identity, and deny policy before interacting. |
 | `crawler.maxScreens` | `120` | Baseline unique-state limit; reaching configured thresholds conservatively makes coverage partial. |
 | `crawler.maxDepth` | `12` | Maximum action-path depth from reset launch; action-bearing frontier at this depth makes coverage partial. |
 | `crawler.maxActionsPerScreen` | `24` | Cap retained actions after sorting; excess actions are recorded as truncation blockers. |
@@ -119,7 +122,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `crawler.fingerprintAttributes` | `["type", "class", "name", "label", "value", "text", "resource-id", "content-desc", "enabled", "clickable", "scrollable"]` | Tree attributes used to discover distinct states; text/value are included by default. |
 | `crawler.fingerprintIgnorePatterns` | `["\\b\\d{1,2}:\\d{2}\\b", "\\b\\d{4}-\\d{2}-\\d{2}\\b"]` | Case-sensitive Python regexes replaced with a dynamic marker before fingerprinting; overbroad rules can merge distinct states. |
 | `crawler.resetTimeoutSeconds` | `45` | Seconds allowed for each reset subprocess/hook; not a complete crawl/session timeout. |
-| `crawler.allowedSystemPackages` | see shipped JSON | Per-platform additions to built-in allowed system surfaces. Empty arrays do not remove built-in allowances. |
+| `crawler.allowedSystemPackages` | See shipped JSON | Per-platform additions to built-in system surfaces in automatic unsafe mode only. |
 | `marketMode.androidAllowedInstallers` | `["com.android.vending"]` | Installer metadata packages accepted for Android origin policy; CLI --allow-android-installer replaces this list when supplied. |
 | `marketMode.requireSameHardwareModel` | `false` | Require verified same model when true; false allows model differences with warnings and possible hardware confounding. |
 | `marketMode.iosRequireAppStoreAttestation` | `true` | Enable early iOS CLI attestation requirement. Disabling this does not bypass later marketOriginVerified validation. |
@@ -131,7 +134,7 @@ of a valid comparison. See BASELINE_ASSESSMENT.md for concrete gaps.
 | `artifactPrivacy.privatePermissions` | `true` | Informational setting in this baseline; helpers attempt POSIX permissions unconditionally and do not consult this value. Windows ACLs are unchanged. |
 | `artifactPrivacy.notes` | see shipped JSON | Informational privacy limitations; not executable validation. |
 | `artifactPrivacy.sensitiveRegions` | `{"android": [], "ios": []}` | Per-platform screenshot rectangles blacked out before storage. Empty lists mean no pixel redaction. |
-| `artifactPrivacy.retentionDays` | `0` | Zero disables cleanup; positive days deletes old tool-root run directories based on directory mtime. |
+| `artifactPrivacy.retentionDays` | `0` | Positive days remove old run directories based on mtime. Approved maps and active inputs are retained. |
 
 ## Nested region and input-rule fields
 
@@ -151,10 +154,11 @@ Default comparison rectangles mask the upper 3.5% of Android and 5.5% of iOS
 screens. These are comparison noise policies, not privacy guarantees. Sensitive
 regions default empty; configure them using known test UI geometry.
 
-Each autoInputRules item uses `pattern` (case-insensitive regex) and `env` (variable
-name) or `value` (inline fallback). Pattern matching uses the selected field label.
-The first match wins. A missing/empty value creates a blocker. Duplicate controls,
-failed clears, encoded secrets, and inline-value redaction need stabilization.
+Each `autoInputRules` item uses `pattern` (case-insensitive regex) and `env`
+(variable name) or `value` (inline fallback). The first match on the field label
+or resource ID's final segment wins. Use `"secure": true` for any credential rule.
+Password and PIN rules already require a verified native secure field.
+Missing values, ambiguous fields, and failed input operations leave blockers.
 
 ## Design comparison options
 
@@ -215,12 +219,11 @@ there is no shell evaluation or bundled reset tool. See REAL_DEVICE_MARKET_MODE.
 
 ## Evidence and privacy
 
-Feature flags and notes do not establish tested behavior. Primary provenance IDs
-are masked/hashed; errors/trace/assertion metadata is not yet fully sanitized.
-Literal hierarchy redaction can corrupt XML. POSIX permissions are best-effort,
-privatePermissions is not a runtime toggle, and Windows ACLs are unchanged.
-Retained screenshots may contain unmasked personal information. Use dedicated
-non-personal data and preserve the handoff safety/validity constraints.
+Primary provenance IDs are masked and hashed. Configured sensitive values are
+redacted from parsed hierarchy, checkpoint metadata, and traces. Screenshot
+redaction uses `artifactPrivacy.sensitiveRegions`. POSIX permissions are
+best effort, and Windows inherits local filesystem permissions. Use dedicated
+non-personal test data.
 
 See ARTIFACTS.md for output fields, SCENARIOS.md for scenario data, and
 BASELINE_ASSESSMENT.md for actual validation results and unfinished fixes.

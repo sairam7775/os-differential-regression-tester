@@ -93,10 +93,12 @@ capture. The runner verifies approval of the exact generated scenario content.
 | `activate_app` | `appId` | Activate specified app |
 | `checkpoint` | `id`, optional `assertions`, `settleSeconds` | Readiness assertions, settling, screenshot/hierarchy/state capture |
 
-Non-checkpoint steps may set `platforms` and `continueOnFailure`. The latter
-records a failed action and continues; current scenario status can still be
-passed. Failure evidence after the last checkpoint requires summary validation.
-`secure` is an example metadata hint on text entry; it does not enforce redaction.
+Use `platforms` to restrict a step to selected operating systems. For ordinary
+actions, `continueOnFailure` continues to collect evidence and records a failed
+scenario verdict, even when the failed action follows the last checkpoint.
+Use unique scenario and checkpoint IDs containing letters, digits, dots,
+underscores, and dashes, starting with a letter or digit.
+`secure` in an explicit text-entry step is an informational hint.
 
 Locator shapes are shared `{strategy, value}` or per-platform dictionaries:
 

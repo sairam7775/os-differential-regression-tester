@@ -113,8 +113,7 @@ for Android locator substitution, iOS usage, and report scope.
 
 Install the exact same market version/build on both dedicated devices, disable
 automatic app updates, align comparable environment settings, and use test accounts.
-After reviewing the [known safety defects](docs/BASELINE_ASSESSMENT.md), a configured
-Android command has this form:
+After preparing both devices, run the Android comparison with this command:
 
 ```bash
 ./scripts/osdiff.sh market-run \
@@ -131,10 +130,10 @@ For iOS on macOS:
   --ios-app-store-confirmed --open
 ```
 
-These are command templates, not evidence that the baseline is safe or validated.
-All identifiers are placeholders. Market runtimes omit the Appium `app`
-capability. Android normally clears only app data/permissions between paths;
-it preserves the installed binary. iOS store origin requires operator attestation.
+The device IDs are placeholders. Android normally clears app data and permissions
+between paths while preserving the installed binary. iOS store origin requires
+operator attestation. The tool rechecks each target's installed version and build
+after capture.
 See [market-mode details](docs/REAL_DEVICE_MARKET_MODE.md).
 
 ## Reset, safety, and coverage
@@ -145,11 +144,12 @@ and must preserve the store binary. Simulator reinstall is a virtual-mode operat
 
 Baseline discovery records blockers, failures, truncation, and exhausted limits.
 `PARTIAL` automatic coverage makes the report `INVALID`. Complete coverage
-requires baseline exploration, candidate replay of every retained path, usable
+requires verified candidate destinations for every retained baseline path, usable
 test inputs, and deterministic reset evidence on both targets.
 
 Safe mode checks the live control's identity, visibility, enabled state, and deny
-policy before clicking. An unverified target leaves the path incomplete.
+policy before clicking. It stops at external apps or system prompts. An
+unverified target leaves the path incomplete.
 Pairing, Bluetooth connections, printing/reprinting, firmware, purchases, and
 destructive actions are excluded from automatic safe-mode operation. Review the
 actions in explicit scenarios before running them.
@@ -161,7 +161,7 @@ actions in explicit scenarios before running them.
 | `0` | Reported PASS/REVIEW with no reported High/Critical regression |
 | `1` | Setup/configuration/tool exception |
 | `2` | Reported candidate High/Critical regression |
-| `3` | INVALID comparison or incomplete automatic coverage |
+| `3` | INVALID comparison or incomplete requested coverage, including skipped platforms |
 | `130` | Cancelled |
 
 The intended compatibility sign-off also requires valid baseline evidence, exact
@@ -187,11 +187,10 @@ runs/<local-timestamp>-<token>[-mode]/
     device-provenance.json # market mode
 ```
 
-Artifacts are local. POSIX permissions are applied best-effort; Windows ACLs are
-not configured. Screenshot masking is opt-in. Provenance masks/hashes primary
-device IDs, but errors and traces need further sanitization; current XML redaction
-can corrupt syntax. Use dedicated non-personal data and preserve artifact privacy.
-Retention is disabled by default; positive `retentionDays` deletes old run folders.
+Artifacts are local. Screenshot masking is opt-in. Checkpoint XML and trace
+redaction use configured test values, and provenance masks primary device IDs.
+Use dedicated non-personal test data. A positive `retentionDays` removes old run
+folders while preserving approved maps and active comparison inputs.
 The CLI uses an operating-system file lock to prevent concurrent runs from the
 same checkout.
 

@@ -114,8 +114,14 @@ captures at 320 dpi and verified display restoration. An open-screen fixture
 run preserved the existing Android process. These checks validate the fixture
 workflows on an emulator.
 
-The current suite passed **138 tests**, with zero failures, errors, or skips.
-An Android emulator dashboard run used the **Figma PNG** Excel column without
+The Claude review fixes passed **158 tests** with zero failures, errors, or skips.
+All 11 test modules also passed in separate Python processes. The checks used the
+project virtual environment, fixture artifacts, and mocked device calls. The CLI
+also served the dashboard HTML and JavaScript on loopback in a local HTTP smoke
+test. The review fixes still need live-device and Windows acceptance.
+
+The earlier 138-test revision included an Android emulator dashboard run that
+used the **Figma PNG** Excel column without
 a manifest, captured at 720 × 1280, verified display restoration, and produced
 HTML and PDF. Separately, a physical Pixel 10 Pro Fold capture exercised
 Mini Link+ at 720 × 1280 / 320 dpi and verified restoration of the original
@@ -141,11 +147,11 @@ is a retrospective full-code review. Its base branch holds the pre-import commit
 its head holds the reviewed code/documentation. It does not target `main`, which
 already contains the import. Merging it is not a rollout of fixes to `main`.
 
-A separate local Claude read-only command was launched with the PR instructions.
-No completed result has been received. Creating a GitHub PR alone does not deliver
-input to an already-running Claude conversation. Reviewers should use the current
-PR head and exact line references, independently verify assessment findings, and
-return severity, trigger, impact, and proposed regression tests.
+The installed Claude Code CLI completed a separate read-only review of local
+`main` at `c357030247fff93cbda2b3fad57fbdb5b79d3a3d`. The fixes were
+verified against that snapshot and exercised with focused regressions. Future
+reviews should record the reviewed commit, severity, source location, trigger,
+impact, and regression test.
 
 ## Real-device acceptance after stabilization
 

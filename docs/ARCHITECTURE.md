@@ -31,7 +31,9 @@ CLI + config
   -> persist masked provenance
   -> if gate invalid: write INVALID report; exit 3
   -> reset + launch + baseline BFS discovery
+  -> recheck the baseline app and OS identities
   -> replay baseline paths on candidate, preserving checkpoint names
+  -> recheck the candidate app and OS identities
   -> compare screenshots, hierarchy, execution, assertions, action timing
   -> combine comparison with coverage/provenance; write HTML/JSON
   -> stop owned Appium process; translate status to exit code
@@ -52,37 +54,36 @@ report. The scenario runner relaunches each target while preserving app data.
 | --- | --- | --- |
 | Existing Appium server | External operator | Tool does not stop it |
 | Locally started Appium process/log | CLI start/stop helpers | Command-level finally calls stop; startup-failure cleanup needs hardening |
-| Virtual emulator process/simulator | `devices` handle and CLI phase | Stop in phase finally; Android preparation errors attempt cleanup |
+| Virtual emulator process/simulator | `devices` handle and CLI phase | Stop in phase finally. Preparation errors attempt cleanup of devices started by the tool. |
 | Scenario Appium session | `run_scenario` | Best-effort quit in finally |
 | Shared preinstalled-app session | Scripted installed-app runner | Quit after captures and report cleanup errors alongside the available evidence |
 | Discovery/replay Appium session | Crawl/replay phase | Reuse per phase; close/recreate after replay failure; close at phase exit |
 | Run lock | CLI `main` | Non-blocking OS file lock for comparison commands, released when its descriptor closes |
 | Android design viewport | `design.android_viewport` | Saves prior size and density overrides, applies requested settings to the selected device, restores and verifies them in `finally` |
-| Artifacts | Local run directory | Retention deletes old directories only when enabled |
+| Artifacts | Local run directory | Optional retention preserves approved maps and current inputs |
 
 `replay_path` leaves a supplied session to its caller on error; sessions it
-creates are closed on replay error and transferred on success. Session creation,
-capture, and source failures can still escape before a final report is persisted.
+creates are closed on replay error and transferred on success. The traversal
+records per-path session, source, and capture errors and publishes partial evidence.
 
 ## Reset and foreground boundaries
 
 Before each queued path, terminate the target, execute its reset strategy, activate
-it, settle, and require a known app/system foreground. Android data clear uses the
+it, settle, and verify the app is in the foreground. Android data clear uses the
 explicit runtime serial. Real iOS relaunch returns non-deterministic reset evidence.
 Simulator reinstall changes a virtual app installation and must remain unavailable
 to market-installed binaries. External hooks are trusted on exit zero.
 
-Configured system packages extend built-in allowances; they do not replace them.
-The `after_activation` argument currently does not impose a stricter target-only
-check. Unknown foreground identity fails, but allowed system surfaces may satisfy
-the launch check. See [baseline assessment](BASELINE_ASSESSMENT.md).
+In safe mode, an external foreground or detected system overlay blocks the path.
+Explicit system-UI scenarios verify the owner and expected control separately.
+The legacy system-package allowances apply only to automatic unsafe mode.
 
 ## Discovery and comparison are separate
 
 In automatic OS discovery, baseline paths are explored breadth-first from reset state. First-seen UI/context
 fingerprints retain one representative path. Candidate replay captures artifacts
-for those paths under the baseline checkpoint IDs. Its "reproduced" count currently
-means capture success, not destination equivalence.
+under the baseline checkpoint IDs. A matching fingerprint or a unique set of
+native screen markers verifies the destination before it counts as reproduced.
 
 Comparison joins artifacts by scenario/checkpoint and assigns the maximum applicable
 risk score. INVALID is evidence validity; FAIL/REVIEW are scored differences. Report
@@ -168,15 +169,16 @@ Sign-off requires an unchanged matched app build, verified OS difference, valid
 baseline evidence, deterministic branched reset on both devices, valid artifacts,
 no unexplored/blocked/failed coverage, and no High/Critical regression.
 
-The validity gates cover blocked inputs on both devices, candidate reset
-evidence, replay failures, exhausted limits, and malformed or missing captures.
-Remaining gaps include malformed JSON summaries, non-strict baseline assertions,
-and post-run market app identity.
+The validity gates cover blocked inputs on both devices, candidate reset evidence,
+replay failures, exhausted limits, unreadable summaries, missing checkpoints, and
+unverified market identity after capture. Arbitrary custom UI and real-device
+behavior still need separate acceptance evidence.
 
 ## Privacy
 
 Artifacts remain local; HTML embeds paths to local report image copies. POSIX
 directory/file permissions are best-effort 0700/0600, without Windows ACL changes.
 Primary provenance device IDs are masked/hashed. Optional screenshot masks run
-before storage, while comparison ignore masks affect measurement only. Literal
-hierarchy redaction and unsanitized structured fields are known defects.
+before storage, while comparison ignore masks affect measurement only. XML
+redaction works on parsed attributes and text, and structured trace redaction
+removes configured sensitive values before storage.

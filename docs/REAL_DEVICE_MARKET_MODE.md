@@ -23,6 +23,9 @@ flowchart TD
     OS -->|No| Block
     OS -->|Yes| Policy["Check store origin and environment policy"]
     Policy -->|Pass| Journey["Run the scenario or automatic discovery"]
+    Journey --> Verify["Recheck the installed build and OS after each target finishes"]
+    Verify -->|Evidence changed or unavailable| Block
+    Verify -->|Verified| Report["Generate comparison and reports"]
     Policy -->|Blocked| Block
 ```
 
@@ -40,16 +43,18 @@ Android SDK location, with PATH as a fallback.
 iOS uses a temporary XCUITest session for device metadata and `mobile: listApps`
 with `returnAttributes`. Version/build are machine-read; App Store origin is
 operator attestation with `--ios-app-store-confirmed`. The probe quits its session.
-Missing simulator metadata currently results in assumed physical-device status;
-do not describe that as positive hardware proof.
+The market gate requires positive physical identity. If Appium does not declare
+the session type, the tool matches the selected device against Xcode's physical
+iOS inventory. Unknown device type blocks the comparison.
 
 `validate_market_pair` rejects equal device IDs, platform/app mismatch, unavailable
 or unequal app version/build, missing evidence of an OS difference, unverified origin, and policy
 violations. Same model is optional; comparable environment values are required
 to match by default. Unknown environment fields are skipped. An OS release, API,
 patch, or build difference must be observed in a field known on both targets.
-See the baseline assessment for remaining post-run app identity limitations.
-[Baseline assessment](BASELINE_ASSESSMENT.md)
+The tool rechecks each device's version, build, OS identity, and market origin
+after capture. A changed or unavailable identity produces INVALID while keeping
+the collected comparison evidence.
 
 ## Reset strategy
 
@@ -78,7 +83,8 @@ The executable must exist and must preserve the store binary. `{udid}` and
 
 Keep safe mode enabled for INSTAX and other companion apps. Pairing, connections,
 Bluetooth, printing/reprinting, firmware, payments, and destructive actions are
-excluded by policy. Safe-mode replay checks the live target before clicking.
+excluded by policy. Safe-mode replay checks the live target before clicking and
+stops at external apps or system prompts.
 Review explicit scenarios separately for hardware operations.
 
 Scripted Android `market-run` uses the selected launch activity on each device.
@@ -86,10 +92,10 @@ Scripted Android `market-run` uses the selected launch activity on each device.
 app. Appium starts the requested component and checks that the app is foreground.
 [UiAutomator2 activity launch](https://github.com/appium/appium-uiautomator2-driver#mobile-startactivity)
 
-Only the primary device ID in persisted provenance is masked/hashed. Raw installer
-output is dropped there; traces and errors still need sanitization. POSIX private
-permissions are best-effort, Windows ACLs are unchanged, and screenshot masks are
-opt-in. Keep artifacts private and use non-personal accounts/data.
+Persisted provenance masks and hashes the primary device ID and omits raw installer
+output. Traces and errors redact configured values. Screenshot masks are opt-in
+and artifact permissions follow the local filesystem. Keep artifacts private and
+use non-personal accounts and data.
 
 ## Actual acceptance evidence
 
