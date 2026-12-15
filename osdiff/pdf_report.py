@@ -95,11 +95,13 @@ def _target_row(target):
     )
 
 
-def _comparison_images(root, result):
+def _comparison_images(root, result, *, design=False):
     images = result.get("images") or {}
+    reference = "Figma frame" if design else "Baseline screenshot"
+    actual = "App screenshot" if design else "Candidate screenshot"
     roles = (
         (("comparison", "Screen comparison"),) if images.get("comparison") else
-        (("baseline", "Baseline screenshot"), ("candidate", "Candidate screenshot"), ("diff", "Difference image"))
+        (("baseline", reference), ("candidate", actual), ("diff", "Difference image"))
     )
     for role, title in roles:
         reference = images.get(role)
@@ -136,6 +138,8 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
     ]
     if installed_apps:
         story.append(_paragraph("Both installed apps ran sequentially on the same device and OS. Relaunch preserved app data."))
+    if design := run_details.get("designReference"):
+        story.append(_paragraph(f"Design revision {design['revision']} | Results cover the mapped visual checkpoints."))
     if targets := _targets(run_details, provenance, installed_apps):
         story.extend([
             _paragraph("Apps and target OS", "heading"),
@@ -169,7 +173,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         story.append(_paragraph("No checkpoint results were recorded."))
 
     for row in results:
-        for label, path in _comparison_images(root, row):
+        for label, path in _comparison_images(root, row, design=bool(design)):
             picture = Image(str(path), lazy=2, hAlign="CENTER")
             factor = min(BODY_WIDTH / picture.imageWidth, 413 / picture.imageHeight)
             picture.drawWidth = picture.imageWidth * factor

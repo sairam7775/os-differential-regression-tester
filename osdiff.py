@@ -1093,6 +1093,53 @@ def compare_installed_cmd(args):
         return 0
 
 
+def compare_design_cmd(args):
+    """Compare one preinstalled app with approved Figma PNG exports."""
+    from osdiff import design, installed
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", args.app_id) or not args.device.strip():
+        raise ValueError("Supply a connected device and a valid installed app ID.")
+    cfg = load_config(args.config)
+    system = args.platform
+    server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+    scenarios = installed.load_scenarios(args.scenario, system)
+    revision, frames = design.load_manifest(Path(args.design_manifest).resolve(), scenarios, system)
+    runtime = {
+        "udid": args.device, "preinstalled": True, "noReset": True,
+        "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
+        "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"]),
+        "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+        "screenMapPolicy": cfg.get("crawler", {}),
+    }
+    target = {"platform": system, "role": "app", "appId": args.app_id}
+    details = {"mode": "compare-design", "platform": system, "targets": [target],
+               "designReference": {"revision": revision}}
+
+    def inspect_session(driver):
+        if not driver.is_app_installed(args.app_id):
+            raise ValueError("The selected app is missing from the device.")
+        device, apps = report_metadata.installed_details(driver, server, system, args.device, [args.app_id])
+        target.update(device, **apps.get(args.app_id, {}))
+        target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
+
+    with _test_run(cfg, "-design", details) as (run_root, report_root):
+        references = design.stage_references(frames, report_root)
+        output = run_root / system
+        selected = [scenario for scenario in scenarios if any(key[0] == scenario["name"] for key in references)]
+        print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
+        cleanup_error = installed.run_preinstalled_target(
+            server, runtime, system, args.app_id, selected, output, inspect_session=inspect_session,
+        )
+        results = design.evaluate(output, report_root, system, references, cfg["comparison"])
+        if cleanup_error:
+            results.append(_invalid_run_result(system, cleanup_error, "__session_cleanup__"))
+        summary = write_report(report_root, results, cfg.get("projectName", "Mobile App"), run_details=details)
+        _print_run_summary(summary)
+        print(f"Report: {report_root / 'index.html'}")
+        print(f"PDF: {summary['pdfReport']}")
+        return 3 if summary["invalid"] else 2 if summary["highRisk"] else 0
+
+
 def list_real_devices_cmd(args):
     """List authorized Android serials and Xcode-listed iOS devices without running the app."""
     from osdiff import market
@@ -1521,7 +1568,7 @@ def main():
     doctor_parser.add_argument("--platform", choices=["android", "ios", "all"], default="all")
     doctor_parser.set_defaults(func=doctor)
     readiness_parser = sub.add_parser("check-readiness", help="Verify local setup and launch preinstalled test apps")
-    readiness_parser.add_argument("--mode", choices=["run", "compare-installed", "market-run"], required=True)
+    readiness_parser.add_argument("--mode", choices=["run", "compare-installed", "compare-design", "market-run"], required=True)
     readiness_parser.add_argument("--platform", choices=["android", "ios"], required=True)
     readiness_parser.add_argument("--device", help="Target for a same-device or single-app check")
     readiness_parser.add_argument("--app-id", action="append", help="Preinstalled package or bundle ID (repeatable)")
@@ -1537,6 +1584,13 @@ def main():
     map_parser.add_argument("--app-id", help="Package or bundle ID of the selected app")
     map_parser.add_argument("--keep-open", action="store_true", help="Observe the currently open app without relaunching it")
     map_parser.set_defaults(func=map_screens_cmd)
+    design_parser = sub.add_parser("compare-design", help="Compare an installed app with local Figma PNG exports")
+    design_parser.add_argument("--platform", choices=["android", "ios"], required=True)
+    design_parser.add_argument("--device", required=True)
+    design_parser.add_argument("--app-id", required=True)
+    design_parser.add_argument("--scenario", action="append", required=True, help="Local JSON or Excel scenario")
+    design_parser.add_argument("--design-manifest", required=True, help="Local JSON mapping checkpoints to PNG exports")
+    design_parser.set_defaults(func=compare_design_cmd)
     list_parser = sub.add_parser("list-targets", help="List installed AVDs and iOS runtimes")
     list_parser.set_defaults(func=list_targets)
     run_parser = sub.add_parser("run", help="Run baseline and candidate OS comparison")
@@ -1642,7 +1696,8 @@ def main():
     args = parser.parse_args()
     lock = None
     try:
-        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "check-readiness", "map-screens"}:
+        if args.cmd in {"run", "auto-run", "market-run", "compare-installed", "compare-design",
+                        "check-readiness", "map-screens"}:
             lock = _acquire_run_lock()
         return int(args.func(args) or 0)
     except KeyboardInterrupt:

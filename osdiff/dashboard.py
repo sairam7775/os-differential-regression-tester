@@ -33,6 +33,7 @@ _EXIT_STATUS = {0: "COMPLETE", 1: "ERROR", 2: "FAIL", 3: "INVALID", 130: "CANCEL
 _ASSETS = {"/": "dashboard.html", "/dashboard.html": "dashboard.html",
            "/dashboard/dashboard.css": "dashboard/dashboard.css",
            "/dashboard/dashboard.js": "dashboard/dashboard.js",
+           "/templates/figma-manifest.json": "docs/examples/figma-manifest.json",
            "/templates/mini_link_settings.xlsx": "scenarios/examples/mini_link_settings.xlsx"}
 
 
@@ -219,7 +220,7 @@ def build_job(spec, available, base, root, *, reviewed=None):
     """Validate dashboard choices and produce an allowlisted CLI invocation."""
     mode = _required(spec, "mode", "a test workflow")
     platform_name = _required(spec, "platform", "a platform")
-    if mode not in _MODES or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
+    if mode not in _MODES | {"compare-design"} or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
         raise ValueError("That workflow or platform is unavailable.")
     choices = available[platform_name]
     args = [mode, "--platform", platform_name]
@@ -228,6 +229,7 @@ def build_job(spec, available, base, root, *, reviewed=None):
     if not isinstance(scenarios, list) or not scenarios:
         raise ValueError("Choose at least one JSON or Excel scenario file.")
     names = {"run-summary.json"}
+    scenario_paths = []
     for scenario in scenarios:
         if not isinstance(scenario, str) or not scenario.strip():
             raise ValueError("Choose valid JSON or Excel scenario files.")
@@ -266,11 +268,22 @@ def build_job(spec, available, base, root, *, reviewed=None):
                 checkpoints.add(checkpoint.casefold())
         if not checkpoints:
             raise ValueError(f"{label} needs a checkpoint for {platform_name}.")
+        scenario_paths.append(path)
         args.extend(["--scenario", path])
 
     identifiers = []
     if mode == "run":
         _configure_virtual(spec, platform_name, choices, cfg, root)
+    elif mode == "compare-design":
+        from osdiff import design, installed
+
+        device = _target(spec, "device", choices["devices"])
+        app = _app_id(spec, "baselineAppId", "the app under test")
+        manifest = _path(root, _required(spec, "designManifest", "a design manifest"), ".json")
+        loaded = installed.load_scenarios(scenario_paths, platform_name)
+        design.load_manifest(Path(manifest), loaded, platform_name)
+        args.extend(["--device", device, "--app-id", app, "--design-manifest", manifest])
+        identifiers = [device]
     elif mode == "compare-installed":
         device = _target(spec, "device", choices["devices"])
         baseline = _app_id(spec, "baselineAppId", "the baseline app")
@@ -335,7 +348,7 @@ def build_readiness_job(spec, available, cfg, root, *, virtual_configured=False)
     """Prepare a check with no scenario requirement and no run artifact target."""
     mode = _required(spec, "mode", "a test workflow")
     system = _required(spec, "platform", "a platform")
-    if mode not in _MODES or system not in {"android", "ios"} or not available[system]["supported"]:
+    if mode not in _MODES | {"compare-design"} or system not in {"android", "ios"} or not available[system]["supported"]:
         raise ValueError("That workflow or platform is unavailable.")
     choices = available[system]
     args = ["check-readiness", "--mode", mode, "--platform", system]
@@ -343,6 +356,10 @@ def build_readiness_job(spec, available, cfg, root, *, virtual_configured=False)
         if not virtual_configured:
             _configure_virtual(spec, system, choices, cfg, root)
         return args, []
+    if mode == "compare-design":
+        device = _target(spec, "device", choices["devices"])
+        args.extend(["--device", device, "--app-id", _app_id(spec, "baselineAppId", "the app under test")])
+        return args, [device]
     if mode == "compare-installed":
         device = _target(spec, "device", choices["devices"])
         app_ids = [

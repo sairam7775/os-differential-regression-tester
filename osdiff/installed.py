@@ -103,10 +103,12 @@ def _close_session(driver):
     return None
 
 
-def run_preinstalled_target(server, runtime, platform, app_id, scenarios, output):
+def run_preinstalled_target(server, runtime, platform, app_id, scenarios, output, *, inspect_session=None):
     """Run preinstalled scenarios and return any session cleanup error."""
     driver = webdriver.Remote(server, options=_options(runtime, platform))
     try:
+        if inspect_session:
+            inspect_session(driver)
         _run_target(driver, server, runtime, platform, app_id, scenarios, output)
     finally:
         cleanup_error = _close_session(driver)

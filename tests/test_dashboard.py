@@ -66,6 +66,23 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("private-", json.dumps(android))
         command.assert_called_with(["adb", "-s", "ready", "shell", "getprop"])
 
+    def test_design_job_uses_one_installed_app_and_a_local_manifest(self):
+        Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
+        (self.root / "design.json").write_text(json.dumps({
+            "version": 1, "revision": "Approved v1",
+            "frames": [{"scenario": "flow", "checkpoint": "home", "frame": "Home", "png": "home.png"}],
+        }))
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "scenarios": ["flow.json"], "designManifest": "design.json"}
+        _, args, identifiers = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(args, ["compare-design", "--platform", "android", "--scenario", str((self.root / "flow.json").resolve()),
+                                "--device", "test-a", "--app-id", "example.app", "--design-manifest",
+                                str((self.root / "design.json").resolve())])
+        self.assertEqual(identifiers, ["test-a"])
+        self.assertEqual(dashboard.build_readiness_job(spec, AVAILABLE, self.cfg, self.root)[0],
+                         ["check-readiness", "--mode", "compare-design", "--platform", "android",
+                          "--device", "test-a", "--app-id", "example.app"])
+
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
             "mode": "run", "platform": "android", "scenarios": ["flow.json"],

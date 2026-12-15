@@ -138,7 +138,8 @@ def _mask_regions(img, regions):
     return out
 
 
-def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold):
+def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold,
+                            labels):
     """Render the original views and the measured difference mask in a single PNG."""
     difference = ImageOps.grayscale(aligned_candidate).convert("RGB")
     ignored = ImageChops.invert(_mask_regions(Image.new("L", difference.size, 255), regions))
@@ -174,7 +175,6 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
         draw.rectangle((padding + scaled(300), scaled(52), padding + scaled(313), scaled(65)), fill="#536278")
         draw.text((padding + scaled(320), scaled(49)), "Ignored region", fill="#182c43", font=label_font)
 
-    labels = ("Baseline", "Candidate", "Detected differences")
     for index, (panel, label) in enumerate(zip(panels, labels)):
         left = padding + index * (panel_width + padding)
         center = left + panel_width // 2
@@ -186,16 +186,19 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
     private_file(path)
 
 
-def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
+def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_reference=False):
     """Measure blurred pixel changes and write an unblurred highlighted overlay.
     
     Candidate pixels are resized for measurement when dimensions differ; original
     sizes are retained in the result. ignoreRegions affects measurement, whereas
-    artifactPrivacy.sensitiveRegions is applied before screenshot storage."""
+    artifactPrivacy.sensitiveRegions is applied before screenshot storage.
+    Design comparisons require equal dimensions and measure unmasked pixels."""
     with Image.open(base) as baseline, Image.open(cand) as candidate:
         original_a = baseline.convert("RGB")
         original_b = candidate.convert("RGB")
     dimension_changed = original_a.size != original_b.size
+    if design_reference and dimension_changed:
+        raise ValueError("Figma frame and app viewport dimensions differ.")
     resized_b = original_b.resize(original_a.size) if dimension_changed else original_b
 
     regions = cfg.get("ignoreRegions", {}).get(platform, [])
@@ -217,6 +220,12 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
     total = original_a.size[0] * original_a.size[1]
     r, g, blue = diff.split()
     max_channel = ImageChops.lighter(ImageChops.lighter(r, g), blue)
+    if design_reference and regions:
+        included = _mask_regions(Image.new("L", a.size, 255), regions)
+        total = included.histogram()[255]
+        if total < a.width * a.height * .75:
+            raise ValueError("Ignored regions cover more than 25% of the viewport.")
+        max_channel = ImageChops.multiply(max_channel, included)
     histogram = max_channel.histogram()
     changed = sum(histogram[threshold + 1:])
     means = ImageStat.Stat(diff).mean
@@ -235,6 +244,8 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None):
         _write_comparison_image(
             comparison_out, original_a, original_b, resized_b, changed_mask,
             regions, changed / max(1, total), threshold,
+            ("Figma frame", "App screenshot", "Detected differences") if design_reference
+            else ("Baseline", "Candidate", "Detected differences"),
         )
 
     return {
@@ -690,12 +701,24 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
     rows = []
     details = []
     title = "OS Differential Regression Report"
+    design = (run_details or {}).get("designReference")
     baseline_label, candidate_label = "Old stable OS", "New OS"
     scope = (
         "<p>Compared the same app journeys on the old stable OS and the new OS. "
         "Functional differences are weighted more heavily than visual changes.</p>"
     )
-    if installed_apps:
+    if design:
+        title = "Figma Design Comparison"
+        baseline_label, candidate_label = "Figma frame", "App screenshot"
+        target = next(iter(run_details.get("targets", [])), {})
+        scope = (
+            f"<p><b>Design revision:</b> {_e(design['revision'])}<br>"
+            f"<b>App:</b> {_e(target.get('appId', ''))}<br>"
+            f"<b>Device and OS:</b> {_e(target.get('model') or 'Model unavailable')} · "
+            f"{_e(target.get('osVersion') or 'Version unavailable')}<br>"
+            "Results cover the mapped visual checkpoints.</p>"
+        )
+    elif installed_apps:
         title = "Same-Device App Comparison"
         baseline_label = f"Baseline · {installed_apps['baselineAppId']}"
         candidate_label = f"Candidate · {installed_apps['candidateAppId']}"
@@ -736,18 +759,25 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
             if images.get("comparison"):
                 panels += f"<p><a href='{_image_href(images['comparison'])}'>Open combined comparison image</a></p>"
         visual_result = result.get("visual", {})
-        behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
+        if design:
+            ratio = visual_result.get("changedPixelRatio")
+            metrics = "" if ratio is None else f"<p><b>Changed pixels:</b> {ratio:.2%}</p>"
+            execution = ""
+        else:
+            metrics = (
+                f"<p><b>Changed pixels:</b> {visual_result.get('changedPixelRatio',0):.2%} &nbsp; "
+                f"<b>Mean difference:</b> {visual_result.get('meanDifference',0):.3%} &nbsp; "
+                f"<b>UI hierarchy change:</b> {result.get('hierarchyChangeRatio',0):.2%}</p>"
+            )
+            behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
+            execution = f"<h3>Behavior / execution differences</h3><pre>{behavior_json}</pre>"
         details.append(
             f"<section id='d{index}'><h2>{_e(result['platform'])} · "
             f"{_e(result['scenario'])} · {_e(result['checkpoint'])}</h2>"
             f"<p><b>Status:</b> {_e(result.get('comparisonStatus',''))} &nbsp; "
             f"<b>Risk:</b> {result['riskScore']} ({_e(result['severity'])}) &nbsp; "
             f"<b>Reason:</b> {_e(reason)}</p>"
-            f"<p><b>Changed pixels:</b> {visual_result.get('changedPixelRatio',0):.2%} &nbsp; "
-            f"<b>Mean difference:</b> {visual_result.get('meanDifference',0):.3%} &nbsp; "
-            f"<b>UI hierarchy change:</b> {result.get('hierarchyChangeRatio',0):.2%}</p>"
-            f"{panels}<h3>Behavior / execution differences</h3>"
-            f"<pre>{behavior_json}</pre></section>"
+            f"{metrics}{panels}{execution}</section>"
         )
 
     css = """body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:28px;line-height:1.45}
@@ -778,7 +808,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
     )
     invalid_detail = (
         "One or more scenario or capture prerequisites failed."
-        if installed_apps else
+        if installed_apps or design else
         "One or more provenance, baseline, execution, hierarchy, or automatic-coverage prerequisites failed. "
         "Do not interpret this run as an OS compatibility PASS."
     )

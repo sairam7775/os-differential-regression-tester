@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "revision": "Approved design revision",
+  "frames": [
+    {
+      "scenario": "settings_flow",
+      "checkpoint": "settings",
+      "frame": "Android / Settings / Default",
+      "png": "settings.png",
+      "maxChangedRatio": 0.005
+    }
+  ]
+}

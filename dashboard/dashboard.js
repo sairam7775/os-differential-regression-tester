@@ -63,6 +63,7 @@ function initialiseDashboard() {
   }
 
   function scenarioSource() {
+    if (mode() === "compare-design") return "file";
     return byId("scenario-source").querySelector("input:checked").value;
   }
 
@@ -254,16 +255,18 @@ function initialiseDashboard() {
 
     if (available && !available.supported) {
       hint = "iOS testing requires macOS with Xcode.";
-    } else if (available && testType === "compare-installed") {
+    } else if (available && (testType === "compare-installed" || testType === "compare-design")) {
       const targets = deviceChoices(available.devices, system, false);
       const device = control("device", "Device and OS version", values, { wide: true, choices: targets, placeholder: "Choose a device" });
-      const selectors = [appSelector("baselineAppId", "Baseline app", values),
-                         appSelector("candidateAppId", "Candidate app", values)];
+      const design = testType === "compare-design";
+      const selectors = [appSelector("baselineAppId", design ? "App under test" : "Baseline app", values)];
+      if (!design) selectors.push(appSelector("candidateAppId", "Candidate app", values));
       device.addEventListener("change", () => loadApps(system, device.value, selectors));
       loadApps(system, device.value, selectors);
       ready = targets.length > 0;
       canMap = ready;
-      hint = ready ? "Both apps must already be installed on the selected device." : "Connect a device or boot a simulator, then refresh.";
+      hint = ready ? (design ? "Choose an app already installed on the device." :
+        "Both apps must already be installed on the selected device.") : "Connect a device or boot a simulator, then refresh.";
     } else if (available && testType === "run") {
       const android = system === "android";
       control("appPath", android ? "Local APK path" : "Local Simulator .app path", values,
@@ -336,7 +339,10 @@ function initialiseDashboard() {
     if (!inventory[platformField.value]?.supported) return byId("form-hint").textContent;
     const testType = mode();
     const values = formValues();
-    if (testType === "compare-installed") {
+    if (testType === "compare-design") {
+      if (!values.device) return "Select the device that has the app installed.";
+      if (!values.baselineAppId?.trim()) return "Choose the app under test.";
+    } else if (testType === "compare-installed") {
       if (!values.device) return "Select the device that has the apps installed.";
       if (!values.baselineAppId?.trim()) return "Choose the baseline app.";
       if (!baselineOnly && !diagnose && !values.candidateAppId?.trim()) return "Choose the candidate app.";
@@ -376,6 +382,7 @@ function initialiseDashboard() {
   }
 
   function scenarioError() {
+    if (mode() === "compare-design" && !byId("design-manifest").value.trim()) return "Enter the design manifest path.";
     if (scenarioSource() === "file") return scenarioFiles().length ? "" : "Add at least one scenario file.";
     if (!review?.canApprove || !mapDocument) return "Map the baseline app and review its draft first.";
     if (mapBinding?.id === review.id) {
@@ -398,7 +405,8 @@ function initialiseDashboard() {
       const input = byId("field-" + key);
       return values[key] && (input?.selectedOptions?.[0]?.textContent || values[key]);
     };
-    const pairs = mode() === "compare-installed" ? [["Device", chosen("device")],
+    const pairs = mode() === "compare-design" ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
+      ["Design manifest", byId("design-manifest").value.trim()]] : mode() === "compare-installed" ? [["Device", chosen("device")],
       ["Baseline app", values.baselineAppId], ["Candidate app", values.candidateAppId]] :
       mode() === "market-run" ? [["Baseline phone", chosen("baselineDevice")],
         ["Candidate phone", chosen("candidateDevice")], ["Store app", values.appId]] :
@@ -419,6 +427,7 @@ function initialiseDashboard() {
   function updateButtons() {
     const busy = running || submitting || !token;
     const mapping = scenarioSource() === "map";
+    const design = mode() === "compare-design";
     const scenarioProblem = scenarioError();
     const readinessProblem = targetError(false, true);
     const runProblem = targetError(false) || scenarioProblem;
@@ -430,7 +439,9 @@ function initialiseDashboard() {
     byId("keep-open-note").hidden = !keepOpenAvailable || !byId("keep-app-open").checked;
     byId("scenario-map").hidden = !mapping;
     byId("scenario-files").hidden = mapping;
-    setText("scenario-hint", mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
+    byId("scenario-source").hidden = design;
+    byId("design-field").hidden = !design;
+    setText("scenario-hint", design ? scenarioProblem : mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
     mapButton.disabled = busy || !!baselineProblem;
     mapButton.className = hasDraft ? "secondary" : "primary";
     mapButton.textContent = hasDraft ? "Map baseline again" : "Map baseline screens";
@@ -443,7 +454,7 @@ function initialiseDashboard() {
     byId("approve-map-only").disabled = busy || !!baselineProblem || !!scenarioProblem;
     byId("check-setup").disabled = busy || !!readinessProblem;
     readinessButton.disabled = busy || !!readinessProblem;
-    start.textContent = mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
+    start.textContent = design ? "Compare with Figma" : mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
     start.disabled = busy || !!runProblem;
     if (stage === 4) {
       renderSelection();
@@ -747,6 +758,7 @@ function initialiseDashboard() {
     updateButtons();
     const spec = { ...formValues(), mode: mode(), platform: platformField.value,
       scenarios: scenarioSource() === "file" ? scenarioFiles() : [] };
+    if (mode() === "compare-design" && !readinessOnly) spec.designManifest = byId("design-manifest").value.trim();
     if (mappingOnly && inventory?.keepOpenMapping && mode() !== "run") spec.keepOpen = byId("keep-app-open").checked;
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
     if (approving && review) [spec.mapId, spec.mapDigest] = [review.id, review.digest];
@@ -848,6 +860,7 @@ function initialiseDashboard() {
   fields.addEventListener("change", updateButtons);
   byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
   byId("scenarios").addEventListener("input", () => { showError(); updateButtons(); });
+  byId("design-manifest").addEventListener("input", () => { showError(); updateButtons(); });
   byId("refresh").addEventListener("click", refreshDevices);
   const scenarioPicker = byId("scenario-picker");
   const addScenarios = byId("add-scenario");
