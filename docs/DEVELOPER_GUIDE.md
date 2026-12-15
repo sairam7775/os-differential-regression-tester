@@ -85,6 +85,14 @@ test apps on an iOS Simulator and Android emulator. The iOS check exercised
 dashboard approval, replay, and PDF output. The Android check saved the map and
 screenshots and paused for review. These checks provide virtual device evidence.
 
+The Figma viewport and navigation update passed 136 tests in the project
+virtual environment with zero failures, errors, or skips. A separate Android
+emulator run approved a fixture map and replayed its named Settings screen,
+then ran a JSON scenario to the same screen. Both produced matching 720 × 1280
+captures at 320 dpi and verified display restoration. An open-screen fixture
+run preserved the existing Android process. These checks validate the fixture
+workflows on an emulator.
+
 The documentation update verified unchanged executable ASTs in all 11 Python
 files, added 135 top-level function contract docstrings, preserved runtime
 configuration/scenario steps/dependency pins, parsed all four JSON data files,

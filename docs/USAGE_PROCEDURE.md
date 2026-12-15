@@ -200,9 +200,23 @@ When the name is unavailable, the package ID is still shown.
    scenario's name, `checkpoint` to the checkpoint ID, `frame` to the Figma
    frame name, and `png` to the relative path of its export.
 4. In the [local dashboard](#local-dashboard), choose **One app against Figma
-   designs**, select the device and installed app, and add the scenario files and
-   the manifest path. Choose **Compare with Figma**. The run uses the installed
-   app and keeps its stored data. It relaunches the app for scenario execution.
+   designs**, select the device and installed app, and choose how to reach the
+   screen. Choose **Compare with Figma** once the selection is ready.
+
+| Navigation | Inputs and behavior |
+| --- | --- |
+| Run a JSON or Excel procedure | Add the scenario files and manifest. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
+| Choose a screen from an approved map | Use **Find approved screens**, select the screen name and route, then provide its PNG and revision. The tool replays that approved journey from launch and verifies arrival. If the screen is missing from the list, map and approve it first. |
+| Capture the screen already open | Open the correct page and supply its name, PNG, and revision. The tool verifies that the foreground screen stays stable during capture. Use this for states that depend on a manual choice or printer preparation. |
+
+For local Android procedures and approved routes, enable **Match the Android
+viewport to the Figma reference**. The tool applies the expected screenshot size
+before launching the app, then verifies that the original size and density were
+restored. A procedure containing different screenshot sizes runs once at each
+size with its matching checkpoints. Enter an optional density in dpi for the
+Figma export scale. For example, a 2× export of a 360 × 640 frame uses 320 dpi.
+The open-screen option uses the current viewport so it can preserve app state.
+The run report records the applied viewport and restoration result.
 
 The comparison uses the full screenshot by default. For a frame that excludes
 system bars, set `screenshotSize` to the expected full capture dimensions
@@ -215,6 +229,9 @@ from the cropped viewport. Keep them narrow and cover at most 25% of the viewpor
 They appear in gray in the combined image and are excluded from the changed-pixel
 ratio. For captures with a configured privacy mask, use the corresponding
 comparison ignore region when it overlaps the viewport.
+For a single PNG in the dashboard, use **Ignore top edge** and **Ignore bottom
+edge** for status or navigation bar pixels. The combined strips can cover up to
+25% of the reference height.
 
 The default `maxChangedRatio` is 0.005 (0.5%). Calibrate it with a known-good
 capture and an intentional layout or content change. PASS covers the explicitly
@@ -227,8 +244,13 @@ The same workflow is available from the CLI:
 ```bash
 ./scripts/osdiff.sh compare-design --platform android --device DEVICE_ID \
   --app-id com.example.app --scenario scenarios/settings.json \
-  --design-manifest designs/manifest.json
+  --design-manifest designs/manifest.json --viewport match --density 320
 ```
+
+For a named screen, use `--approved-map PATH --screen-name "Settings"` with
+`--reference-png PATH --design-revision "Approved revision"`. For an already-open
+page, use `--current-screen --screen-name "Settings"` and the same PNG and
+revision flags.
 
 ## 3. Run the scenario
 

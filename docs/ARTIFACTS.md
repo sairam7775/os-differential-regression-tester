@@ -48,6 +48,8 @@ checkpoint. `summary.json` records the design revision and installed target.
 `comparison.json` records the frame name, SHA-256 of the normalized reference,
 viewport, masks, changed-pixel limit, and result. The PDF embeds the combined
 image. These private run folders can contain proprietary design exports.
+Runs with Android viewport matching also record the original and applied
+size and density and whether restoration was verified.
 
 ## Runtime dictionaries (in memory)
 
