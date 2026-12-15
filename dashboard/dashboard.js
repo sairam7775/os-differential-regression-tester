@@ -82,6 +82,7 @@ function initialiseDashboard() {
     }
     if (navigation === "procedure") {
       spec.designManifest = byId("design-manifest").value.trim();
+      if (!spec.designManifest) spec.designRevision = byId("design-workbook-revision").value.trim();
     } else {
       spec.designPng = byId("design-png").value.trim();
       spec.designRevision = byId("design-revision").value.trim();
@@ -439,7 +440,9 @@ function initialiseDashboard() {
       const spec = designSelection();
       if (spec.designDensity && !byId("design-density").validity.valid) return "Enter a density from 72 to 1000 dpi.";
       if (spec.designNavigation === "procedure") {
-        if (!spec.designManifest) return "Enter the design manifest path.";
+        if (!spec.designManifest && !scenarioFiles().some(path => /\.xlsx$/i.test(path))) {
+          return "Add an Excel procedure with Figma PNG references or enter a design manifest.";
+        }
       } else {
         if (!spec.designScreenName) return "Choose or name the target screen.";
         if (!spec.designPng || !spec.designRevision) return "Enter the reference PNG path and design revision.";
@@ -478,7 +481,8 @@ function initialiseDashboard() {
     const designScreen = design?.designNavigation === "screen" ?
       byId("design-screen").selectedOptions[0]?.textContent : design?.designScreenName;
     const pairs = design ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
-      [design.designManifest ? "Design manifest" : "Reference PNG", design.designManifest || design.designPng],
+      design.designManifest ? ["Design manifest", design.designManifest] : design.designPng ?
+        ["Reference PNG", design.designPng] : ["Design references", "Excel checkpoint rows"],
       ["Viewport", design.designViewport === "match" ?
         (design.designDensity ? "Match Figma at " + design.designDensity + " dpi" : "Match Figma, keeping device density") : "Current device viewport"]]
       : mode() === "compare-installed" ? [["Device", chosen("device")],
@@ -519,6 +523,7 @@ function initialiseDashboard() {
     byId("scenario-source").hidden = design;
     byId("design-field").hidden = !design;
     byId("design-procedure").hidden = navigation !== "procedure";
+    byId("design-workbook-revision").disabled = !!byId("design-manifest").value.trim();
     byId("design-map-field").hidden = navigation !== "screen";
     byId("design-reference").hidden = !design || navigation === "procedure";
     byId("design-current-field").hidden = !currentDesign;

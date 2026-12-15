@@ -13,6 +13,7 @@ ACTIONS = ("checkpoint", "tap", "wait_for", "type_text", "back", "sleep")
 LOCATORS = ("id", "accessibility_id", "xpath", "class_name", "android_uiautomator", "ios_predicate", "ios_class_chain")
 PLATFORMS = ("android", "ios", "both")
 HEADERS = ("Action", "Checkpoint ID", "Locator type", "Locator ID or value", "Text or seconds", "Timeout (seconds)")
+FIGMA_PNG_HEADER = "Figma PNG"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
@@ -85,9 +86,11 @@ def _load_excel(path):
         if "Scenario" not in workbook:
             raise ValueError("Use the template's Scenario sheet.")
         sheet = workbook["Scenario"]
-        header = next(sheet.iter_rows(min_row=6, max_row=6, max_col=len(HEADERS)), ())
-        if tuple(cell.value for cell in header) != HEADERS:
+        header = next(sheet.iter_rows(min_row=6, max_row=6, max_col=len(HEADERS) + 1), ())
+        if tuple(cell.value for cell in header[:len(HEADERS)]) != HEADERS:
             raise ValueError("Keep the template's column headings in row 6.")
+        has_figma_column = header[-1].value == FIGMA_PNG_HEADER
+        column_count = len(HEADERS) + int(has_figma_column)
         for cell in (sheet["B2"], sheet["B3"]):
             if cell.data_type == "f":
                 raise ValueError("Enter plain values in cells B2 and B3.")
@@ -97,13 +100,21 @@ def _load_excel(path):
             raise ValueError("Choose android, ios, or both in B3.")
         steps = []
         checkpoints = set()
-        for number, cells in enumerate(sheet.iter_rows(min_row=7, max_col=len(HEADERS)), 7):
+        references = {}
+        for number, cells in enumerate(sheet.iter_rows(min_row=7, max_col=column_count), 7):
             if all(cell.value is None for cell in cells):
                 continue
             try:
                 if any(cell.data_type in {"f", "e"} for cell in cells):
                     raise ValueError("Use plain values in scenario rows.")
-                step = _step(["" if cell.value is None else str(cell.value).strip() for cell in cells])
+                step = _step(["" if cell.value is None else str(cell.value).strip() for cell in cells[:len(HEADERS)]])
+                reference = cells[-1].value if has_figma_column else None
+                if reference is not None and (not isinstance(reference, str) or reference.strip()):
+                    if step["type"] != "checkpoint":
+                        raise ValueError("Figma PNG is only used for the checkpoint action.")
+                    if not isinstance(reference, str) or Path(reference.strip()).suffix.lower() != ".png":
+                        raise ValueError("Enter a local .png filename or path in Figma PNG.")
+                    references[step["id"]] = reference.strip()
                 if step["type"] == "type_text":
                     step["text"] = str(cells[4].value)
                 if step["type"] == "checkpoint":
@@ -116,7 +127,10 @@ def _load_excel(path):
                 raise ValueError(f"Scenario row {number}: {exc}") from exc
         if not checkpoints:
             raise ValueError("Add at least one checkpoint row.")
-        return {"name": name, "platforms": ["android", "ios"] if platform == "both" else [platform], "steps": steps}
+        scenario = {"name": name, "platforms": ["android", "ios"] if platform == "both" else [platform], "steps": steps}
+        if references:
+            scenario["workbookFigmaPngs"] = references
+        return scenario
     except ValueError as exc:
         raise ValueError(f"{path.name}: {exc}") from exc
     finally:

@@ -7,6 +7,7 @@ import json
 import re
 from contextlib import contextmanager
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageCms
@@ -90,6 +91,26 @@ def load_manifest(path, scenarios, platform):
     return revision, frames
 
 
+def procedure_references(paths, scenarios, platform, *, manifest=None, revision=None):
+    """Read reference PNGs from a manifest or from checkpoint rows in explicit workbooks."""
+    if manifest:
+        return load_manifest(Path(manifest), scenarios, platform)
+    label = _text(revision, "revision") if revision is not None else "Workbook references"
+    frames = {}
+    for path, scenario in zip(paths, scenarios, strict=True):
+        workbook = Path(path).resolve()
+        if workbook.suffix.lower() != ".xlsx" or "screenMap" in scenario:
+            continue
+        for checkpoint, value in scenario.get("workbookFigmaPngs", {}).items():
+            png = (workbook.parent / Path(value).expanduser()).resolve()
+            if not png.is_file():
+                raise ValueError(f"{workbook.name} / {checkpoint}: Figma PNG file was not found.")
+            frames[scenario["name"], checkpoint] = _full_frame(png, png.stem, .005, [])
+    if not 1 <= len(frames) <= 50:
+        raise ValueError("Add 1–50 Figma PNG references to Excel checkpoint rows or select a design manifest.")
+    return label, frames
+
+
 def _approved_map(path, platform, app_id):
     scenario = read_scenario(path)
     validate_review(scenario)
@@ -160,9 +181,14 @@ def direct_reference(png, revision, name, platform, app_id, *, screen_map=None, 
         raise ValueError("Top and bottom ignored strips must cover at most 25% of the frame height.")
     regions = [{"x": 0, "y": y, "width": size[0] - 1, "height": height - 1}
                for y, height in ((0, ignore_top), (size[1] - ignore_bottom, ignore_bottom)) if height]
-    frame = {"name": name, "png": png, "size": size, "screenshotSize": size, "crop": (0, 0, *size),
-             "ignoreRegions": regions, "budget": budget}
+    frame = _full_frame(png, name, budget, regions, size=size)
     return revision, {(scenario["name"], screen_id): frame}, scenario
+
+
+def _full_frame(png, name, budget, regions, *, size=None):
+    size = size or _reference_size(png)
+    return {"name": name, "png": png, "size": size, "screenshotSize": size, "crop": (0, 0, *size),
+            "ignoreRegions": regions, "budget": budget}
 
 
 def _reference_size(png):

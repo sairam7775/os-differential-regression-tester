@@ -320,11 +320,18 @@ def _build_design_job(spec, devices_available, cfg, root, args):
             if not isinstance(value, str) or Path(value).suffix.lower() not in SCENARIO_EXTENSIONS:
                 raise ValueError("Choose a .json or .xlsx scenario file.")
             paths.append(_path(root, value, Path(value).suffix.lower()))
-        manifest = _path(root, _required(spec, "designManifest", "a design manifest"), ".json")
-        design.load_manifest(Path(manifest), installed.load_scenarios(paths, system), system)
+        manifest = (_path(root, _required(spec, "designManifest", "a design manifest"), ".json")
+                    if spec.get("designManifest") else None)
+        revision = _required(spec, "designRevision", "the design revision") if spec.get("designRevision") else None
+        design.procedure_references(paths, installed.load_scenarios(paths, system), system,
+                                    manifest=manifest, revision=revision)
         for path in paths:
             args.extend(["--scenario", path])
-        args.extend(["--device", device, "--app-id", app, "--design-manifest", manifest])
+        args.extend(["--device", device, "--app-id", app])
+        if manifest:
+            args.extend(["--design-manifest", manifest])
+        elif revision:
+            args.extend(["--design-revision", revision])
     elif navigation in ("screen", "current"):
         revision = _required(spec, "designRevision", "a design revision")
         name = _required(spec, "designScreenName", "a screen name")

@@ -100,9 +100,12 @@
             </select>
           </div>
           <div class="field" id="design-procedure">
-            <label for="design-manifest">Design manifest path</label>
+            <small>Add the PNG path to the <strong>Figma PNG</strong> column on each Excel checkpoint you want to compare.</small>
+            <label for="design-workbook-revision">Design revision (optional)</label>
+            <input id="design-workbook-revision" placeholder="Approved design version">
+            <label for="design-manifest">Design manifest path (optional)</label>
             <input id="design-manifest" placeholder="designs/my-app/manifest.json" spellcheck="false">
-            <small><a href="/templates/figma-manifest.json" download>Download a sample manifest</a> to pair checkpoints with PNG exports.</small>
+            <small>Use a <a href="/templates/figma-manifest.json" download>design manifest</a> for JSON procedures or for per-screen crop, masks, or tolerance.</small>
           </div>
           <div class="field" id="design-map-field" hidden>
             <label for="design-screen">Approved screen and route</label>

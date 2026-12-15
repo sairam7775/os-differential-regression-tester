@@ -1113,12 +1113,14 @@ def compare_design_cmd(args):
         )
         scenarios = [selected]
     else:
-        if not args.scenario or not args.design_manifest or any((
-            args.reference_png, args.design_revision, args.screen_name, args.ignore_top, args.ignore_bottom,
+        if not args.scenario or any((
+            args.reference_png, args.screen_name, args.ignore_top, args.ignore_bottom,
         )):
-            raise ValueError("Choose scenario files and a design manifest for the procedure.")
+            raise ValueError("Choose procedure files with Figma PNG references or a design manifest.")
         scenarios = installed.load_scenarios(args.scenario, system)
-        revision, frames = design.load_manifest(Path(args.design_manifest).expanduser().resolve(), scenarios, system)
+        manifest = Path(args.design_manifest).expanduser().resolve() if args.design_manifest else None
+        revision, frames = design.procedure_references(args.scenario, scenarios, system,
+                                                       manifest=manifest, revision=args.design_revision)
     runtime = {
         "udid": args.device, "preinstalled": True, "noReset": True,
         "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
@@ -1631,13 +1633,13 @@ def main():
     design_parser.add_argument("--device", required=True)
     design_parser.add_argument("--app-id", required=True)
     design_parser.add_argument("--scenario", action="append", help="Local JSON or Excel scenario")
-    design_parser.add_argument("--design-manifest", help="Local JSON mapping checkpoints to PNG exports")
+    design_parser.add_argument("--design-manifest", help="Local JSON mapping checkpoints to PNG exports, instead of Excel references")
     design_target = design_parser.add_mutually_exclusive_group()
     design_target.add_argument("--approved-map", help="Approved map containing the named screen")
     design_target.add_argument("--current-screen", action="store_true", help="Capture the currently open app screen")
     design_parser.add_argument("--screen-name", help="Screen name or approved screen ID")
     design_parser.add_argument("--reference-png", help="PNG for a named or currently open screen")
-    design_parser.add_argument("--design-revision", help="Revision for a single PNG reference")
+    design_parser.add_argument("--design-revision", help="Revision for an Excel or single-PNG reference")
     design_parser.add_argument("--max-changed-ratio", type=float, default=.005)
     design_parser.add_argument("--ignore-top", type=int, default=0, help="Ignore this many pixels at the top of a single PNG")
     design_parser.add_argument("--ignore-bottom", type=int, default=0, help="Ignore this many pixels at the bottom of a single PNG")
