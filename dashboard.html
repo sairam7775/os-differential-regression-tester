@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>UI review — Dashboard</title>
+  <title>UI Review — Dashboard</title>
   <link rel="stylesheet" href="dashboard/dashboard.css">
   <script src="dashboard/dashboard.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="top-content">
-      <a class="brand" href="#top" aria-label="UI review home"><span class="mark" aria-hidden="true">⇄</span> UI review</a>
+      <a class="brand" href="#top" aria-label="UI Review home"><span class="mark" aria-hidden="true">⇄</span> UI Review</a>
       <nav aria-label="Dashboard"><button type="button" id="saved-results" hidden>Saved results</button></nav>
       <span class="connection"><i></i> Local workspace</span>
     </div>
@@ -34,7 +34,7 @@
         <ol>
           <li><button type="button" data-go-step="1" aria-current="step"><span>1</span> Test type</button></li>
           <li><button type="button" data-go-step="2" disabled><span>2</span> Apps and devices</button></li>
-          <li><button type="button" data-go-step="3" disabled><span>3</span> Scenario</button></li>
+          <li><button type="button" data-go-step="3" disabled><span>3</span> Inputs</button></li>
           <li><button type="button" data-go-step="4" disabled><span>4</span> Run</button></li>
           <li><button type="button" data-go-step="5"><span>5</span> Results</button></li>
         </ol>
@@ -42,14 +42,14 @@
       <div id="form-error" class="error" role="alert" hidden></div>
 
       <section class="panel wizard-panel" data-step-panel="1" aria-labelledby="test-type-title">
-        <div class="section-head"><h2 id="test-type-title" tabindex="-1">Choose a test type</h2></div>
+        <div class="section-head"><h2 id="test-type-title" tabindex="-1">Choose a comparison</h2></div>
         <fieldset id="workflow">
-          <legend>What do you want to compare?</legend>
+          <legend>Test type</legend>
           <div class="modes">
             <label class="mode"><input type="radio" name="mode" value="compare-installed" checked><span><strong>Two apps on one device</strong><small>Compare two installed app variants on the same OS.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="market-run"><span><strong>One store app on two phones</strong><small>Compare the same installed app build on different OS releases, builds, or patches.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="run"><span><strong>One app on two virtual OS versions</strong><small>Compare a local APK or Simulator app across installed runtimes.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="compare-design"><span><strong>One app against Figma designs</strong><small>Compare an installed app with approved Figma PNG exports.</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="market-run"><span><strong>One app on two phones</strong><small>Compare the same installed app build on different OS releases, builds, or patches.</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="run"><span><strong>Two virtual OS versions</strong><small>Compare a local APK or Simulator app across installed runtimes.</small></span></label>
+            <label class="mode"><input type="radio" name="mode" value="compare-design"><span><strong>App against Figma</strong><small>Compare an installed app with approved Figma PNG exports.</small></span></label>
           </div>
         </fieldset>
         <div class="field compact-field"><label for="platform">Platform</label><select id="platform"><option value="android">Android</option><option value="ios">iOS</option></select></div>
@@ -62,10 +62,10 @@
           <button class="secondary" id="refresh" type="button">Refresh devices</button>
         </div>
         <div class="fields" id="mode-fields"></div>
-        <p class="small">The baseline is your reference. The candidate is what you compare against it. You can map the baseline before choosing a candidate.</p>
+        <p id="baseline-note" class="small">The baseline is your reference. The candidate is what you compare against it. You can map the baseline before choosing a candidate.</p>
         <div class="form-footer">
           <button class="secondary" type="button" data-go-step="1">Back</button>
-          <button class="primary" type="button" id="choose-scenario">Continue to scenario</button>
+          <button class="primary" type="button" id="choose-scenario">Continue to inputs</button>
           <button class="text-button" type="button" id="check-setup" disabled>Check setup only</button>
         </div>
           <details class="store" id="store-tools">
@@ -81,7 +81,7 @@
       </section>
 
       <section class="panel wizard-panel" data-step-panel="3" aria-labelledby="scenario-title" hidden>
-        <div class="section-head"><div><h2 id="scenario-title" tabindex="-1">Prepare a scenario</h2><p>A scenario tells the tool which screens and actions to compare.</p></div></div>
+        <div class="section-head"><div><h2 id="scenario-title" tabindex="-1">Choose your inputs</h2></div></div>
         <fieldset id="scenario-source">
           <legend>How do you want to choose the screens?</legend>
           <div class="modes scenario-modes">
@@ -89,9 +89,7 @@
             <label class="mode"><input type="radio" name="source" value="file"><span><strong>Use scenario files</strong><small>Choose local Excel (.xlsx) or JSON files.</small></span></label>
           </div>
         </fieldset>
-        <p id="scenario-hint" class="small" role="status"></p>
-        <div id="design-field" hidden>
-          <div class="field">
+        <div class="field" id="design-method" hidden>
             <label for="design-navigation">How to reach the screen</label>
             <select id="design-navigation">
               <option value="procedure">Run a JSON or Excel procedure</option>
@@ -99,13 +97,54 @@
               <option value="current">Capture the screen already open on the device</option>
             </select>
           </div>
-          <div class="field" id="design-procedure">
-            <small>Add the PNG path to the <strong>Figma PNG</strong> column on each Excel checkpoint you want to compare.</small>
-            <label for="design-workbook-revision">Design revision (optional)</label>
-            <input id="design-workbook-revision" placeholder="Approved design version">
-            <label for="design-manifest">Design manifest path (optional)</label>
-            <input id="design-manifest" placeholder="designs/my-app/manifest.json" spellcheck="false">
-            <small>Use a <a href="/templates/figma-manifest.json" download>design manifest</a> for JSON procedures or for per-screen crop, masks, or tolerance.</small>
+        <div id="scenario-files" hidden>
+          <div class="input-heading">
+            <h3>Scenario files</h3>
+            <a href="/templates/mini_link_settings.xlsx" download>Download Excel template</a>
+          </div>
+          <div class="file-chooser">
+            <div><strong>Choose files from this computer</strong>
+              <small>Excel (.xlsx) or JSON (.json). Select one or more files.</small>
+            </div>
+            <button type="button" class="secondary" id="browse-scenarios">Browse files…</button>
+          </div>
+          <div id="file-selection" hidden>
+            <div class="input-heading"><strong id="file-count" role="status"></strong>
+              <button type="button" class="text-button" id="remove-all">Clear all</button>
+            </div>
+            <ul id="selected-files"></ul>
+          </div>
+          <div class="input-options">
+            <details id="project-files">
+              <summary>Choose from project scenarios</summary>
+              <input type="search" id="file-search" aria-label="Search project scenarios" placeholder="Search by app or filename">
+              <div id="scenario-picker"></div>
+            </details>
+            <details id="path-entry">
+              <summary>Paste file paths</summary>
+              <label for="scenarios" class="small">One local file path per line</label>
+              <textarea id="scenarios" rows="3" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
+            </details>
+          </div>
+        </div>
+        <div id="design-field" hidden>
+          <div id="design-procedure">
+            <div class="field">
+              <label for="design-folder">Figma PNG folder</label>
+              <input id="design-folder" placeholder="Choose a folder or paste its path" spellcheck="false">
+              <small>Leave blank when your Excel file links to the PNGs. For a folder, match each filename to a checkpoint ID or the Excel Figma PNG column.</small>
+            </div>
+            <details class="advanced">
+              <summary>Design revision and manifest</summary>
+              <div class="fields">
+                <div class="field"><label for="design-workbook-revision">Design revision</label>
+                  <input id="design-workbook-revision" placeholder="Approved design version"></div>
+                <div class="field"><label for="design-manifest">Design manifest</label>
+                  <input id="design-manifest" placeholder="Choose a JSON file or paste its path" spellcheck="false">
+                  <small>A <a href="/templates/figma-manifest.json" download>manifest</a> defines screen mappings and overrides the revision.</small>
+                </div>
+              </div>
+            </details>
           </div>
           <div class="field" id="design-map-field" hidden>
             <label for="design-screen">Approved screen and route</label>
@@ -113,12 +152,14 @@
             <small id="design-screen-status" role="status"></small>
           </div>
           <div class="fields" id="design-reference" hidden>
-            <div class="field wide"><label for="design-png">Reference PNG path</label><input id="design-png" placeholder="designs/my-app/settings.png" spellcheck="false"></div>
+            <div class="field wide"><label for="design-png">Reference PNG</label><input id="design-png" placeholder="Choose a PNG or paste its path" spellcheck="false"></div>
             <div class="field"><label for="design-revision">Design revision</label><input id="design-revision" placeholder="Approved design version"></div>
             <div class="field" id="design-current-field" hidden><label for="design-current-name">Name of the open screen</label><input id="design-current-name" placeholder="Settings"></div>
+            <details class="wide advanced"><summary>Comparison tolerance and cropping</summary><div class="fields">
             <div class="field"><label for="design-budget">Maximum changed pixels (%)</label><input id="design-budget" type="number" min="0" max="10" step="0.01" value="0.50"></div>
             <div class="field"><label for="design-ignore-top">Ignore top edge (pixels)</label><input id="design-ignore-top" type="number" min="0" step="1" value="0"></div>
             <div class="field"><label for="design-ignore-bottom">Ignore bottom edge (pixels)</label><input id="design-ignore-bottom" type="number" min="0" step="1" value="0"></div>
+            </div></details>
           </div>
           <div id="design-viewport-field" hidden>
             <label class="checkbox"><input id="design-match-viewport" type="checkbox"> Match the Android viewport to the Figma reference</label>
@@ -131,17 +172,14 @@
           </div>
           <small id="design-open-note" hidden>Open the target page before starting. This mode preserves the open app and uses its current viewport.</small>
         </div>
-        <div id="scenario-files" hidden>
-          <p><a href="/templates/mini_link_settings.xlsx" download>Download the Excel scenario template</a></p>
-          <div class="field"><label for="scenarios">Scenario file paths</label>
-            <textarea id="scenarios" rows="2" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
-            <div class="scenario-picker"><select id="scenario-picker" multiple size="4" aria-label="Available scenario files"><option value="">Choose scenario files</option></select><button type="button" id="add-scenario" class="secondary">Add selected</button></div>
-            <small>Hold Ctrl or Cmd to select several files, then add them together. You can also paste one local path per line.</small>
-          </div>
-        </div>
         <div id="scenario-map">
-          <label id="keep-open-field" class="checkbox" hidden><input type="checkbox" id="keep-app-open"> Keep the baseline app open during mapping</label>
-          <p id="keep-open-note" class="small" hidden>Start with the baseline app open. This mode records observed paths for review. Use regular mapping to generate routes for replay.</p>
+          <label id="keep-open-field" class="checkbox" hidden><input type="checkbox" id="keep-app-open" checked> Keep the baseline app open during mapping</label>
+          <p id="keep-open-note" class="small" hidden>Open the starting screen on the device. Follow the recorded routes and return links in Review screen map. Clear this option to verify routes from launch for comparison.</p>
+          <div class="form-footer">
+            <label class="checkbox"><input type="checkbox" id="mapping-sound" checked> Play a sound when mapping needs attention</label>
+            <button id="mapping-sound-test" type="button" class="secondary">Test sound</button>
+          </div>
+          <p id="mapping-sound-status" class="small" role="status" hidden></p>
           <div class="form-footer" id="map-actions"><button id="map-screens" class="primary" type="button" disabled>Map baseline screens</button></div>
           <div id="mapping-activity"></div>
       <section class="map-review" id="screen-map" aria-labelledby="map-title" hidden>
@@ -150,6 +188,10 @@
           <div class="result-links"><a id="map-draft" class="secondary" download="draft-scenario.json">Draft JSON</a><a id="map-approved" class="secondary" download="approved-scenario.json" hidden>Approved JSON</a><a id="map-excel" class="secondary" download>Download Excel</a></div>
         </div>
         <div id="map-details" hidden>
+          <details id="map-journey" hidden>
+            <summary>Navigation history</summary>
+            <ol id="map-transitions"></ol>
+          </details>
           <div class="field"><label for="map-screen-select">Captured screen state</label><select id="map-screen-select"></select></div>
           <div class="map-detail">
             <a id="map-capture-link" target="_blank" rel="noopener"><img id="map-capture" alt="Discovered screen capture"></a>
@@ -168,6 +210,7 @@
       </section>
 
         </div>
+        <p id="scenario-hint" class="small" role="status"></p>
         <div class="form-footer">
           <button class="secondary" type="button" data-go-step="2">Back</button>
           <button class="primary" type="button" id="review-run">Continue to run</button>
@@ -179,7 +222,7 @@
         <dl id="run-selection" class="run-selection"></dl>
         <p id="run-hint" class="small" role="status"></p>
         <div class="form-footer">
-          <button class="secondary" type="button" data-go-step="3">Back to scenario</button>
+          <button class="secondary" type="button" data-go-step="3">Back to inputs</button>
           <button class="secondary" type="button" data-go-step="2">Edit apps and devices</button>
           <button id="check-readiness" class="secondary" type="button" disabled>Check readiness only</button>
           <button id="start" class="primary" type="button" disabled>Start comparison</button>
@@ -205,14 +248,18 @@
     </div>
   </main>
   <dialog id="mapping-prompt" aria-labelledby="mapping-prompt-title" aria-describedby="mapping-prompt-message">
-    <h2 id="mapping-prompt-title">Action needed on the baseline device</h2>
+    <h2 id="mapping-prompt-title">User operation required</h2>
     <p id="mapping-prompt-message"></p>
     <p id="mapping-prompt-route" class="small"></p>
-    <p>After completing the action on the device, select <strong>Continue mapping</strong>. The tool will verify the route again.</p>
+    <p id="mapping-instructions">Complete the action on the baseline device, then select <strong>Continue mapping</strong> to check the screen again.</p>
+    <label class="checkbox"><input type="checkbox" id="mapping-prompt-sound" checked> Sound alerts</label>
+    <p id="mapping-audio-error" role="status" class="small" hidden></p>
     <div id="mapping-prompt-error" class="error" role="alert" hidden></div>
     <div class="form-footer">
       <button id="mapping-continue" class="primary" type="button">Continue mapping</button>
       <button id="mapping-skip" class="secondary" type="button">Skip this route</button>
+      <button id="mapping-stop" class="secondary" type="button">Stop mapping</button>
+      <button id="mapping-dismiss" class="primary" type="button" hidden>Close</button>
     </div>
   </dialog>
 </body>

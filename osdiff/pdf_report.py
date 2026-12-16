@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from xml.sax.saxutils import escape
+from zipfile import ZipFile
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase import pdfdoc, pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Image, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from osdiff import DISPLAY_NAME
@@ -126,6 +130,8 @@ def design_capture_notes(design):
         yield "Captured the operator-selected open screen."
     elif design.get("navigation") == "approved-screen":
         yield "Opened the target by replaying its approved screen route."
+    if design.get("folderBatch"):
+        yield "Design scope includes all PNG exports directly in the selected folder."
     for viewport in design.get("viewports", []):
         settings = viewport.get("applied") or viewport.get("requested", {})
         restored = "Original display settings verified after capture." if viewport.get("restored") else (
@@ -134,8 +140,81 @@ def design_capture_notes(design):
         yield f"Android viewport {settings.get('size', 'unavailable')} at {settings.get('density', 'device')} dpi. {restored}"
 
 
+INPUT_ATTACHMENT = "test-inputs.zip"
+
+
+def _file_spec(document, filename, data):
+    stream = pdfdoc.PDFStream(pdfdoc.PDFDictionary({
+        "Type": pdfdoc.PDFName("EmbeddedFile"),
+        "Params": pdfdoc.PDFDictionary({"Size": len(data)}),
+    }), data)
+    contents = document.Reference(stream)
+    name = pdfdoc.PDFString(filename)
+    return document.Reference(pdfdoc.PDFDictionary({
+        "Type": pdfdoc.PDFName("Filespec"), "F": name, "UF": name,
+        "EF": pdfdoc.PDFDictionary({"F": contents, "UF": contents}),
+    }))
+
+
+def _embed_inputs(canvas, bundle):
+    """Register the originals and archive for the visible PDF file links."""
+    document = canvas._doc
+    references = {INPUT_ATTACHMENT: _file_spec(document, INPUT_ATTACHMENT, bundle.path.read_bytes())}
+    with ZipFile(bundle.path) as archive:
+        for item in bundle.files:
+            path = item["path"]
+            references[path] = _file_spec(document, PurePosixPath(path).name, archive.read(path))
+    names = []
+    for path in sorted(references, key=lambda value: value.removeprefix("files/").encode("utf-16-be")):
+        label = pdfdoc.PDFString(path.removeprefix("files/"), enc="utf-16-be")
+        names.extend([label, references[path]])
+    document.Catalog.Names = pdfdoc.PDFDictionary({
+        "EmbeddedFiles": pdfdoc.PDFDictionary({"Names": pdfdoc.PDFArray(names)}),
+    })
+    canvas.beginForm("InputFileLinkAppearance", 0, 0, 1, 1)
+    canvas.endForm()
+    return references
+
+
+def _input_font(label):
+    if label.isascii():
+        return "Helvetica"
+    local = Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
+    name = "UIReviewInputFiles" if local.is_file() else "HeiseiKakuGo-W5"
+    if name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(name, str(local)) if local.is_file() else UnicodeCIDFont(name))
+    return name
+
+
+class _InputFileLink(Paragraph):
+    def __init__(self, label, path, references):
+        self.label = label
+        self.path = path
+        self.references = references
+        style = ParagraphStyle("inputFileLink", parent=STYLES["body"], spaceAfter=5,
+                               textColor=colors.HexColor("#14589e"), fontName=_input_font(label))
+        super().__init__(f"<u>{escape(label)}</u>", style)
+
+    def split(self, available_width, available_height):
+        # Keep wrapped filenames and their attachment rectangle on one page.
+        return []
+
+    def draw(self):
+        super().draw()
+        canvas = self.canv
+        corner = canvas.absolutePosition(0, 0)
+        opposite = canvas.absolutePosition(self.width, self.height)
+        appearance = canvas._doc.getXObjectName("InputFileLinkAppearance")
+        canvas._addAnnotation(pdfdoc.PDFDictionary({
+            "Type": pdfdoc.PDFName("Annot"), "Subtype": pdfdoc.PDFName("FileAttachment"),
+            "Rect": pdfdoc.PDFArray([*corner, *opposite]), "Name": pdfdoc.PDFName("Paperclip"),
+            "Contents": pdfdoc.PDFString(self.label), "FS": self.references[self.path],
+            "AP": pdfdoc.PDFDictionary({"N": pdfdoc.PDFObjectReference(appearance)}),
+        }))
+
+
 def write_pdf_report(root, title, project_name, results, summary, *, run_details=None, provenance=None,
-                     installed_apps=None, coverage=None):
+                     installed_apps=None, coverage=None, input_bundle=None):
     """Write the run summary and embed one combined image per available checkpoint."""
     root = root.resolve()
     run_details = run_details or {}
@@ -150,6 +229,7 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         _paragraph(f"{project_name} | {mode} | {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}"),
         Spacer(1, 9), _paragraph(stats, "heading"),
     ]
+    input_references = {}
     for system, reason in run_details.get("skippedPlatforms", {}).items():
         story.append(_paragraph(f"Skipped {system}. {reason}"))
     if installed_apps:
@@ -157,6 +237,12 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
     if design := run_details.get("designReference"):
         story.append(_paragraph(f"Design revision {design['revision']} | Results cover the mapped visual checkpoints."))
         story.extend(_paragraph(note) for note in design_capture_notes(design))
+    if input_bundle:
+        if input_bundle.files:
+            story.append(Paragraph(f"<link href='#input-files' color='#14589e'><u>Input files ({len(input_bundle.files)})"
+                                   f"</u></link> · Open the list of original files.", STYLES["body"]))
+        if input_bundle.omitted:
+            story.append(_paragraph(f"Input files omitted | {input_bundle.omitted} unavailable, unsupported, or sensitive."))
     if targets := _targets(run_details, provenance, installed_apps):
         story.extend([
             _paragraph("Apps and target OS", "heading"),
@@ -189,6 +275,14 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
     else:
         story.append(_paragraph("No checkpoint results were recorded."))
 
+    if input_bundle and input_bundle.files:
+        story.extend([PageBreak(), Paragraph("<a name='input-files'/>Input files", STYLES["heading"]),
+                      _paragraph("Select a filename to open the copy supplied for this test."), Spacer(1, 8)])
+        story.extend(_InputFileLink(item["path"].removeprefix("files/"), item["path"], input_references)
+                     for item in input_bundle.files)
+        story.append(Spacer(1, 9))
+        story.append(_InputFileLink(f"Download all inputs ({INPUT_ATTACHMENT})", INPUT_ATTACHMENT, input_references))
+
     for row in results:
         for label, path in _comparison_images(root, row, design=bool(design)):
             picture = Image(str(path), lazy=2, hAlign="CENTER")
@@ -199,16 +293,25 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
                 PageBreak(), _paragraph(f"{row['platform']} / {row['scenario']} / {row['checkpoint']}"),
                 _paragraph(f"{row['comparisonStatus']} | {label}", "heading"),
                 _paragraph(", ".join(row.get("reasons", [])) or "No material regression"),
-                Spacer(1, 8), picture,
             ])
+            if annotations := row.get("visual", {}).get("differenceRegions"):
+                kinds = ", ".join(f"{item['number']}. {item['kind']}" for item in annotations)
+                story.append(_paragraph(f"Likely change types | {kinds}"))
+            story.extend([Spacer(1, 8), picture])
 
     output = root / "test-details.pdf"
+
+    def first_page(canvas, document):
+        _footer(canvas, document)
+        if input_bundle and input_bundle.files:
+            input_references.update(_embed_inputs(canvas, input_bundle))
+
     with NamedTemporaryFile(dir=root, prefix=".test-details-", suffix=".pdf", delete=False) as handle:
         temporary = Path(handle.name)
     try:
         document = SimpleDocTemplate(str(temporary), pagesize=PAGE, title=title,
                                      leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN, bottomMargin=MARGIN)
-        document.build(story, onFirstPage=_footer, onLaterPages=_footer)
+        document.build(story, onFirstPage=first_page, onLaterPages=_footer)
         temporary.replace(output)
         private_file(output)
     finally:

@@ -35,7 +35,11 @@ function initialiseDashboard() {
   let pendingMapBinding = null;
   let mappingPrompt = null;
   let sendingMappingResponse = false;
+  let handledPromptId = null;
+  let pollUnavailable = false;
+  let alertAudio;
   let designScreenRequest = 0;
+  let choosingInput = false;
 
   byId("file-notice").hidden = true;
   byId("workspace").hidden = false;
@@ -69,7 +73,133 @@ function initialiseDashboard() {
   }
 
   function scenarioFiles() {
-    return byId("scenarios").value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+    const lines = byId("scenarios").value.split(/\r?\n/).map(line =>
+      line.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1").replace(/^\.\//, "")
+    );
+    return [...new Set(lines.filter(Boolean))];
+  }
+
+  function renderFiles() {
+    const paths = scenarioFiles();
+    const selected = byId("selected-files");
+    selected.replaceChildren();
+    byId("file-selection").hidden = !paths.length;
+    setText("file-count", paths.length + (paths.length === 1 ? " file selected" : " files selected"));
+    for (const [index, path] of paths.entries()) {
+      const row = document.createElement("li");
+      const info = document.createElement("div");
+      const actions = document.createElement("div");
+      actions.className = "file-actions";
+      const name = document.createElement("strong");
+      const location = document.createElement("small");
+      const remove = document.createElement("button");
+      name.textContent = path.split(/[\\/]/).pop();
+      location.textContent = path.slice(0, path.length - name.textContent.length);
+      if (!/\.(xlsx|json)$/i.test(path)) {
+        location.textContent = "Unsupported file type. Choose .xlsx or .json.";
+        location.className = "invalid-file";
+      }
+      info.append(name, location);
+      if (paths.length > 1) {
+        for (const direction of [-1, 1]) {
+          const move = document.createElement("button");
+          const target = index + direction;
+          move.type = "button";
+          move.disabled = target < 0 || target >= paths.length;
+          move.textContent = direction < 0 ? "↑" : "↓";
+          move.title = "Move " + name.textContent + (direction < 0 ? " earlier" : " later");
+          move.setAttribute("aria-label", move.title);
+          move.addEventListener("click", () => {
+            const ordered = [...paths];
+            ordered.splice(index, 1);
+            ordered.splice(target, 0, path);
+            selectFiles(ordered);
+            const buttons = selected.children[target].querySelectorAll("button");
+            const next = buttons[direction < 0 ? 0 : 1];
+            (next.disabled ? buttons[direction < 0 ? 1 : 0] : next).focus();
+          });
+          actions.append(move);
+        }
+      }
+      remove.type = "button";
+      remove.className = "text-button";
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", "Remove " + name.textContent);
+      remove.addEventListener("click", () => {
+        selectFiles(paths.filter(item => item !== path));
+        (selected.children[index]?.querySelector(".text-button") || selected.lastChild?.querySelector(".text-button") ||
+          byId("browse-scenarios")).focus();
+      });
+      actions.append(remove);
+      row.append(info, actions);
+      selected.append(row);
+    }
+    for (const box of byId("scenario-picker").querySelectorAll("input")) box.checked = paths.includes(box.value);
+    showError();
+    updateButtons();
+  }
+
+  function selectFiles(paths) {
+    byId("scenarios").value = [...new Set(paths)].join("\n");
+    renderFiles();
+  }
+
+  function renderLibrary() {
+    const list = byId("scenario-picker");
+    const query = byId("file-search").value.toLowerCase().trim();
+    const selected = scenarioFiles();
+    list.replaceChildren();
+    for (const path of inventory?.scenarios || []) {
+      if (!path.toLowerCase().includes(query)) continue;
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = path;
+      box.checked = selected.includes(path);
+      box.addEventListener("change", () => selectFiles(box.checked ?
+        [...scenarioFiles(), path] : scenarioFiles().filter(value => value !== path)));
+      label.append(box, document.createTextNode(path.replace(/^scenarios\//, "")));
+      list.append(label);
+    }
+    if (!list.children.length) list.textContent = query ? "No matching scenarios." : "No project scenarios found.";
+  }
+
+  async function chooseInput(button, kind, input) {
+    if (choosingInput || !token) return;
+    choosingInput = true;
+    const caption = button.textContent;
+    updateButtons();
+    button.textContent = "Choosing…";
+    showError();
+    try {
+      const { paths } = await request("/api/choose-input", { kind });
+      if (!paths.length) return;
+      if (kind === "scenarios") {
+        selectFiles([...scenarioFiles(), ...paths]);
+      } else if (input.isConnected) {
+        input.value = paths[0];
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      choosingInput = false;
+      button.textContent = caption;
+      updateButtons();
+    }
+  }
+
+  function addBrowseButton(input, kind) {
+    const group = document.createElement("div");
+    group.className = "path-picker";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = kind === "folder" ? "Browse folder…" : "Browse…";
+    button.setAttribute("aria-label", "Browse for " + input.labels[0].textContent);
+    button.addEventListener("click", () => chooseInput(button, kind, input));
+    input.replaceWith(group);
+    group.append(input, button);
   }
 
   function designSelection() {
@@ -81,6 +211,7 @@ function initialiseDashboard() {
       if (density) spec.designDensity = density;
     }
     if (navigation === "procedure") {
+      spec.designFolder = byId("design-folder").value.trim();
       spec.designManifest = byId("design-manifest").value.trim();
       if (!spec.designManifest) spec.designRevision = byId("design-workbook-revision").value.trim();
     } else {
@@ -323,8 +454,9 @@ function initialiseDashboard() {
         "Both apps must already be installed on the selected device.") : "Connect a device or boot a simulator, then refresh.";
     } else if (available && testType === "run") {
       const android = system === "android";
-      control("appPath", android ? "Local APK path" : "Local Simulator .app path", values,
+      const appPath = control("appPath", android ? "Local APK" : "Local Simulator .app", values,
         { wide: true, placeholder: android ? "apps/my-app.apk" : "apps/MyApp.app" });
+      addBrowseButton(appPath, android ? "apk" : "app");
       control("appId", "App ID (optional)", values, { wide: true, optional: true, placeholder: "com.example.app" });
       if (android) {
         const variants = new Map();
@@ -436,12 +568,18 @@ function initialiseDashboard() {
   }
 
   function scenarioError() {
+    const usesFiles = scenarioSource() === "file" &&
+      (mode() !== "compare-design" || byId("design-navigation").value === "procedure");
+    if (usesFiles && scenarioFiles().some(path => !/\.(xlsx|json)$/i.test(path))) {
+      return "Choose Excel (.xlsx) or JSON (.json) files. Remove any other file types.";
+    }
     if (mode() === "compare-design") {
       const spec = designSelection();
       if (spec.designDensity && !byId("design-density").validity.valid) return "Enter a density from 72 to 1000 dpi.";
       if (spec.designNavigation === "procedure") {
-        if (!spec.designManifest && !scenarioFiles().some(path => /\.xlsx$/i.test(path))) {
-          return "Add an Excel procedure with Figma PNG references or enter a design manifest.";
+        if (!scenarioFiles().length) return "Add at least one JSON or Excel procedure.";
+        if (!spec.designFolder && !spec.designManifest && !scenarioFiles().some(path => /\.xlsx$/i.test(path))) {
+          return "Enter a Figma PNG folder or manifest, or add an Excel procedure with PNG references.";
         }
       } else {
         if (!spec.designScreenName) return "Choose or name the target screen.";
@@ -481,8 +619,9 @@ function initialiseDashboard() {
     const designScreen = design?.designNavigation === "screen" ?
       byId("design-screen").selectedOptions[0]?.textContent : design?.designScreenName;
     const pairs = design ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
-      design.designManifest ? ["Design manifest", design.designManifest] : design.designPng ?
-        ["Reference PNG", design.designPng] : ["Design references", "Excel checkpoint rows"],
+      ...(design.designFolder ? [["Figma PNG folder", design.designFolder]] : []),
+      ...(design.designManifest ? [["Design manifest", design.designManifest]] : design.designPng ?
+        [["Reference PNG", design.designPng]] : design.designFolder ? [] : [["Design references", "Excel checkpoint rows"]]),
       ["Viewport", design.designViewport === "match" ?
         (design.designDensity ? "Match Figma at " + design.designDensity + " dpi" : "Match Figma, keeping device density") : "Current device viewport"]]
       : mode() === "compare-installed" ? [["Device", chosen("device")],
@@ -504,7 +643,10 @@ function initialiseDashboard() {
   }
 
   function updateButtons() {
-    const busy = running || submitting || !token;
+    const busy = running || submitting || choosingInput || !token;
+    for (const button of document.querySelectorAll("#browse-scenarios, .path-picker button")) {
+      button.disabled = busy;
+    }
     const mapping = scenarioSource() === "map";
     const design = mode() === "compare-design";
     const navigation = design ? byId("design-navigation").value : "";
@@ -521,6 +663,8 @@ function initialiseDashboard() {
     byId("scenario-map").hidden = !mapping;
     byId("scenario-files").hidden = mapping || (design && navigation !== "procedure");
     byId("scenario-source").hidden = design;
+    byId("baseline-note").hidden = design;
+    byId("design-method").hidden = !design;
     byId("design-field").hidden = !design;
     byId("design-procedure").hidden = navigation !== "procedure";
     byId("design-workbook-revision").disabled = !!byId("design-manifest").value.trim();
@@ -531,7 +675,7 @@ function initialiseDashboard() {
     byId("design-viewport-field").hidden = !design || platformField.value !== "android" || currentDesign;
     byId("design-density-field").hidden = !byId("design-match-viewport").checked;
     byId("load-design-screens").disabled = busy || !!baselineProblem;
-    setText("scenario-hint", design ? scenarioProblem : mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : "");
+    setText("scenario-hint", mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : scenarioProblem);
     mapButton.disabled = busy || !!baselineProblem;
     mapButton.className = hasDraft ? "secondary" : "primary";
     mapButton.textContent = hasDraft ? "Map baseline again" : "Map baseline screens";
@@ -571,10 +715,7 @@ function initialiseDashboard() {
       inventory = data.inventory;
       token = data.token;
       appLists.clear();
-      const picker = byId("scenario-picker");
-      picker.replaceChildren(...inventory.scenarios.map(path => new Option(path, path)));
-      picker.disabled = inventory.scenarios.length === 0;
-      byId("add-scenario").disabled = true;
+      renderLibrary();
       render();
     } catch (error) {
       showError(error.message);
@@ -619,8 +760,61 @@ function initialiseDashboard() {
     if (picker.value && (preferred || selectedRun !== picker.value)) selectRun(picker.value);
   }
 
+  const soundSetting = byId("mapping-sound");
+  const promptSound = byId("mapping-prompt-sound");
+  try {
+    soundSetting.checked = localStorage.getItem("uiReview.mappingSound") !== "off";
+  } catch { /* Browser storage is optional. */ }
+  promptSound.checked = soundSetting.checked;
+
+  async function mappingSound(play, preview = false) {
+    if (!preview && !soundSetting.checked) return;
+    const status = byId("mapping-sound-status");
+    const feedback = byId("mapping-audio-error");
+    try {
+      alertAudio ??= new (window.AudioContext || window.webkitAudioContext)();
+      if (alertAudio.state !== "running") {
+        if (navigator.userActivation && !navigator.userActivation.isActive && play) throw new Error("Audio suspended");
+        await alertAudio.resume();
+      }
+      feedback.hidden = true;
+      status.hidden = true;
+      if (!play || (!preview && !soundSetting.checked)) return;
+      const now = alertAudio.currentTime;
+      for (const [offset, frequency] of [[0, 660], [0.19, 880]]) {
+        const tone = alertAudio.createOscillator();
+        const gain = alertAudio.createGain();
+        tone.frequency.value = frequency;
+        const startTime = now + offset;
+        gain.gain.setValueAtTime(0, startTime);
+        gain.gain.linearRampToValueAtTime(0.12, startTime + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.32);
+        tone.connect(gain).connect(alertAudio.destination);
+        tone.start(startTime);
+        tone.stop(startTime + 0.33);
+      }
+    } catch {
+      status.textContent = "Sound unavailable. Check browser audio permissions and try Test sound.";
+      feedback.textContent = "Sound unavailable. Toggle Sound alerts to try again.";
+      status.hidden = feedback.hidden = false;
+    }
+  }
+
+  for (const input of [soundSetting, promptSound]) {
+    input.addEventListener("change", () => {
+      soundSetting.checked = promptSound.checked = input.checked;
+      try {
+        localStorage.setItem("uiReview.mappingSound", input.checked ? "on" : "off");
+      } catch { /* Keep the setting for this page. */ }
+      if (input.checked) mappingSound(true);
+      else byId("mapping-sound-status").hidden = byId("mapping-audio-error").hidden = true;
+    });
+  }
+  byId("mapping-sound-test").addEventListener("click", () => mappingSound(true, true));
+
   function renderMappingPrompt(prompt) {
     const dialog = byId("mapping-prompt");
+    if (prompt && prompt.id === handledPromptId) return;
     if (!prompt) {
       mappingPrompt = null;
       if (dialog.open) dialog.close();
@@ -629,25 +823,34 @@ function initialiseDashboard() {
     if (prompt.id !== mappingPrompt?.id) {
       mappingPrompt = prompt;
       byId("mapping-prompt-error").hidden = true;
+      setText("mapping-prompt-title", prompt.terminal ? "Mapping stopped" : "User operation required");
       setText("mapping-prompt-message", prompt.message);
       setText("mapping-prompt-route", prompt.route);
-      setText("mapping-skip", prompt.canSkip ? "Skip this route" : "Stop mapping");
+      byId("mapping-skip").hidden = !prompt.canSkip;
+      byId("mapping-stop").hidden = byId("mapping-continue").hidden =
+        byId("mapping-instructions").hidden = !!prompt.terminal;
+      byId("mapping-dismiss").hidden = !prompt.terminal;
+      mappingSound(true);
     }
-    byId("mapping-continue").disabled = sendingMappingResponse || !token;
-    byId("mapping-skip").disabled = sendingMappingResponse || !token;
+    for (const button of ["mapping-continue", "mapping-skip", "mapping-stop"]) {
+      byId(button).disabled = sendingMappingResponse || !token || pollUnavailable;
+    }
     if (!dialog.open) dialog.showModal();
   }
 
   async function respondToMapping(decision) {
-    if (!mappingPrompt || sendingMappingResponse) return;
+    if (!mappingPrompt || mappingPrompt.terminal || sendingMappingResponse) return;
+    const promptId = mappingPrompt.id;
     sendingMappingResponse = true;
     renderMappingPrompt(mappingPrompt);
     const error = byId("mapping-prompt-error");
     error.hidden = true;
     try {
-      await request("/api/mapping-input", { promptId: mappingPrompt.id, decision });
-      renderMappingPrompt(null);
+      await request("/api/mapping-input", { promptId, decision });
+      handledPromptId = promptId;
+      if (mappingPrompt?.id === promptId) renderMappingPrompt(null);
     } catch (failure) {
+      if (mappingPrompt?.id !== promptId) return;
       error.textContent = failure.message;
       error.hidden = false;
     } finally {
@@ -660,7 +863,17 @@ function initialiseDashboard() {
     let delay = 1200;
     try {
       const { job, mapping } = await request("/api/state");
-      renderMappingPrompt(job?.mappingInput);
+      if (pollUnavailable) {
+        pollUnavailable = false;
+        byId("mapping-prompt-error").hidden = true;
+        showError();
+      }
+      const stopped = job?.mappingError && {
+        id: job.id, terminal: true, message: job.mappingError,
+        route: mapping ? "Review the saved draft below. Resolve the issue before starting another map." :
+          "Check the activity log before starting another map."
+      };
+      renderMappingPrompt(job?.mappingInput || stopped);
       let showResult = false;
       if (job) {
         const wasRunning = running;
@@ -669,8 +882,9 @@ function initialiseDashboard() {
         const badge = byId("activity-status");
         badge.dataset.status = job.status;
         badge.textContent = { AWAITING_REVIEW: "Ready for review", RUNNING: "Running", READY: "Setup ready",
-          BLOCKED: "Setup blocked", ERROR: "Error" }[job.status] || job.status;
+          CANCELLED: "Stopped", BLOCKED: "Setup blocked", ERROR: "Error" }[job.status] || job.status;
         if (job.mappingInput) badge.textContent = "Waiting for device input";
+        if (job.mappingError) badge.textContent = "Mapping stopped";
         const phase = { readiness: "Readiness", mapping: "Screen mapping", comparison: "Comparison" }[job.phase];
         byId("activity-meta").textContent = phase + " · " + (job.platform === "ios" ? "iOS" : "Android");
         renderChecks(job.checks || []);
@@ -705,6 +919,12 @@ function initialiseDashboard() {
       updateButtons();
     } catch (error) {
       showError("The local dashboard service is unavailable. " + error.message);
+      pollUnavailable = true;
+      if (mappingPrompt && !mappingPrompt.terminal) {
+        renderMappingPrompt(mappingPrompt);
+        setText("mapping-prompt-error", "Connection lost. Waiting for the local dashboard to reconnect.");
+        byId("mapping-prompt-error").hidden = false;
+      }
       delay = 2500;
     }
     window.setTimeout(poll, delay);
@@ -791,17 +1011,37 @@ function initialiseDashboard() {
       pendingMapBinding = null;
     }
     const map = mapDocument.screenMap;
+    const history = byId("map-transitions");
+    history.replaceChildren();
+    byId("map-journey").hidden = !map.transitions?.length;
+    for (const transition of map.transitions || []) {
+      const entry = document.createElement("li");
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "map-destination";
+      const target = map.screens.find(screen => screen.id === transition.to);
+      link.textContent = transition.from + " → " + transition.label + " → " + transition.to +
+        (target ? " · " + target.title : "");
+      link.addEventListener("click", () => {
+        byId("map-screen-select").value = transition.to;
+        renderMapScreen(transition.to);
+      });
+      entry.append(link);
+      history.append(entry);
+    }
     const controls = map.screens.flatMap(screen => screen.controls);
-    const gaps = controls.filter(control => ["blocked", "failed", "unexplored"].includes(control.status));
+    const counts = { mapped: 0, unchanged: 0, blocked: 0, failed: 0, unexplored: 0 };
+    for (const control of controls) counts[control.status] += 1;
     panel.hidden = false;
     byId("map-draft").href = root + "/scenario.json";
     byId("map-summary").textContent = [map.appId, map.screens.length + " screen states", controls.length + " controls",
-      gaps.length + " blocked, failed, or unexplored", "Partial coverage", map.stopReason].filter(Boolean).join(" · ");
+      counts.mapped + " reached another state", counts.unchanged + " no change", counts.blocked + " blocked",
+      counts.failed + " failed", counts.unexplored + " unexplored", "Partial coverage", map.stopReason].filter(Boolean).join(" · ");
     byId("map-details").hidden = map.screens.length === 0;
     showMapError(map.error || "");
     if (map.screens.length) {
       const picker = byId("map-screen-select");
-      options(picker, map.screens.map(screen => [screen.id, screen.title + " · " + screen.id]),
+      options(picker, map.screens.map(screen => [screen.id, screen.title + " · " + screen.id + " · " + screen.controls.length + " controls"]),
         "Choose a screen state", map.screens[0].id);
       renderMapScreen(picker.value);
     }
@@ -903,11 +1143,19 @@ function initialiseDashboard() {
   });
   start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
   readinessButton.addEventListener("click", () => launch("/api/readiness"));
-  mapButton.addEventListener("click", () => launch("/api/map-screens"));
+  mapButton.addEventListener("click", () => {
+    mappingSound(false);
+    launch("/api/map-screens");
+  });
   byId("keep-app-open").addEventListener("change", updateButtons);
   byId("mapping-prompt").addEventListener("cancel", event => event.preventDefault());
   byId("mapping-continue").addEventListener("click", () => respondToMapping("continue"));
   byId("mapping-skip").addEventListener("click", () => respondToMapping("skip"));
+  byId("mapping-stop").addEventListener("click", () => respondToMapping("stop"));
+  byId("mapping-dismiss").addEventListener("click", () => {
+    handledPromptId = mappingPrompt.id;
+    renderMappingPrompt(null);
+  });
   byId("approve-map-only").addEventListener("click", () => launch("/api/approve-map", true));
   byId("map-screen-select").addEventListener("change", event => renderMapScreen(event.target.value));
 
@@ -954,7 +1202,13 @@ function initialiseDashboard() {
   fields.addEventListener("input", () => { showError(); updateButtons(); });
   fields.addEventListener("change", updateButtons);
   byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
-  byId("scenarios").addEventListener("input", () => { showError(); updateButtons(); });
+  byId("scenarios").addEventListener("input", renderFiles);
+  byId("remove-all").addEventListener("click", () => selectFiles([]));
+  byId("file-search").addEventListener("input", renderLibrary);
+  byId("browse-scenarios").addEventListener("click", event => chooseInput(event.currentTarget, "scenarios"));
+  addBrowseButton(byId("design-folder"), "folder");
+  addBrowseButton(byId("design-png"), "png");
+  addBrowseButton(byId("design-manifest"), "manifest");
   byId("design-field").addEventListener("input", () => { showError(); updateButtons(); });
   byId("design-navigation").addEventListener("change", () => {
     showError();
@@ -963,15 +1217,6 @@ function initialiseDashboard() {
   });
   byId("load-design-screens").addEventListener("click", loadDesignScreens);
   byId("refresh").addEventListener("click", refreshDevices);
-  const scenarioPicker = byId("scenario-picker");
-  const addScenarios = byId("add-scenario");
-  scenarioPicker.addEventListener("change", () => { addScenarios.disabled = !scenarioPicker.selectedOptions.length; });
-  addScenarios.addEventListener("click", () => {
-    const selected = [...scenarioPicker.selectedOptions].map(option => option.value);
-    const box = byId("scenarios");
-    box.value = [...new Set([...scenarioFiles(), ...selected])].join("\n");
-    updateButtons();
-  });
   byId("run-select").addEventListener("change", event => selectRun(event.target.value));
   refreshDevices();
   refreshHistory().catch(error => showError(error.message));

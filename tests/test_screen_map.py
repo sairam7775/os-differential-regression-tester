@@ -181,6 +181,29 @@ class ScreenMapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be replayed"):
             screen_map.validate_review(draft)
 
+    def test_keep_open_rechecks_a_pending_choice_and_saves_progress_on_stop(self):
+        class WithChoice(AndroidApp):
+            @property
+            def page_source(self):
+                root = ET.fromstring(super().page_source)
+                if self.screen == "settings":
+                    ET.SubElement(root[0], "node", {"class": "android.widget.TextView", "text": "Set location"})
+                    ET.SubElement(root[0], "node", {"class": "android.widget.RadioButton", "text": "Region A"})
+                    ET.SubElement(root[0], "node", {"class": "android.widget.Button", "text": "Next"})
+                return ET.tostring(root, encoding="unicode")
+
+        driver = WithChoice()
+        prompt = Mock(side_effect=[True, screen_map.MappingStopped("Mapping stopped by the operator.")])
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, prompt).run()
+        self.assertEqual(prompt.call_count, 2)
+        self.assertIn("check 2 of 3", prompt.call_args.args[0])
+        self.assertTrue(prompt.call_args.args[2])
+        self.assertEqual(driver.clicked, ["Settings"])
+        self.assertEqual(len(graph["screens"]), 1)
+        self.assertIn("operator", graph["stopReason"])
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+
     def test_keep_open_stops_at_unverified_return_without_tapping_another_path(self):
         class NoReturn(AndroidApp):
             @property
@@ -194,6 +217,158 @@ class ScreenMapTests(unittest.TestCase):
         self.assertEqual(driver.clicked, ["Settings"])
         self.assertIn("previous screen", graph["stopReason"])
         self.assertEqual({entry["title"] for entry in graph["screens"]}, {"Home", "Settings"})
+
+    def test_keep_open_resumes_siblings_after_a_tab_returns_to_parent(self):
+        class Tabs(AndroidApp):
+            @property
+            def page_source(self):
+                if self.screen == "settings":
+                    return super().page_source.replace('text="Back"', 'text="Home"').replace(':id/back', ':id/home')
+                return super().page_source
+
+            def find_elements(self, strategy, value):
+                elements = super().find_elements(strategy, value)
+                if self.screen == "settings":
+                    for element in elements:
+                        element.click = self.go_home
+                return elements
+
+            def go_home(self):
+                self.clicked.append("Home")
+                self.screen = "home"
+
+        driver = Tabs()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(driver.clicked, ["Settings", "Home", "Help", "Back"])
+
+    def test_scroll_reveals_new_content_before_help_or_back_with_limited_paths(self):
+        class LongSettings(AndroidApp):
+            @property
+            def page_source(self):
+                root = ET.fromstring(super().page_source)
+                if self.screen == "settings":
+                    root[0].set("scrollable", "true")
+                return ET.tostring(root, encoding="unicode")
+
+            def swipe(self, *_):
+                self.clicked.append("Scroll")
+                self.screen = "help"
+
+        driver = LongSettings()
+        graph = self.map(driver, maxTotalPaths=3)
+        self.assertEqual(driver.clicked, ["Settings", "Settings", "Scroll"])
+        self.assertEqual(len(graph["screens"]), 3)
+        self.assertEqual(graph["screens"][2]["path"][-1]["screen"], "screen_0002")
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+
+    def test_keep_open_recovers_menu_after_nested_home_and_records_the_return(self):
+        class Menus(AndroidApp):
+            @property
+            def page_source(self):
+                root = ET.Element("hierarchy")
+                menus = {"home": ["Settings"], "settings": ["Appearance", "About", "Back"],
+                         "appearance": ["Home"], "about": ["Back"]}
+                for label in menus[self.screen]:
+                    ET.SubElement(root, "node", {
+                        "class": "android.widget.Button", "package": self.app_id, "clickable": "true",
+                        "resource-id": self.app_id + ":id/" + label, "text": label, "bounds": "[0,10][90,50]"})
+                return ET.tostring(root, encoding="unicode")
+
+            def find_elements(self, strategy, value):
+                elements = super().find_elements(strategy, value)
+                for element in elements:
+                    element.click = lambda label=element.attrs["text"]: self.navigate(label)
+                return elements
+
+            def navigate(self, label):
+                self.clicked.append(label)
+                if label == "Back":
+                    self.screen = "settings" if self.screen == "about" else "home"
+                else:
+                    self.screen = label.lower()
+
+        driver = Menus()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(driver.clicked, ["Settings", "Appearance", "Home", "Settings", "About", "Back", "Back"])
+        self.assertEqual([step["label"] for step in graph["transitions"]], driver.clicked)
+        self.assertEqual(graph["transitions"][-1]["to"], "screen_0001")
+
+    def test_external_route_is_scoped_to_app_and_path_in_both_mapping_modes(self):
+        driver = AndroidApp()
+        policy = {"screenMapExternalRoutes": {driver.app_id: [["Settings", "Back"]]}}
+        for graph in (self.map(driver, **policy), live_screen_map.OpenScreenMap(
+                AndroidApp(), "android", driver.app_id, self.root, {**self.cfg, **policy},
+                (), (), lambda _: None, None).run()):
+            control = graph["screens"][1]["controls"][0]
+            self.assertEqual(control["status"], "blocked")
+            self.assertIn("external app", control["reason"])
+        other = self.map(AndroidApp("other.app"), **policy)
+        self.assertEqual(other["screens"][1]["controls"][0]["status"], "mapped")
+
+    def test_settings_rows_are_eligible_but_choices_and_dangerous_children_are_blocked(self):
+        class Options(AndroidApp):
+            @property
+            def page_source(self):
+                root = ET.Element("hierarchy")
+                for label in ("Region settings", "Light mode / Dark mode", "Dark mode", "Theme settings"):
+                    row = ET.SubElement(root, "node", {
+                        "package": self.app_id, "class": "android.view.ViewGroup", "clickable": "true",
+                        "bounds": "[0,20][100,50]",
+                    })
+                    child = ET.SubElement(row, "node", {"class": "android.widget.TextView", "text": label})
+                    if label == "Theme settings":
+                        child.set("resource-id", self.app_id + ":id/delete")
+                return ET.tostring(root, encoding="unicode")
+
+        driver = Options()
+        state = screen_map.snapshot(driver, "android", driver.app_id, self.cfg, ())
+        self.assertEqual([c["status"] for c in state.controls], ["unexplored", "unexplored", "blocked", "blocked"])
+
+    def test_nested_rows_are_distinguished_and_replayed_by_visible_child(self):
+        class NestedRows(AndroidApp):
+            @property
+            def page_source(self):
+                if self.screen != "home":
+                    return super().page_source
+                root = ET.Element("hierarchy")
+                for label in ("Help", "Settings", "Print", "About", "About"):
+                    row = ET.SubElement(root, "node", {
+                        "package": self.app_id, "class": "android.view.ViewGroup", "clickable": "true",
+                        "enabled": "true", "bounds": "[0,20][100,50]",
+                    })
+                    ET.SubElement(row, "node", {"class": "android.widget.TextView", "text": label})
+                return ET.tostring(root, encoding="unicode")
+
+            def find_elements(self, strategy, value):
+                if strategy != "xpath":
+                    return super().find_elements(strategy, value)
+                matches = []
+                for row in ET.fromstring(self.page_source):
+                    label = row[0].get("text")
+                    if value == f'//*[@text="{label}"]/ancestor::*[@clickable="true"][1]':
+                        element = FixtureElement(self, row.attrib)
+                        element.click = lambda text=label: self.navigate(text)
+                        matches.append(element)
+                return matches
+
+            def navigate(self, text):
+                self.clicked.append(text)
+                self.screen = text.lower()
+
+        driver = NestedRows()
+        graph = self.map(driver, maxTotalPaths=3)
+        self.assertEqual(driver.clicked, ["Settings", "Help"])
+        controls = graph["screens"][0]["controls"]
+        self.assertEqual([item["status"] for item in controls], ["mapped", "mapped", "blocked", "blocked", "blocked"])
+        scenario = screen_map.draft_scenario("nested", graph)
+        scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+        result = runner.run_scenario("unused", {"udid": "fixture", "screenMapPolicy": self.cfg}, "android",
+                                     scenario, self.root, session=driver, installed_app_id=driver.app_id)
+        self.assertEqual(result["status"], "passed")
 
     def test_keep_open_recaptures_a_late_loading_destination_without_tapping_again(self):
         class LateContent(AndroidApp):
@@ -384,6 +559,15 @@ class ScreenMapTests(unittest.TestCase):
                     self.assertIn("configured native button", swipe["reason"])
                     self.assertNotIn("destination", swipe)
                 self.assertIn("Guide 2", [screen["title"] for screen in graph["screens"]])
+                driver = ArrowPager(move_on_tap=move_on_tap)
+                driver.activate_app(driver.app_id)
+                config = {**self.cfg, "maxDepth": 1, "screenMapNavigation": {driver.app_id: [
+                    {"strategy": "id", "value": button, "label": "Next page", "pager": pager},
+                ]}, "screenMapPagerButtons": {driver.app_id: {pager: {"swipe_left": button}}}}
+                observed = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, config,
+                                                        (), (), lambda _: None, None).run()
+                swipe = next(c for c in observed["screens"][0]["controls"] if c["kind"] == "swipe_left")
+                self.assertEqual(swipe["status"], "unexplored" if move_on_tap else "mapped")
 
     def test_old_approved_vertical_gesture_can_still_be_verified_on_a_pager(self):
         driver = PagerApp()

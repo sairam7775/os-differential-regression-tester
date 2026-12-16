@@ -36,6 +36,7 @@ from osdiff import DISPLAY_NAME, devices, report_metadata
 from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, redact_values, write_json, write_text
+from osdiff.report_inputs import snapshot_inputs
 
 
 class VirtualOSIdentityError(RuntimeError):
@@ -282,14 +283,22 @@ def _invalid_run_result(platform_name, reason, checkpoint="__execution__"):
 
 
 @contextmanager
-def _test_run(cfg, suffix, details, *, protected_paths=()):
+def _test_run(cfg, suffix, details, *, input_paths=(), sensitive_values=(), needs_appium=True):
     """Own the Appium lifecycle and preserve a report for interrupted test runs."""
-    run_root = _new_run_root(suffix, cfg, protected_paths=protected_paths)
+    run_root = _new_run_root(suffix, cfg, protected_paths=input_paths)
     report_root = prepare_report_dir(run_root / "report")
     appium_handle = None
+    input_bundle = None
+    input_archive = run_root / ".test-inputs.zip"
     try:
-        appium_handle = start_appium(cfg, run_root)
-        yield run_root, report_root
+        if input_paths:
+            names = cfg.get("appium", {}).get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"])
+            secrets = [*sensitive_values, *cfg.get("crawler", {}).get("sensitiveValues", []),
+                       *(os.getenv(name) for name in names)]
+            input_bundle = snapshot_inputs(input_paths, input_archive, sensitive_values=secrets)
+        if needs_appium:
+            appium_handle = start_appium(cfg, run_root)
+        yield run_root, report_root, input_bundle
     except (Exception, KeyboardInterrupt) as exc:
         if not (report_root / "summary.json").is_file():
             reason = "run_cancelled" if isinstance(exc, KeyboardInterrupt) else f"run_error: {type(exc).__name__}"
@@ -299,12 +308,14 @@ def _test_run(cfg, suffix, details, *, protected_paths=()):
             try:
                 summary = write_report(
                     report_root, [failed], cfg.get("projectName", "Mobile App"), run_details=details,
+                    input_bundle=input_bundle,
                 )
                 print(f"PDF: {summary['pdfReport']}")
             except Exception as report_error:
                 print(f"Unable to save the interrupted run report: {type(report_error).__name__}", file=sys.stderr)
         raise
     finally:
+        input_archive.unlink(missing_ok=True)
         stop_appium(appium_handle, cfg)
         try:
             _publish_dashboard(report_root)
@@ -769,7 +780,7 @@ def auto_run_cmd(args):
         _apply_auto_overrides(cfg, args, platform_name)
 
     details = {"mode": "auto-run", "platform": args.platform, "targets": []}
-    with _test_run(cfg, "-auto", details) as (run_root, report_root):
+    with _test_run(cfg, "-auto", details) as (run_root, report_root, _):
         executed = _available_virtual_platforms(cfg, platforms, details)
         coverage = {}
         for platform_name in executed:
@@ -1007,7 +1018,7 @@ def run_cmd(args):
         screen_map.validate_review(document)
 
     details = {"mode": "run", "platform": args.platform, "targets": []}
-    with _test_run(cfg, "", details, protected_paths=scenarios) as (run_root, report_root):
+    with _test_run(cfg, "", details, input_paths=scenarios) as (run_root, report_root, input_bundle):
         platforms = ["android", "ios"] if args.platform == "all" else [args.platform]
         executed = _available_virtual_platforms(cfg, platforms, details)
         for platform_name in executed:
@@ -1020,6 +1031,7 @@ def run_cmd(args):
         summary = write_report(
             report_root, results, cfg.get("projectName", "Mobile App"), run_details=details,
             coverage=screen_map.write_coverage(report_root, documents, results, platforms=executed),
+            input_bundle=input_bundle,
         )
         print("\nCompleted.")
         _print_run_summary(summary)
@@ -1071,7 +1083,8 @@ def compare_installed_cmd(args):
             for role, app_id in zip(("baseline", "candidate"), app_ids)
         ],
     }
-    with _test_run(cfg, "-installed", details, protected_paths=scenario_paths) as (run_root, report_root):
+    with _test_run(cfg, "-installed", details, input_paths=scenario_paths,
+                   sensitive_values=(args.device,)) as (run_root, report_root, input_bundle):
         comparison = installed.run_pair(
             server, runtime, platform_name, app_ids, scenarios, run_root / platform_name
         )
@@ -1082,6 +1095,7 @@ def compare_installed_cmd(args):
         summary = write_report(
             report_root, results, cfg.get("projectName", "Mobile App"), installed_apps=comparison, run_details=details,
             coverage=screen_map.write_coverage(report_root, scenarios, results),
+            input_bundle=input_bundle,
         )
         _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
@@ -1098,6 +1112,7 @@ def compare_installed_cmd(args):
 def compare_design_cmd(args):
     """Compare one preinstalled app with approved Figma PNG exports."""
     from osdiff import design, installed
+    from selenium.common.exceptions import WebDriverException
 
     if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", args.app_id) or not args.device.strip():
         raise ValueError("Supply a connected device and a valid installed app ID.")
@@ -1105,8 +1120,10 @@ def compare_design_cmd(args):
     system = args.platform
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
     density = design.viewport_density(args.viewport, args.density, system, server, current=args.current_screen)
+    issues = None
     if args.current_screen or args.approved_map:
-        if args.scenario or args.design_manifest or not all((args.reference_png, args.design_revision, args.screen_name)):
+        if (args.scenario or args.design_manifest or args.design_folder
+                or not all((args.reference_png, args.design_revision, args.screen_name))):
             raise ValueError("Choose a design PNG, revision, and screen name for the selected navigation mode.")
         revision, frames, selected = design.direct_reference(
             Path(args.reference_png).expanduser().resolve(), args.design_revision, args.screen_name, system, args.app_id,
@@ -1121,8 +1138,12 @@ def compare_design_cmd(args):
             raise ValueError("Choose procedure files with Figma PNG references or a design manifest.")
         scenarios = installed.load_scenarios(args.scenario, system)
         manifest = Path(args.design_manifest).expanduser().resolve() if args.design_manifest else None
-        revision, frames = design.procedure_references(args.scenario, scenarios, system,
-                                                       manifest=manifest, revision=args.design_revision)
+        if args.design_folder:
+            revision, frames, issues = design.folder_references(
+                args.design_folder, args.scenario, scenarios, system, manifest=manifest, revision=args.design_revision)
+        else:
+            revision, frames = design.procedure_references(args.scenario, scenarios, system,
+                                                           manifest=manifest, revision=args.design_revision)
     runtime = {
         "udid": args.device, "preinstalled": True, "noReset": True,
         "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
@@ -1135,6 +1156,8 @@ def compare_design_cmd(args):
                "designReference": {"revision": revision, "navigation": "current" if args.current_screen
                                    else "approved-screen" if args.approved_map else "procedure",
                                    "viewports": []}}
+    if issues is not None:
+        details["designReference"]["folderBatch"] = True
     if args.approved_map:
         runtime["approvedDesignCheckpoint"] = next(iter(frames))[1]
 
@@ -1145,14 +1168,19 @@ def compare_design_cmd(args):
         target.update(device, **apps.get(args.app_id, {}))
         target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
 
-    protected_paths = [frame["png"] for frame in frames.values()]
-    protected_paths.extend(args.scenario or [])
-    protected_paths.extend(Path(path).expanduser() for path in (args.design_manifest, args.approved_map) if path)
-    with _test_run(cfg, "-design", details, protected_paths=protected_paths) as (run_root, report_root):
-        references = design.stage_references(frames, report_root)
+    input_paths = [frame["png"] for frame in frames.values()]
+    input_paths.extend(args.scenario or [])
+    input_paths.extend(Path(path).expanduser() for path in (args.design_manifest, args.approved_map) if path)
+    if args.design_folder:
+        folder = Path(args.design_folder).expanduser().resolve()
+        input_paths.extend(folder / filename for filename, _ in issues)
+    with _test_run(cfg, "-design", details, input_paths=input_paths, sensitive_values=(args.device,),
+                   needs_appium=bool(frames)) as (run_root, report_root, input_bundle):
+        references = design.stage_references(frames, report_root, issues=issues)
         output = run_root / system
         print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
         failures = []
+        capture_failures = []
         match_viewport = args.viewport == "match"
         if args.current_screen:
             cleanup = design.capture_open_screen(server, runtime, system, args.app_id, output, inspect_session)
@@ -1160,7 +1188,7 @@ def compare_design_cmd(args):
                 failures.append(cleanup)
         else:
             groups = {}
-            for (scenario_name, _), frame in frames.items():
+            for (scenario_name, _), frame in references.items():
                 size = frame["screenshotSize"] if match_viewport else None
                 groups.setdefault(size, set()).add(scenario_name)
             for size, selected in groups.items():
@@ -1169,20 +1197,37 @@ def compare_design_cmd(args):
                     details["designReference"]["viewports"].append(evidence)
                     print(f"Matching Android viewport to {design.viewport_name(size)}…", flush=True)
                 context = design.android_viewport(args.device, size, density, evidence) if size else nullcontext()
-                with context:
-                    cleanup = installed.run_preinstalled_target(
-                        server, runtime, system, args.app_id,
-                        [scenario for scenario in scenarios if scenario["name"] in selected],
-                        output / design.viewport_name(size) if size else output, inspect_session=inspect_session,
-                    )
+                try:
+                    with context:
+                        cleanup = installed.run_preinstalled_target(
+                            server, runtime, system, args.app_id,
+                            [scenario for scenario in scenarios if scenario["name"] in selected],
+                            output / design.viewport_name(size) if size else output, inspect_session=inspect_session,
+                        )
+                except (RuntimeError, ValueError, OSError, WebDriverException) as exc:
+                    if issues is None:
+                        raise
+                    viewport_name = design.viewport_name(size) if size else "native viewport"
+                    capture_failures.append(_invalid_run_result(
+                        system, f"Capture could not finish at {viewport_name} ({type(exc).__name__}).",
+                        f"__design_capture_{len(capture_failures) + 1:03d}__"))
+                    if size and not evidence.get("restored"):
+                        break
+                    continue
                 if size:
                     print("Android display settings restored.", flush=True)
                 if cleanup:
                     failures.append(cleanup)
         results = design.evaluate(output, report_root, system, references, cfg["comparison"], by_viewport=match_viewport)
+        results.extend(capture_failures)
+        for index, (filename, reason) in enumerate(issues or [], 1):
+            row = _invalid_run_result(system, f"{filename}. {reason}", f"__design_png_{index:03d}__")
+            row["designFrame"] = {"name": filename, "file": filename}
+            results.append(row)
         if failures:
             results.append(_invalid_run_result(system, ", ".join(dict.fromkeys(failures)), "__session_cleanup__"))
-        summary = write_report(report_root, results, cfg.get("projectName", "Mobile App"), run_details=details)
+        summary = write_report(report_root, results, cfg.get("projectName", "Mobile App"), run_details=details,
+                               input_bundle=input_bundle)
         _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
         print(f"PDF: {summary['pdfReport']}")
@@ -1303,7 +1348,8 @@ def market_run_cmd(args):
             for role in ("baseline", "candidate")
         ],
     }
-    with _test_run(cfg, "-market-real", details, protected_paths=scenario_paths) as (run_root, report_root):
+    with _test_run(cfg, "-market-real", details, input_paths=scenario_paths,
+                   sensitive_values=(args.baseline_device, args.candidate_device)) as (run_root, report_root, input_bundle):
         server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
         if platform_name == "android":
             allowed = args.allow_android_installer or policy.get(
@@ -1365,6 +1411,7 @@ def market_run_cmd(args):
                 cfg.get("projectName", "Mobile App"),
                 provenance=provenance,
                 run_details=details,
+                input_bundle=input_bundle,
             )
             print("\nINVALID: market provenance gate failed.")
             _print_run_summary(summary)
@@ -1467,6 +1514,7 @@ def market_run_cmd(args):
             coverage=coverage,
             run_details=details,
             provenance=provenance,
+            input_bundle=input_bundle,
         )
 
         print("\nReal-device market comparison completed.")
@@ -1546,8 +1594,9 @@ def map_screens_cmd(args):
     def request_input(message, route, can_skip):
         print(screen_map.INPUT_PREFIX + json.dumps({"message": message, "route": route, "canSkip": can_skip}), flush=True)
         decision = sys.stdin.readline()
-        if not decision:
-            raise KeyboardInterrupt
+        if not decision or decision.strip() == "stop":
+            raise screen_map.MappingStopped("Mapping stopped by the operator." if decision else
+                                            "The dashboard disconnected while waiting for device input.")
         return decision.strip() == "continue"
 
     handle = None
@@ -1650,6 +1699,7 @@ def main():
     design_parser.add_argument("--app-id", required=True)
     design_parser.add_argument("--scenario", action="append", help="Local JSON or Excel scenario")
     design_parser.add_argument("--design-manifest", help="Local JSON mapping checkpoints to PNG exports, instead of Excel references")
+    design_parser.add_argument("--design-folder", help="Compare every PNG in this local folder using procedure checkpoints")
     design_target = design_parser.add_mutually_exclusive_group()
     design_target.add_argument("--approved-map", help="Approved map containing the named screen")
     design_target.add_argument("--current-screen", action="store_true", help="Capture the currently open app screen")

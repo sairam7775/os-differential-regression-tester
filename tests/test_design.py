@@ -1,14 +1,20 @@
 """Check approved design comparison results with synthetic UI screenshots."""
 
+import importlib.util
+import io
 import json
+import sys
 import tempfile
 import unittest
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
-from osdiff import compare, design, market, screen_map
+from osdiff import compare, design, installed, market, screen_map
+from osdiff.report_inputs import snapshot_inputs
 
 
 class DesignComparisonTests(unittest.TestCase):
@@ -100,6 +106,108 @@ class DesignComparisonTests(unittest.TestCase):
             ]))
         results = design.evaluate(self.output, self.report, "android", references, {}, by_viewport=True)
         self.assertEqual([row["comparisonStatus"] for row in results], ["PASS", "PASS"])
+
+    def test_folder_keeps_explicit_mappings_and_reports_unreadable_or_unmapped_pngs(self):
+        (self.root / "broken.png").write_bytes(b"not a png")
+        self.reference.save(self.root / "unmapped.png")
+        self.scenarios[0]["steps"].append({"id": "details", "type": "checkpoint"})
+        self.frames[0]["checkpoint"] = "details"
+        self.frames.append({"scenario": "mock", "checkpoint": "settings", "frame": "Settings", "png": "broken.png"})
+        self.manifest.write_text(json.dumps({"version": 1, "revision": "Mock v1", "frames": self.frames}))
+
+        revision, frames, issues = design.folder_references(self.root, [], self.scenarios, "android", manifest=self.manifest)
+        self.assertEqual(revision, "Mock v1")
+        self.assertEqual(list(frames), [("mock", "details")])
+        self.assertEqual([name for name, _reason in issues], ["broken.png", "unmapped.png"])
+
+    def test_folder_rejects_ambiguous_checkpoint_names(self):
+        scenarios = [*self.scenarios, {"name": "other", "steps": [{"id": "settings", "type": "checkpoint"}]}]
+        _, frames, issues = design.folder_references(self.root, [], scenarios, "android")
+        self.assertFalse(frames)
+        self.assertEqual(issues[0][0], "settings.png")
+        self.assertIn("No unique checkpoint", issues[0][1])
+
+    def test_folder_cli_reports_all_pngs_in_one_run_across_viewports(self):
+        source = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("figma_folder_cli", source / "osdiff.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        directory = self.root / "exports"
+        directory.mkdir()
+        for name, size in (("Settings.PNG", (240, 420)), ("home.png", (260, 440)), ("unmapped.png", (240, 420))):
+            Image.new("RGB", size, "white").save(directory / name)
+        (directory / "notes.txt").touch()
+        scenario = self.root / "journey.json"
+        scenario.write_text(json.dumps({"name": "journey", "steps": [
+            {"type": "checkpoint", "id": name} for name in ("home", "settings")
+        ]}))
+        config = self.root / "config.json"
+        config.write_text((source / "config/local-config.json").read_text())
+        displays = []
+
+        @contextmanager
+        def viewport(_device, size, _density, evidence):
+            displays.append(size)
+            yield
+            evidence["restored"] = True
+
+        def capture(_server, _runtime, _system, _app, scenarios, output, **_kwargs):
+            size = displays[-1]
+            checkpoints = [step["id"] for step in scenarios[0]["steps"]]
+            for name in checkpoints:
+                path = output / "journey" / name
+                path.mkdir(parents=True)
+                color = "black" if name == "home" else "white"
+                Image.new("RGB", size, color).save(path / "screen.png")
+            (output / "run-summary.json").write_text(json.dumps([
+                {"scenario": "journey", "status": "passed", "checkpointsCaptured": checkpoints},
+            ]))
+
+        argv = ["osdiff", "--config", str(config), "compare-design", "--platform", "android", "--device", "test",
+                "--app-id", "example.app", "--scenario", str(scenario), "--design-folder", str(directory),
+                "--viewport", "match"]
+        with (patch.object(sys, "argv", argv), patch.object(cli, "TOOL_ROOT", self.root),
+              patch.object(cli, "start_appium", return_value=None), patch.object(cli, "_publish_dashboard"),
+              patch.object(design, "android_viewport", side_effect=viewport),
+              patch.object(installed, "run_preinstalled_target", side_effect=capture), redirect_stdout(io.StringIO())):
+            self.assertEqual(cli.main(), 3)
+
+        report, = self.root.glob("runs/*/report")
+        self.assertEqual(set(displays), {(240, 420), (260, 440)})
+        rows = json.loads((report / "comparison.json").read_text())
+        self.assertEqual({row["designFrame"]["file"]: row["comparisonStatus"] for row in rows},
+                         {"Settings.PNG": "PASS", "home.png": "FAIL", "unmapped.png": "INVALID"})
+        self.assertEqual(len(list((report / "screen-comparisons").glob("*-comparison.png"))), 2)
+        html = (report / "index.html").read_text()
+        self.assertIn("download='unmapped.png'", html)
+        self.assertIn("download='journey.json'", html)
+        self.assertIn(scenario.read_bytes(), [path.read_bytes() for path in (report / "input-files").glob("*.json")])
+        self.assertEqual(json.loads((report / "summary.json").read_text())["inputFiles"], {"attached": 4, "omitted": 0})
+        pdf = (report / "test-details.pdf").read_bytes()
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertIn(b"/EmbeddedFiles", pdf)
+        self.assertEqual(pdf.count(b"/Subtype /FileAttachment"), 5)
+        self.assertIn(b"test-inputs.zip", pdf)
+        start = pdf.index(b"\nstream\n", pdf.index(b"/Type /EmbeddedFile")) + len(b"\nstream\n")
+        end = pdf.index(b"endstream", start)
+        with ZipFile(io.BytesIO(pdf[start:end])) as archive:
+            for path in [scenario, *directory.glob("*.png"), directory / "Settings.PNG"]:
+                self.assertEqual(archive.read(f"files/{path.relative_to(self.root).as_posix()}"), path.read_bytes())
+        self.assertFalse((report.parent / ".test-inputs.zip").exists())
+
+    def test_attachments_keep_original_paths_and_omit_known_secrets(self):
+        allowed = self.root / "allowed.json"
+        allowed.write_text('{"text":"${TEST_USER_PASSWORD}"}')
+        secret = self.root / "secret.xlsx"
+        with ZipFile(secret, "w") as workbook:
+            workbook.writestr("xl/sharedStrings.xml", "<t>p&amp;ssword</t>")
+        app = self.root / "test.apk"
+        app.write_bytes(b"app binary")
+        bundle = snapshot_inputs([allowed, secret, app], self.root / "inputs.zip", sensitive_values=["p&ssword"])
+        self.assertEqual(bundle.omitted, 2)
+        with ZipFile(bundle.path) as archive:
+            self.assertEqual(archive.namelist(), ["files/allowed.json", "input-index.json"])
+            self.assertEqual(archive.read("files/allowed.json"), allowed.read_bytes())
 
     def test_android_viewport_restores_existing_overrides_after_capture_error(self):
         physical = {"size": "1080x2364", "density": "390"}

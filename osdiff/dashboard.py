@@ -19,7 +19,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
-from osdiff import app_catalog, devices
+from osdiff import app_catalog, devices, file_picker
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
 from osdiff.screen_map import INPUT_PREFIX, scenario_digest, validate_review
@@ -323,8 +323,13 @@ def _build_design_job(spec, devices_available, cfg, root, args):
         manifest = (_path(root, _required(spec, "designManifest", "a design manifest"), ".json")
                     if spec.get("designManifest") else None)
         revision = _required(spec, "designRevision", "the design revision") if spec.get("designRevision") else None
-        design.procedure_references(paths, installed.load_scenarios(paths, system), system,
-                                    manifest=manifest, revision=revision)
+        scenarios = installed.load_scenarios(paths, system)
+        if spec.get("designFolder"):
+            folder = (root / Path(_required(spec, "designFolder", "a Figma PNG folder")).expanduser()).resolve()
+            design.folder_references(folder, paths, scenarios, system, manifest=manifest, revision=revision)
+            args.extend(["--design-folder", str(folder)])
+        else:
+            design.procedure_references(paths, scenarios, system, manifest=manifest, revision=revision)
         for path in paths:
             args.extend(["--scenario", path])
         args.extend(["--device", device, "--app-id", app])
@@ -506,7 +511,7 @@ class Dashboard:
             raise ValueError("Wait for the active job to finish.")
 
     def _begin(self, spec, phase, message, target, arguments):
-        self.job = {"status": "RUNNING", "mode": spec["mode"], "platform": spec["platform"],
+        self.job = {"id": secrets.token_urlsafe(12), "status": "RUNNING", "mode": spec["mode"], "platform": spec["platform"],
                     "phase": phase, "exitCode": None, "report": None, "checks": [],
                     "log": deque([message], maxlen=250)}
         self.worker = threading.Thread(target=target, args=arguments, daemon=True)
@@ -618,11 +623,15 @@ class Dashboard:
             prompt = self.job.get("mappingInput") if self.job else None
             decision = spec.get("decision")
             if (not prompt or not self._mapping_input or spec.get("promptId") != prompt["id"]
-                    or decision not in ("continue", "skip")):
+                    or decision not in ("continue", "skip", "stop")):
                 raise ValueError("There is no matching mapping prompt to respond to.")
             try:
                 self._mapping_input.write(decision + "\n")
                 self._mapping_input.flush()
+                if decision == "stop":
+                    self.job["stopRequested"] = True
+            except (OSError, ValueError) as exc:
+                raise ValueError("The mapping session ended before the response arrived. Check the saved map and start a new run.") from exc
             finally:
                 self._mapping_input = None
                 self.job.pop("mappingInput", None)
@@ -648,6 +657,8 @@ class Dashboard:
                 if (mapping.get("version") != 1 or binding["platform"] != mapping.get("platform")
                         or (binding["appId"] and binding["appId"] != mapping.get("appId"))):
                     raise ValueError("Screen map does not match the selected baseline.")
+                if code == 0 and (mapping.get("stopReason") or mapping.get("error")):
+                    code = 3
                 can_approve = (code == 0 and bool(mapping.get("screens")) and not mapping.get("error")
                                and mapping.get("replayVerified") is not False)
                 review = {"id": run_id, "document": document, "digest": scenario_digest(document),
@@ -664,9 +675,16 @@ class Dashboard:
                 self.job.pop("mappingInput", None)
                 self._review = review
                 self.job["exitCode"] = code
-                self.job["status"] = "AWAITING_REVIEW" if code == 0 else (
-                    "BLOCKED" if code == 3 else _EXIT_STATUS.get(code, "ERROR")
-                )
+                if self.job.get("stopRequested") and code == 3:
+                    self.job["status"] = "CANCELLED"
+                elif code:
+                    result = review["document"]["screenMap"] if review else {}
+                    self.job["mappingError"] = result.get("error") or result.get("stopReason") or (
+                        "Check the device connection and the mapping log, then start mapping again."
+                    )
+                    self.job["status"] = "BLOCKED" if code == 3 else _EXIT_STATUS.get(code, "ERROR")
+                else:
+                    self.job["status"] = "AWAITING_REVIEW"
 
     def _execute(self, cfg, args, readiness_args, identifiers):
         code = 1
@@ -830,7 +848,8 @@ class Handler(BaseHTTPRequestHandler):
                 target = (root / parts[3]).resolve()
                 if (root.resolve().is_relative_to(self.dashboard.root / "runs")
                         and target.is_relative_to(root.resolve())
-                        and target.suffix in {".html", ".json", ".png", ".pdf"}):
+                        and (target.suffix in {".html", ".json", ".png", ".pdf"}
+                             or (target.suffix == ".xlsx" and re.fullmatch(r"input-files/input-\d+\.xlsx", parts[3])))):
                     self._file(target)
                     return
             self._json(404, {"error": "Report file not found."})
@@ -852,6 +871,9 @@ class Handler(BaseHTTPRequestHandler):
             spec = _read_json(self.rfile.read(length), None)
             if not isinstance(spec, dict):
                 raise ValueError("Invalid dashboard request.")
+            if self.path == "/api/choose-input":
+                self._json(200, {"paths": file_picker.choose_paths(spec.get("kind"), self.dashboard.root)})
+                return
             if self.path == "/api/start":
                 self.dashboard.start(spec)
             elif self.path == "/api/readiness":
