@@ -53,10 +53,12 @@ Use `.\scripts\osdiff.ps1 dashboard --open` on Windows.
 [Dashboard procedure](docs/USAGE_PROCEDURE.md#local-dashboard) · [Screen mapping and approval](docs/SCREEN_MAPPING.md)
 
 Choose **One app against Figma designs** to compare scenario screenshots with
-local design exports and save a highlighted image and PDF. Set the **Figma PNG**
-column in Excel, use a JSON manifest, or pair a single PNG with a named route
-or an open screen. Local Android procedures and named routes can match the
-design viewport and restore the previous display settings after capturing. See the
+local design exports and save highlighted images and a PDF. Set **Figma PNG
+folder** to include every export in one run using procedure checkpoints. You can
+also set the **Figma PNG** column in Excel, use a JSON manifest, or pair a single
+PNG with a named route or an open screen. Local Android procedures and named
+routes can match the design viewport and restore the previous display settings
+after capturing. See the
 [Figma comparison procedure](docs/USAGE_PROCEDURE.md#compare-an-installed-app-with-figma).
 
 ## Install and run locally

@@ -163,20 +163,23 @@ Missing values, ambiguous fields, and failed input operations leave blockers.
 ## Design comparison options
 
 Design comparison uses the selected installed app, the local procedure or
-approved route, and PNG references. The workbook or manifest defines the
-checkpoints to compare. These per-test choices do not add any keys to
+approved route, and PNG references. Workbook and manifest mappings specify the
+checkpoints to compare. Folder selection also supports matching filenames to
+checkpoint IDs. These per-test choices do not add any keys to
 `config/local-config.json`.
 
 | Input | Meaning |
 | --- | --- |
 | Excel **Figma PNG** (column G) | Optional local filename or path on a `checkpoint` row. Relative paths are resolved beside the workbook. |
 | `--design-manifest` | Local JSON containing the approved revision and the `scenario`, `checkpoint`, `frame`, and `png` for each selected screen. If supplied, its mappings define the reference images. |
+| `--design-folder` | Local directory containing 1–50 PNGs directly in it. With a procedure, each filename stem matches a unique app checkpoint ID case-insensitively. If a manifest or Excel **Figma PNG** mappings are supplied, use them to map every PNG in the folder. |
 | Manifest `screenshotSize` and `crop` | Expected full screenshot dimensions and the viewport rectangle to compare, in pixels. The PNG must match the crop size exactly. |
 | Manifest `ignoreRegions` | Rectangles in cropped viewport coordinates. For a single PNG, the dashboard exposes top and bottom strips. Design ignore regions may cover at most 25% of the viewport when measured. |
 | Manifest `maxChangedRatio` | Per-frame limit for pixels above the difference threshold. The default is `0.005` (0.5%). The single-PNG workflow exposes the equivalent percentage field. |
 | `--viewport match` / `--density DPI` | Temporarily match the expected full screenshot size on the selected Android device. Density is optional and defaults to the device setting. Available for local Android procedure and named-route runs. |
 | `--current-screen` | Capture the verified foreground screen of the installed app at the current viewport. Use with `--screen-name`, `--reference-png`, and `--design-revision`. |
 | `--approved-map` / `--screen-name` | Select a canonical checkpoint by unique title or ID from an approved map for this app and platform. |
+| `comparison.ocrLanguages` | Optional local Tesseract languages for Figma text classification. Defaults to `eng`. Use `eng+jpn` when both language packs are installed, or an empty string to disable OCR. If Tesseract is unavailable, color, position, and content cues still use the screenshots. |
 
 Design mode uses `comparison.pixelThreshold` and
 `comparison.visualBlurRadius` for image measurement. Its frame-specific
