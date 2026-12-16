@@ -173,6 +173,64 @@ class ComparatorRegressionTests(unittest.TestCase):
             with Image.open(diff) as image:
                 self.assertGreater(image.getpixel((5, 5))[0], 0)
 
+    def test_combined_image_marks_changed_regions_without_changing_the_score(self):
+        from osdiff.compare import _change_regions, visual
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = Image.new("RGB", (120, 240), "white")
+            candidate = base.copy()
+            draw = ImageDraw.Draw(candidate)
+            draw.rectangle((24, 32, 47, 55), fill="black")
+            draw.rectangle((66, 140, 95, 159), fill="black")
+            base.save(root / "baseline.png")
+            candidate.save(root / "candidate.png")
+            cfg = {"visualBlurRadius": 0, "ignoreRegions": {"android": [
+                {"x": 66, "y": 140, "width": 29, "height": 19},
+            ]}}
+            comparison = root / "comparison.png"
+            with patch("osdiff.difference_types.shutil.which", return_value=None):
+                metrics = visual(root / "baseline.png", root / "candidate.png", root / "diff.png", cfg, "android",
+                                 comparison_out=comparison, design_reference=True)
+            self.assertEqual(metrics["changedPixelRatio"], 24 * 24 / (120 * 240 - 30 * 20))
+            self.assertEqual(metrics["differenceRegions"], [{"number": 1, "bounds": [24, 32, 48, 56], "kind": "Color"}])
+            with Image.open(comparison) as image:
+                self.assertEqual(image.crop((72, 114, 192, 354)).tobytes(), base.tobytes())
+                self.assertEqual(image.crop((314, 114, 434, 354)).tobytes(), candidate.tobytes())
+                difference = image.crop((556, 114, 676, 354))
+                self.assertIn((155, 0, 64), {color for _, color in difference.getcolors(1024)})
+                ignored = difference.crop((66, 140, 96, 160))
+                self.assertEqual(ignored.getextrema(), ((83, 83), (98, 98), (120, 120)))
+
+            mask = Image.new("L", (120, 240))
+            ImageDraw.Draw(mask).rectangle((24, 32, 47, 55), fill=255)
+            mask.putpixel((100, 180), 255)
+            self.assertEqual(_change_regions(mask), [(24, 32, 48, 56), (100, 180, 101, 181)])
+
+    def test_figma_region_types_use_ocr_and_image_geometry(self):
+        from osdiff.difference_types import classify
+
+        baseline = Image.new("RGB", (240, 360), "white")
+        candidate = baseline.copy()
+        before, after = ImageDraw.Draw(baseline), ImageDraw.Draw(candidate)
+        before.rectangle((25, 25, 95, 65), fill="red")
+        after.rectangle((25, 25, 95, 65), fill="blue")
+        before.ellipse((60, 105, 104, 145), fill="black")
+        after.ellipse((69, 111, 113, 151), fill="black")
+        before.rectangle((60, 245, 110, 298), fill="black")
+        after.polygon([(60, 298), (110, 298), (88, 245)], fill="black")
+        text = (30, 180, 130, 216)
+        regions = [(25, 25, 96, 66), (60, 105, 114, 152), text, (60, 245, 111, 299)]
+        with (patch("osdiff.difference_types.shutil.which", return_value="tesseract"),
+              patch("osdiff.difference_types._read_text", side_effect=[[('Save file', text)], [('Delete file', text)]])):
+            annotations = classify(baseline, candidate, regions)
+        self.assertEqual([item["kind"] for item in annotations], ["Color", "Position", "Text / string", "Image / content"])
+        with (patch("osdiff.difference_types.shutil.which", return_value="tesseract"),
+              patch("osdiff.difference_types._read_text",
+                    side_effect=[[('Save file', text)], [('Save file', (38, 180, 138, 216))]])):
+            annotation, = classify(baseline, candidate, [text])
+        self.assertEqual(annotation["kind"], "Position / size")
+
     def test_invalid_rows_do_not_inflate_valid_checkpoint_count(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

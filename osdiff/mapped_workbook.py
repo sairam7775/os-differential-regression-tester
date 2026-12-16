@@ -82,8 +82,17 @@ def export_workbook(scenario):
         checks.add_data_validation(picker)
         picker.add("A2:A501")
 
-    for sheet, widths in ((overview, (25, 100)), (route, (10, 26, 42, 44, 54)),
-                          (checks, (37, 21, 25, 51, 24, 22, 40))):
+    sheets = [(overview, (25, 100)), (route, (10, 26, 42, 44, 54)),
+              (checks, (37, 21, 25, 51, 24, 22, 40))]
+    if transitions := scenario["screenMap"].get("transitions"):
+        history = workbook.create_sheet("Navigation history", 2)
+        history.append(("Step", "From", "Control", "To", "Destination screen"))
+        for number, move in enumerate(transitions, 1):
+            target = screens[move["to"]]
+            history.append((number, move["from"], move["label"], move["to"], target["title"]))
+        sheets.append((history, (10, 22, 44, 22, 52)))
+
+    for sheet, widths in sheets:
         sheet.freeze_panes = "A2"
         sheet.sheet_view.showGridLines = False
         for column, width in enumerate(widths, 1):

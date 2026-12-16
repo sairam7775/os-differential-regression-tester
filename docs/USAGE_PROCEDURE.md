@@ -129,17 +129,24 @@ loopback URL. Keep that terminal running while using the dashboard. Add
    comparison.
 2. In **Apps and devices**, select the baseline and candidate. For **Two apps on
    one device**, choose a connected or booted device and select both installed
-   variants. For **One store app on two phones**, choose the phones and the app
+   variants. For **One app on two phones**, choose the phones and the app
    from the baseline phone. Both phones need the same app version and build and
-   a verified difference in OS release, build, or patch. For **One app on two
-   virtual OS versions**, select two installed OS images or Simulator runtimes
+   a verified difference in OS release, build, or patch. For **Two virtual OS versions**, select two installed OS images or Simulator runtimes
    and enter a local APK or Simulator `.app` path. Both Android images must use
-   the same image variant. For **One app against Figma designs**, choose one
+   the same image variant. For **App against Figma**, choose one
    installed app. You can choose an installed app by name or enter its package
    or bundle ID.
-3. In **Scenario**, choose **Map the baseline app** to capture screens and
+3. In **Inputs**, choose **Map the baseline app** to capture screens and
    review the draft, or **Use scenario files** to choose existing JSON or Excel.
-   In Figma mode, choose a procedure, an approved screen, or the open screen. You can
+   Use **Browse files** to select one or more workbooks or JSON files on the
+   dashboard computer. **Choose from project scenarios** searches the project's
+   scenarios folder. Adjust the run order with the arrows and use **Remove**
+   to exclude a file. If the local chooser is unavailable, expand **Paste file
+   paths** and enter one path per line.
+   In Figma mode, choose a procedure, an approved screen, or the open screen.
+   Use **Browse folder** for a set of PNGs, or leave the folder blank when
+   the workbook links to the designs. Expand **Design revision and manifest**
+   for custom mappings. You can
    map before choosing a candidate. Local paths may be absolute or relative to
    the repository. Review the actions before running them on a test device.
    [Screen mapping and approval](SCREEN_MAPPING.md)
@@ -218,9 +225,35 @@ then verified restoration of its original display overrides.
 
 | Navigation | Inputs and behavior |
 | --- | --- |
-| Run a JSON or Excel procedure | Add the Excel scenario files with populated **Figma PNG** cells, or choose a manifest for the selected procedures. If supplied, the manifest defines the reference images. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
+| Run a JSON or Excel procedure | Add the scenario files and select a **Figma PNG folder**, populate the Excel **Figma PNG** cells, or provide a manifest. If supplied, the manifest defines the mappings. The tool relaunches the app, executes the procedure, and captures the mapped checkpoints. |
 | Choose a screen from an approved map | Use **Find approved screens**, select the screen name and route, then provide its PNG and revision. The tool replays that approved journey from launch and verifies arrival. If the screen is missing from the list, map and approve it first. |
 | Capture the screen already open | Open the correct page and supply its name, PNG, and revision. The tool verifies that the foreground screen stays stable during capture. Use this for states that depend on a manual choice or printer preparation. |
+
+### Compare all PNGs in a folder
+
+1. Put 1–50 approved exports for the same revision directly in one local folder.
+2. Choose **Run a JSON or Excel procedure** in Figma mode, add the procedures that
+   reach the screens, and enter the path in **Figma PNG folder**.
+3. Match each filename stem to a unique checkpoint ID. For example,
+   `settings.png` maps to `settings`, regardless of letter case. To keep the
+   original Figma filenames or resolve duplicate checkpoint IDs across procedures,
+   map every PNG in the Excel **Figma PNG** column or a JSON manifest. When those
+   mappings are supplied, they define which checkpoint goes with each PNG.
+4. Select **Compare with Figma**. Open the run's HTML or PDF report to see the
+   comparisons together. Unmapped, unreadable, or uncaptured PNGs are marked
+   **INVALID**. Checkpoints with usable evidence still show their measured results.
+
+For a folder run from the CLI, use `--design-folder` with one or more `--scenario`
+arguments. For example, this procedure has checkpoints named `home` and `settings`,
+paired with `home.png` and `settings.png` in `designs/exports`.
+
+```bash
+./scripts/osdiff.sh compare-design --platform android --device DEVICE_ID \
+  --app-id com.example.app --scenario scenarios/app-tour.json \
+  --design-folder designs/exports --design-revision "Approved revision"
+```
+
+### Viewport and comparison settings
 
 For local Android procedures and approved routes, enable **Match the Android
 viewport to the Figma reference**. The tool applies the expected screenshot size

@@ -21,9 +21,10 @@ The candidate preserves those names so comparison can join corresponding paths.
   the stored checkpoints. Configured privacy masking has already been applied.
 - `screen-comparisons/<platform>/<scenario>/<checkpoint>/` contains
   `comparison.png` and `diff.png` for paired screenshots. The combined PNG shows
-  baseline, candidate, and a pixel map in one image. Magenta means a pixel
-  exceeded the configured difference threshold and gray marks ignored regions.
-  The map uses the same alignment, masking, and blur as the pixel score. Large
+  the original baseline and candidate alongside a pixel map. Only the pixel map
+  has numbered outlines, which locate up to six groups with the most changed pixels.
+  Magenta pixels in the map show changes above the threshold. Gray marks ignored
+  regions. The map uses the same alignment, masking, and blur as the pixel score. Large
   previews can be scaled to fit. A missing capture leaves any available
   screenshot in the captures folder without a paired comparison.
 
@@ -36,6 +37,17 @@ identifier. Durations currently use wall clock and configured settling sleeps.
 
 The PDF contains the run outcome, available app versions and builds, target OS
 versions and SDK metadata, checkpoint findings, and the comparison PNGs.
+For scripted and Figma runs, the **Input files** link on the PDF's first page
+opens a list of the actual files supplied for that run. Each underlined filename
+opens its embedded copy in PDF readers that support file attachments. The HTML
+report also has direct downloads for the same files. The list includes selected
+procedures, approved maps, a design manifest, and original Figma PNGs as applicable.
+Folder batches include every selected PNG. Use **Download all inputs** or the PDF
+reader's **Attachments** pane to save `test-inputs.zip`. The archive keeps relative
+paths under `files/` where available.
+`input-index.json` lists the archived files and their SHA-256 hashes. The report
+counts unreadable inputs and files containing known run secrets as omissions.
+Runtime configuration, app binaries, and device logs are outside the attachment scope.
 One-sided captures are included when available. A run that aborts after its
 directory is created gets an INVALID report with the known target details.
 Unavailable metadata is labeled explicitly. The PDF omits raw device IDs and
@@ -46,13 +58,20 @@ applies the same artifact privacy expectations as the screenshots.
 Design runs use a `-design` run folder. The report contains the normalized Figma
 reference, cropped app screenshot, and combined image for each measured
 checkpoint. `summary.json` records the design revision and installed target.
-`comparison.json` records the frame name, SHA-256 of the normalized reference,
+`comparison.json` records the frame name, PNG filename, SHA-256 of the normalized reference,
 viewport, masks, changed-pixel limit, and result. The PDF embeds the combined
 image. These private run folders can contain proprietary design exports.
+
+Figma reports label numbered regions with likely change types such as color,
+position, text, and image or content. `visual.differenceRegions` records each
+number, label, and bounds `[left, top, right, bottom]` in comparison pixels.
+The right and bottom edges are exclusive. Labels are estimates from the images
+and have no effect on the pixel score or verdict. [Local OCR configuration](CONFIGURATION.md#design-comparison-options)
 
 | Evidence | Location or interpretation |
 | --- | --- |
 | Execution inputs | A procedure with Excel PNGs or a manifest, a named route from an approved map, or a verified already-open capture. `runDetails.designReference.navigation` records the selection. |
+| Folder run | `runDetails.designReference.folderBatch` identifies the run. The report lists a result for each PNG, including an INVALID row for any export that could not be mapped, read, or captured. |
 | Captures | Design checkpoint evidence is under the platform folder. With viewport matching, a dimension folder such as `720x1280/` groups captures made under that display size. An already-open capture writes a screenshot and execution summary; it does not save a replay route. |
 | Report copies | `report/screen-captures/` holds the normalized reference and app image used for comparison. `report/screen-comparisons/` holds the highlighted and combined PNGs. |
 | Android viewport | `runDetails.designReference.viewports` records requested, original, and applied size/density and whether restoration was verified. |

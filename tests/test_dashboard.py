@@ -83,6 +83,25 @@ class DashboardTests(unittest.TestCase):
                          ["check-readiness", "--mode", "compare-design", "--platform", "android",
                           "--device", "test-a", "--app-id", "example.app"])
 
+    def test_local_picker_keeps_file_locations_and_handles_cancel(self):
+        picker = dashboard.file_picker
+        with tempfile.TemporaryDirectory() as outside, patch.object(picker.subprocess, "run") as dialog:
+            workbook = Path(outside) / "My scenario.xlsx"
+            workbook.touch()
+            first = str(self.root / "flow.json")
+            dialog.return_value.stdout = json.dumps([first, str(workbook), first])
+            self.assertEqual(picker.choose_paths("scenarios", self.root), ["flow.json", str(workbook)])
+            dialog.return_value.stdout = "[]"
+            self.assertEqual(picker.choose_paths("scenarios", self.root), [])
+            dialog.return_value.stdout = json.dumps([outside])
+            self.assertEqual(picker.choose_paths("folder", self.root), [outside])
+            dialog.return_value.stdout = json.dumps([first])
+            with self.assertRaisesRegex(ValueError, "png"):
+                picker.choose_paths("png", self.root)
+            with self.assertRaisesRegex(ValueError, "supported input"):
+                picker.choose_paths("other", self.root)
+            self.assertEqual(dialog.call_count, 4)
+
     def test_current_screen_design_job_bypasses_launching_readiness(self):
         Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
         spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
@@ -96,6 +115,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("--current-screen", command)
         self.assertNotIn("--scenario", command)
         self.assertIsNone(readiness)
+
+    def test_design_job_accepts_a_folder_and_json_checkpoints(self):
+        directory = self.root / "exports"
+        directory.mkdir()
+        Image.new("RGB", (40, 80), "white").save(directory / "home.png")
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "scenarios": ["flow.json"], "designFolder": "exports"}
+        _, args, _ = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        self.assertEqual(args[args.index("--design-folder") + 1], str(directory.resolve()))
 
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
@@ -185,6 +213,41 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("mappingInput", workspace.job)
         with self.assertRaisesRegex(ValueError, "no matching"):
             workspace.respond_to_mapping({"promptId": "active", "decision": "skip"})
+
+    def test_mapping_stop_and_disconnected_prompt_clear_the_pending_request(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        for closed in (True, False):
+            stream = io.StringIO()
+            workspace.job = {"status": "RUNNING", "mappingInput": {"id": "active"}}
+            workspace._mapping_input = stream
+            response = {"promptId": "active", "decision": "stop"}
+            if closed:
+                stream.close()
+                with self.assertRaisesRegex(ValueError, "session ended"):
+                    workspace.respond_to_mapping(response)
+            else:
+                workspace.respond_to_mapping(response)
+                self.assertEqual(stream.getvalue(), "stop\n")
+                self.assertTrue(workspace.job["stopRequested"])
+            self.assertNotIn("mappingInput", workspace.job)
+            self.assertIsNone(workspace._mapping_input)
+
+    def test_interrupted_keep_open_map_keeps_draft_and_reports_reason(self):
+        workspace = dashboard.Dashboard(self.root, "config.json")
+        map_id = "20261211-110000-000001-ad1fc000-screen-map"
+        mapping = {"version": 1, "platform": "android", "appId": "example.baseline",
+                   "screens": [{"id": "screen_0001", "path": [], "controls": []}],
+                   "replayVerified": False, "stopReason": "The previous screen could not be verified."}
+        dashboard.write_json(self.root / "runs" / map_id / "mapping" / "scenario.json",
+                             screen_map.draft_scenario(map_id, mapping))
+        workspace.job = {"mapId": map_id, "log": [], "checks": []}
+        with patch.object(workspace, "_command", return_value=0):
+            workspace._execute_mapping(self.cfg, ["map-screens", "--keep-open"], [],
+                                       {"platform": "android", "appId": mapping["appId"]})
+        self.assertEqual(workspace.snapshot()["status"], "BLOCKED")
+        self.assertEqual(workspace.snapshot()["mappingError"], mapping["stopReason"])
+        self.assertEqual(workspace.map_status()["id"], map_id)
+        self.assertFalse(workspace.map_status()["canApprove"])
 
     def test_keep_open_mapping_passes_the_flag_for_an_installed_baseline(self):
         spec = {"mode": "compare-installed", "platform": "android", "device": "test-a",
@@ -417,6 +480,8 @@ class DashboardTests(unittest.TestCase):
         report.mkdir(parents=True)
         (report / "index.html").write_text("<p>Local result</p>")
         (report / "summary.json").write_text('{"overallStatus":"PASS","checkpoints":1}')
+        (report / "input-files").mkdir()
+        (report / "input-files/input-001.xlsx").write_bytes(b"Workbook snapshot")
         server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         server.dashboard = workspace
         worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
@@ -427,6 +492,8 @@ class DashboardTests(unittest.TestCase):
 
         with urlopen(base + f"/reports/{run_id}/index.html") as response:
             self.assertIn(b"Local result", response.read())
+        with urlopen(base + f"/reports/{run_id}/input-files/input-001.xlsx") as response:
+            self.assertEqual(response.read(), b"Workbook snapshot")
         with self.assertRaises(HTTPError) as error:
             urlopen(base + f"/reports/{run_id}/%2e%2e/%2e%2e/%2e%2e/config.json")
         self.assertEqual(error.exception.code, 404)

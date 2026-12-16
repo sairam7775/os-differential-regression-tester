@@ -19,8 +19,10 @@ from xml.etree import ElementTree as ET
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 from osdiff import DISPLAY_NAME
+from osdiff.difference_types import classify
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
 from osdiff.pdf_report import design_capture_notes, write_pdf_report
+from osdiff.report_inputs import export_input_links
 
 DEFAULT_HIERARCHY_ATTRIBUTES = (
     "type", "class", "name", "label", "text", "value", "resource-id", "content-desc", "enabled", "clickable",
@@ -146,14 +148,70 @@ def _mask_regions(img, regions):
     return out
 
 
+def _change_regions(mask, limit=6):
+    """Group nearby changed pixels and return the largest regions in reading order."""
+    if not mask.getbbox():
+        return []
+    width, height = mask.size
+    tile_size = max(6, (max(width, height) + 63) // 64)
+    tiles = {}
+    for y in range(0, height, tile_size):
+        for x in range(0, width, tile_size):
+            tile = mask.crop((x, y, min(x + tile_size, width), min(y + tile_size, height)))
+            if bounds := tile.getbbox():
+                left, top, right, bottom = bounds
+                tiles[x // tile_size, y // tile_size] = (x + left, y + top, x + right, y + bottom,
+                                                        tile.histogram()[255])
+
+    regions = []
+    while tiles:
+        origin = next(iter(tiles))
+        left, top, right, bottom, count = tiles.pop(origin)
+        pending = [origin]
+        while pending:
+            x, y = pending.pop()
+            for neighbor in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                if neighbor in tiles:
+                    x1, y1, x2, y2, pixels = tiles.pop(neighbor)
+                    left, top, right, bottom = min(left, x1), min(top, y1), max(right, x2), max(bottom, y2)
+                    count += pixels
+                    pending.append(neighbor)
+        regions.append((count, (left, top, right, bottom)))
+
+    largest = sorted(regions, key=lambda region: (-region[0], region[1]))[:limit]
+    return sorted((bounds for _, bounds in largest), key=lambda bounds: (bounds[1], bounds[0]))
+
+
+def _draw_change_regions(draw, regions, source_size, panel, origin, scale, font):
+    """Project measurement coordinates onto a displayed viewport and label each outline."""
+    x, y = origin
+    width_ratio = panel.width / source_size[0]
+    height_ratio = panel.height / source_size[1]
+    padding = max(2, round(3 * scale))
+    stroke = max(2, round(2 * scale))
+    badge_size = min(round(24 * scale), panel.width, panel.height)
+    for index, (left, top, right, bottom) in enumerate(regions, 1):
+        box = (x + max(0, int(left * width_ratio) - padding), y + max(0, int(top * height_ratio) - padding),
+               x + min(panel.width - 1, round(right * width_ratio) - 1 + padding),
+               y + min(panel.height - 1, round(bottom * height_ratio) - 1 + padding))
+        draw.rectangle(box, outline="white", width=stroke + 2)
+        draw.rectangle(box, outline="#b9004c", width=stroke)
+        badge_x = min(box[0], x + panel.width - badge_size)
+        badge_y = max(y, box[1] - badge_size + stroke)
+        draw.rounded_rectangle((badge_x, badge_y, badge_x + badge_size - 1, badge_y + badge_size - 1),
+                               radius=stroke, fill="#9b0040", outline="white", width=max(1, stroke // 2))
+        draw.text((badge_x + badge_size / 2, badge_y + badge_size / 2), str(index),
+                  anchor="mm", fill="white", font=font)
+
+
 def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold,
-                            labels):
+                            labels, change_regions, annotations):
     """Render the original views and the measured difference mask in a single PNG."""
     difference = ImageOps.grayscale(aligned_candidate).convert("RGB")
     ignored = ImageChops.invert(_mask_regions(Image.new("L", difference.size, 255), regions))
     difference.paste("#536278", mask=ignored)
-    highlight = Image.new("RGB", difference.size, "#ca155b")
-    difference.paste(Image.blend(difference, highlight, 0.73), mask=changed)
+    highlight = Image.new("RGB", difference.size, "#e60062")
+    difference.paste(Image.blend(difference, highlight, 0.86), mask=changed)
 
     panels = [image.copy() for image in (baseline, candidate, difference)]
     for panel in panels:
@@ -169,12 +227,16 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
     padding = scaled(22)
     top = scaled(114)
     width = panel_width * 3 + padding * 4
-    canvas = Image.new("RGB", (width, top + panel_height + padding), "#eef2f7")
-    draw = ImageDraw.Draw(canvas)
     title_font = ImageFont.load_default(size=scaled(24))
     label_font = ImageFont.load_default(size=scaled(16))
+    entries = [f"{region['number']}   {region['kind']}" for region in annotations]
+    columns = 2 if entries and max(label_font.getlength(entry) for entry in entries) * 2 + padding < panel_width else 1
+    rows = (len(entries) + columns - 1) // columns
+    footer = scaled(31 + 24 * rows) if rows else 0
+    canvas = Image.new("RGB", (width, top + panel_height + padding + footer), "#eef2f7")
+    draw = ImageDraw.Draw(canvas)
     draw.text((padding, scaled(14)), f"{ratio:.2%} of pixels changed", fill="#182c43", font=title_font)
-    draw.rectangle((padding, scaled(52), padding + scaled(13), scaled(65)), fill="#ca155b")
+    draw.rectangle((padding, scaled(52), padding + scaled(13), scaled(65)), fill="#e60062")
     draw.text(
         (padding + scaled(20), scaled(49)), f"Change above threshold ({threshold})",
         fill="#182c43", font=label_font,
@@ -182,6 +244,9 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
     if regions:
         draw.rectangle((padding + scaled(300), scaled(52), padding + scaled(313), scaled(65)), fill="#536278")
         draw.text((padding + scaled(320), scaled(49)), "Ignored region", fill="#182c43", font=label_font)
+    if change_regions:
+        draw.text((width - padding, scaled(18)), "Numbered regions on the difference map",
+                  anchor="rt", fill="#182c43", font=label_font)
 
     for index, (panel, label) in enumerate(zip(panels, labels)):
         left = padding + index * (panel_width + padding)
@@ -190,6 +255,16 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
         x = center - panel.width // 2
         draw.rectangle((x - 1, top - 1, x + panel.width, top + panel.height), outline="#a5b1bf")
         canvas.paste(panel, (x, top))
+        if index == 2:
+            _draw_change_regions(draw, change_regions, changed.size, panel, (x, top), scale, label_font)
+    if entries:
+        legend_x = width - padding - panel_width
+        legend_y = top + panel_height + scaled(12)
+        draw.text((legend_x, legend_y), "Likely change types", fill="#182c43", font=label_font)
+        for index, entry in enumerate(entries):
+            x = legend_x + (index % columns) * panel_width // columns
+            y = legend_y + scaled(29 + 24 * (index // columns))
+            draw.text((x, y), entry, fill="#182c43", font=label_font)
     canvas.save(path)
     private_file(path)
 
@@ -246,12 +321,17 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
     result.paste(overlay, (0, 0), mask=changed_mask.point(lambda value: int(value * 0.45)))
     result.save(diff_out)
 
+    annotations = []
     if comparison_out is not None:
+        change_regions = _change_regions(changed_mask)
+        if design_reference and change_regions:
+            annotations = classify(a, b, change_regions, cfg.get("ocrLanguages", "eng"))
         _write_comparison_image(
             comparison_out, original_a, original_b, resized_b, changed_mask,
             regions, changed / max(1, total), threshold,
             ("Figma frame", "App screenshot", "Detected differences") if design_reference
             else ("Baseline", "Candidate", "Detected differences"),
+            change_regions, annotations,
         )
 
     return {
@@ -260,6 +340,7 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
         "dimensionChanged": dimension_changed,
         "baselineSize": list(original_a.size),
         "candidateSize": list(original_b.size),
+        **({"differenceRegions": annotations} if annotations else {}),
     }
 
 
@@ -795,7 +876,7 @@ def _image_href(path):
 
 
 def write_report(report_root, results, project_name="Mobile App", coverage=None, provenance=None, *,
-                 installed_apps=None, run_details=None):
+                 installed_apps=None, run_details=None, input_bundle=None):
     """Write HTML, PDF, and JSON with authoritative overall status.
     
     INVALID outranks FAIL, then REVIEW, then PASS."""
@@ -870,11 +951,20 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
             )
             panels = f"<div class='images'>{figures}</div>"
             if images.get("comparison"):
-                panels += f"<p><a href='{_image_href(images['comparison'])}'>Open combined comparison image</a></p>"
+                comparison_image = _image_href(images["comparison"])
+                panels = (
+                    f"<figure class='comparison'><a href='{comparison_image}'>"
+                    f"<img src='{comparison_image}' alt='Side-by-side screenshots and marked differences' loading='lazy'></a>"
+                    f"<figcaption><a href='{comparison_image}'>Open full-size comparison</a></figcaption></figure>"
+                    f"<details><summary>Individual screenshots and pixel overlay</summary>{panels}</details>"
+                )
         visual_result = result.get("visual", {})
         if design:
             ratio = visual_result.get("changedPixelRatio")
             metrics = "" if ratio is None else f"<p><b>Changed pixels:</b> {ratio:.2%}</p>"
+            if annotations := visual_result.get("differenceRegions"):
+                kinds = ", ".join(f"{item['number']}. {item['kind']}" for item in annotations)
+                metrics += f"<p><b>Likely change types</b> · {_e(kinds)}</p>"
             execution = ""
         else:
             metrics = (
@@ -899,6 +989,7 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
 table{border-collapse:collapse;width:100%;margin-bottom:28px}th,td{border:1px solid #ccc;padding:8px;text-align:left}
 th{background:#f3f3f3}.images{display:flex;gap:16px;flex-wrap:wrap}.images figure{width:30%;min-width:250px;margin:0}
 .images img{max-width:100%;border:1px solid #aaa}pre{background:#f7f7f7;padding:12px;white-space:pre-wrap}
+.comparison{margin:12px 0}.comparison img{display:block;width:100%;max-width:1200px;height:auto}
 section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
     high = sum(
         1
@@ -999,6 +1090,12 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "as proof that every hidden server- or feature-flag-driven state exists in the graph.</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
+    input_links = export_input_links(input_bundle, report_root)
+    inputs_html = ""
+    if input_links:
+        files = "".join(f"<li><a href='{_image_href(path)}' download='{_e(name)}'>{_e(label)}</a></li>"
+                        for label, name, path in input_links)
+        inputs_html = f"<details id='input-files' open><summary>Input files ({len(input_links)})</summary><ul>{files}</ul></details>"
     title = f"{DISPLAY_NAME} — {title}"
     body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
 <style>{css}</style></head><body><h1>{_e(project_name)} — {title}</h1>
@@ -1007,6 +1104,7 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
 {coverage_html}
 {scope}
 <p><a href='test-details.pdf'>Open PDF test details</a></p>
+{inputs_html}
 <p><b>Overall status:</b> {_e(overall_status)} &nbsp; <b>Valid checkpoints:</b> {valid_checkpoints} &nbsp; <b>High/Critical:</b> {high} &nbsp; <b>Review:</b> {review} &nbsp; <b>Invalid:</b> {invalid}</p>
 <table><thead><tr><th>Status</th><th>Risk</th><th>Severity</th><th>Platform</th><th>Scenario</th><th>Checkpoint</th><th>Reason</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>{''.join(details)}</body></html>"""
@@ -1028,9 +1126,11 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
         summary["installedApps"] = installed_apps
     if run_details:
         summary["runDetails"] = run_details
+    if input_bundle:
+        summary["inputFiles"] = {"attached": len(input_bundle.files), "omitted": input_bundle.omitted}
     summary["pdfReport"] = str(write_pdf_report(
         report_root, title, project_name, results, summary, run_details=run_details,
-        provenance=provenance, installed_apps=installed_apps, coverage=coverage,
+        provenance=provenance, installed_apps=installed_apps, coverage=coverage, input_bundle=input_bundle,
     ))
     write_json(report_root / "summary.json", summary)
     return summary

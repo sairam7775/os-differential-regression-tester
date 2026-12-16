@@ -94,17 +94,36 @@
   },
   "crawler": {
     "safeMode": true,
+    "screenMapExternalRoutes": {
+      "com.fujifilm.instaxBo19": [["User manual"]],
+      "com.fujifilm.instaxminiLink": [["FAQ", "FAQ"]]
+    },
     "screenMapNavigation": {
+      "com.fujifilm.instaxBo19": [
+        {"strategy": "id", "value": "${APP_ID}:id/collapse_button", "label": "Dismiss announcement"},
+        {"strategy": "id", "value": "${APP_ID}:id/settingsBtn", "label": "Settings"},
+        {"strategy": "id", "value": "${APP_ID}:id/notification_Btn", "label": "News"},
+        {"strategy": "id", "value": "${APP_ID}:id/usermanualButton", "label": "User manual"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnChangeRegion", "label": "Region settings"},
+        {"strategy": "id", "value": "${APP_ID}:id/licenceButton", "label": "Licenses"},
+        {"strategy": "id", "value": "${APP_ID}:id/privacyPolicyButton", "label": "Terms of use"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnAnalyticsSettings", "label": "Privacy policy"},
+        {"strategy": "id", "value": "${APP_ID}:id/tabMenu3", "label": "Transferred images"}
+      ],
       "com.fujifilm.instaxminiLink": [
+        {"strategy": "id", "value": "${APP_ID}:id/home_top", "label": "Home"},
+        {"strategy": "id", "value": "${APP_ID}:id/notification", "label": "News"},
+        {"strategy": "id", "value": "${APP_ID}:id/buttonHelp", "label": "Help"},
         {"strategy": "id", "value": "${APP_ID}:id/settings_top", "label": "Settings"},
+        {"strategy": "id", "value": "${APP_ID}:id/settingsButton", "label": "Settings"},
         {"strategy": "id", "value": "${APP_ID}:id/btnSkip", "label": "Skip walkthrough", "pager": "${APP_ID}:id/guidanceViewPager"},
         {"strategy": "id", "value": "${APP_ID}:id/btnNext", "label": "Next walkthrough page", "pager": "${APP_ID}:id/guidanceViewPager"},
         {"strategy": "id", "value": "${APP_ID}:id/btnPrevious", "label": "Previous walkthrough page", "pager": "${APP_ID}:id/guidanceViewPager"},
         {"strategy": "id", "value": "${APP_ID}:id/btnOSS", "label": "Open-source licenses"},
         {"strategy": "id", "value": "${APP_ID}:id/btnTermsOfUse", "label": "Terms of use"},
-        {"strategy": "id", "value": "${APP_ID}:id/btnPhotoBooth"},
-        {"strategy": "id", "value": "${APP_ID}:id/btnKomadori"},
-        {"strategy": "id", "value": "${APP_ID}:id/btnMatchTest"}
+        {"strategy": "id", "value": "${APP_ID}:id/btnPhotoBooth", "label": "Photo Booth"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnKomadori", "label": "Click to Collage"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnMatchTest", "label": "Match Test"}
       ]
     },
     "screenMapPagerButtons": {

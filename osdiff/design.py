@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
@@ -41,7 +42,13 @@ def _crop(value, size, field):
     return left, top, right, bottom
 
 
-def load_manifest(path, scenarios, platform):
+def _app_checkpoints(scenarios, platform):
+    return {(scenario["name"], step["id"]) for scenario in scenarios for step in scenario["steps"]
+            if step["type"] == "checkpoint" and not is_system_step(step)
+            and platform in (step.get("platforms") or [platform])}
+
+
+def load_manifest(path, scenarios, platform, *, issues=None):
     """Bind an explicit, unique set of app checkpoints before touching the device."""
     if path.stat().st_size > 256 * 1024:
         raise ValueError("The design manifest is too large.")
@@ -54,25 +61,27 @@ def load_manifest(path, scenarios, platform):
     entries = data["frames"]
     if not isinstance(entries, list) or not 1 <= len(entries) <= 50:
         raise ValueError("Map between 1 and 50 design frames.")
-    available = {(scenario["name"], step["id"]) for scenario in scenarios for step in scenario["steps"]
-                 if step["type"] == "checkpoint" and not is_system_step(step)
-                 and platform in step.get("platforms", [platform])}
+    available = _app_checkpoints(scenarios, platform)
     frames = {}
+    seen = set()
     for entry in entries:
         required = {"scenario", "checkpoint", "frame", "png"}
         optional = {"screenshotSize", "crop", "ignoreRegions", "maxChangedRatio"}
         if not isinstance(entry, dict) or not required <= entry.keys() or entry.keys() - required - optional:
             raise ValueError("A design frame needs scenario, checkpoint, frame, and png fields.")
         key = (_text(entry["scenario"], "scenario"), _text(entry["checkpoint"], "checkpoint"))
-        if key not in available or key in frames:
+        if key not in available or key in seen:
             raise ValueError(f"Unknown or duplicate app checkpoint {key[0]} / {key[1]}.")
+        seen.add(key)
         png = (path.parent / _text(entry["png"], "PNG path")).resolve()
         if not png.is_relative_to(path.parent.resolve()) or png.suffix.lower() != ".png" or not png.is_file():
             raise ValueError("Place each reference PNG alongside the manifest or in a subfolder.")
         budget = entry.get("maxChangedRatio", .005)
         if type(budget) not in (int, float) or not 0 <= budget <= .1:
             raise ValueError("maxChangedRatio must be between 0 and 0.1.")
-        size = _reference_size(png)
+        size = _procedure_reference_size(png, issues)
+        if size is None:
+            continue
         source_size = tuple(_integers(entry.get("screenshotSize", list(size)), 2, "screenshotSize"))
         if min(source_size) < 1 or source_size[0] * source_size[1] > _MAX_PIXELS:
             raise ValueError("screenshotSize must describe a positive image of at most 16 megapixels.")
@@ -91,12 +100,23 @@ def load_manifest(path, scenarios, platform):
     return revision, frames
 
 
-def procedure_references(paths, scenarios, platform, *, manifest=None, revision=None):
+def _procedure_reference_size(png, issues):
+    try:
+        return _reference_size(png)
+    except (OSError, ValueError):
+        if issues is None:
+            raise
+        issues[png] = "The reference could not be read as a supported static PNG."
+        return None
+
+
+def procedure_references(paths, scenarios, platform, *, manifest=None, revision=None, issues=None):
     """Read reference PNGs from a manifest or from checkpoint rows in explicit workbooks."""
     if manifest:
-        return load_manifest(Path(manifest), scenarios, platform)
+        return load_manifest(Path(manifest), scenarios, platform, issues=issues)
     label = _text(revision, "revision") if revision is not None else "Workbook references"
     frames = {}
+    mapped = 0
     for path, scenario in zip(paths, scenarios, strict=True):
         workbook = Path(path).resolve()
         if workbook.suffix.lower() != ".xlsx" or "screenMap" in scenario:
@@ -105,10 +125,59 @@ def procedure_references(paths, scenarios, platform, *, manifest=None, revision=
             png = (workbook.parent / Path(value).expanduser()).resolve()
             if not png.is_file():
                 raise ValueError(f"{workbook.name} / {checkpoint}: Figma PNG file was not found.")
-            frames[scenario["name"], checkpoint] = _full_frame(png, png.stem, .005, [])
-    if not 1 <= len(frames) <= 50:
+            mapped += 1
+            size = _procedure_reference_size(png, issues)
+            if size is not None:
+                frames[scenario["name"], checkpoint] = _full_frame(png, png.stem, .005, [], size=size)
+    if not 1 <= mapped <= 50:
         raise ValueError("Add 1–50 Figma PNG references to Excel checkpoint rows or select a design manifest.")
     return label, frames
+
+
+def folder_references(folder, paths, scenarios, platform, *, manifest=None, revision=None):
+    """Account for every PNG in a selected directory using existing app checkpoints."""
+    folder = Path(folder).expanduser().resolve()
+    if not folder.is_dir():
+        raise ValueError("Select a local folder containing the Figma PNGs.")
+    pngs = sorted((path for path in folder.iterdir() if path.suffix.lower() == ".png" and path.is_file()),
+                  key=lambda path: (path.name.casefold(), path.name))
+    if not 1 <= len(pngs) <= 50:
+        raise ValueError("Put 1–50 PNGs directly in the Figma folder.")
+    if any(path.is_symlink() for path in pngs):
+        raise ValueError("Use PNG files stored directly in the Figma folder.")
+
+    available = _app_checkpoints(scenarios, platform)
+    if manifest or any(scenario.get("workbookFigmaPngs") for scenario in scenarios):
+        errors = {}
+        label, frames = procedure_references(paths, scenarios, platform, manifest=manifest, revision=revision,
+                                             issues=errors)
+        assigned = {frame["png"] for frame in frames.values()} | errors.keys()
+        if assigned - set(pngs):
+            raise ValueError("Point each mapped reference to a PNG directly in the selected Figma folder.")
+        if frames.keys() - available:
+            raise ValueError("Map folder PNGs to app checkpoints for the selected platform.")
+        issues = [(path.name, reason) for path, reason in errors.items()]
+        issues.extend((path.name, "No procedure checkpoint is mapped to this PNG.")
+                      for path in pngs if path not in assigned)
+        return label, frames, issues
+
+    label = _text(revision, "design revision") if revision is not None else "Folder references"
+    checkpoints = defaultdict(list)
+    for key in available:
+        checkpoints[key[1].casefold()].append(key)
+    counts = Counter(path.stem.casefold() for path in pngs)
+    frames, issues = {}, []
+    for path in pngs:
+        stem = path.stem.casefold()
+        matches = checkpoints[stem]
+        if len(matches) != 1 or counts[stem] != 1:
+            issues.append((path.name, "No unique checkpoint matches the filename. Map it in Excel or a manifest."))
+            continue
+        try:
+            frames[matches[0]] = _full_frame(path, path.stem, .005, [])
+        except (OSError, ValueError):
+            issues.append((path.name, "The reference could not be read as a supported static PNG."))
+    return label, frames, issues
 
 
 def _approved_map(path, platform, app_id):
@@ -290,15 +359,23 @@ def _save_srgb(source, destination, *, crop=None):
     private_file(destination)
 
 
-def stage_references(frames, report_root):
+def stage_references(frames, report_root, *, issues=None):
     """Keep the exact reference used by each measurement in the private run."""
     staged = {}
     for index, (key, frame) in enumerate(frames.items(), 1):
         path = report_root / compare.CAPTURES_DIR / f"{index:03d}-figma.png"
-        _save_srgb(frame["png"], path)
-        with Image.open(path) as reference:
-            if reference.size != frame["size"]:
-                raise ValueError(f"The export for {key[1]} changed after validation.")
+        try:
+            _save_srgb(frame["png"], path)
+            with Image.open(path) as reference:
+                if reference.size != frame["size"]:
+                    raise ValueError(f"The export for {key[1]} changed after validation.")
+        except (OSError, ValueError, ImageCms.PyCMSError, Image.DecompressionBombError) as exc:
+            if issues is None:
+                raise
+            message = str(exc) if isinstance(exc, ValueError) else "The reference PNG could not be read or normalized."
+            issues.append((frame["png"].name, message))
+            path.unlink(missing_ok=True)
+            continue
         staged[key] = {**frame, "reference": path, "digest": hashlib.sha256(path.read_bytes()).hexdigest()}
     return staged
 
@@ -349,11 +426,11 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
         row = {"platform": platform, "scenario": scenario, "checkpoint": checkpoint,
                "comparisonStatus": "INVALID", "riskScore": 100, "severity": "Invalid",
                "behaviorRegressions": [], "images": {"baseline": reference.relative_to(report_root).as_posix()},
-               "designFrame": {"name": frame["name"], "sha256": frame["digest"],
+               "designFrame": {"name": frame["name"], "file": frame["png"].name, "sha256": frame["digest"],
                                "maxChangedRatio": frame["budget"], "screenshotSize": frame["screenshotSize"],
                                "crop": frame["crop"], "ignoreRegions": frame["ignoreRegions"]}}
         results.append(row)
-        context = f"Figma frame {frame['name']} · limit {frame['budget']:.2%}"
+        context = f"Figma frame {frame['name']} ({frame['png'].name}) · limit {frame['budget']:.2%}"
         run = runs_by_output[source].get(scenario, {})
         if not run or compare._execution_failed(run) or checkpoint not in run.get("checkpointsCaptured", []):
             row["reasons"] = [context, run.get("captureError") or "Scenario failed or checkpoint capture was unavailable."]

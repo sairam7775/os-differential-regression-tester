@@ -4,7 +4,7 @@ Start the [local dashboard](USAGE_PROCEDURE.md#local-dashboard), choose Android
 or iOS in **Test type**, and open **Apps and devices**. Select an installed
 baseline app or choose a local APK or Simulator `.app` and its baseline OS.
 
-1. In **Scenario**, choose **Map the baseline app** and select **Map baseline
+1. In **Inputs**, choose **Map the baseline app** and select **Map baseline
    screens**. Mapping needs one app and one baseline. You can fill in the
    candidate afterward. The mapper opens the baseline app and follows native
    controls it can identify as navigation.
@@ -39,7 +39,7 @@ for approved replay. [Mini Link test evidence](MINI_LINK_VALIDATION.md)
 
 ## Download or reuse a map in Excel
 
-In **Scenario**, open the map review and select **Download Excel** to see the
+In **Inputs**, open the map review and select **Download Excel** to see the
 replay steps for all captured screens and recorded successful routes. Use
 **Approve for export** after reviewing the map if you want to prepare the
 workbook before starting a comparison. Download the approved version after
@@ -53,8 +53,10 @@ checkpoint on both targets, using the original reviewed navigation. Add any
 new navigation steps in a separate explicit JSON or Excel scenario.
 
 Under **Use scenario files**, select the approved workbook on its own or add
-it alongside other scenarios. Hold Ctrl or Cmd to select multiple local files
-at once, or enter one local path per line. The path list sets execution order.
+it alongside other scenarios. Use **Browse files** for local files or **Choose
+from project scenarios** to search by filename and tick the scenarios you need.
+The arrows change the execution order. **Remove** and **Clear all** only change
+the selection. **Paste file paths** accepts one path per line.
 
 ## Reuse a named screen in Figma comparison
 
@@ -68,8 +70,8 @@ flowchart LR
 
 1. Create a regular map from launch for the app and platform you plan to test.
    Review the route and use **Approve for export**.
-2. Switch to **One app against Figma designs** and select that installed app.
-   In **Scenario**, choose **Choose a screen from an approved map** and select
+2. Switch to **App against Figma** and select that installed app.
+   In **Inputs**, choose **Choose a screen from an approved map** and select
    **Find approved screens**.
 3. Select the screen name and route, then enter the PNG path and design
    revision. The tool replays the approved path and verifies the target.
@@ -82,8 +84,8 @@ and whether it survives relaunch. [Test data preparation](TEST_DATA_PREPARATION.
 ## Keep the baseline app open
 
 For an installed baseline, open the app on the device before starting. In
-**Scenario → Map the baseline app**, select **Keep the baseline app open during
-mapping**. The mapper starts at the current screen and checks each return using
+**Inputs → Map the baseline app**, the dashboard selects **Keep the baseline
+app open during mapping** by default. The mapper starts at the current screen and checks each return using
 an available Back or Close control, or the opposite swipe in the same pager.
 If it cannot verify the previous screen, return there on the device when prompted.
 If the return remains unverified, the mapper saves the screens already observed.
@@ -95,6 +97,29 @@ Keep-open maps and their Excel exports are for review. Clear the option and
 map again when you need a scenario with verified routes from launch. For the
 CLI, pass `--keep-open` with `map-screens --device`.
 
+Open **Review screen map → Navigation history** to follow the recorded actions
+in order. Select a destination to inspect its screenshot and controls. The Excel
+export also includes a **Navigation history** sheet when actions were recorded. When a
+return jumps over a menu, the mapper can follow the previously observed path
+back to that menu to check other rows. It verifies each screen before continuing.
+Keep-open mapping skips repeated ancestor taps and records them as unexplored.
+
+### Android instax navigation
+
+The bundled configuration identifies mini Link's Settings, News, Help, Photo
+Booth, Click to Collage and Match Test controls. The available controls depend
+on the printer profile and app version. On the Link 3 profile, opening **FAQ**
+expands a section. Its second **FAQ** link launches a browser, so the map marks
+that route as external. The mini Evo configuration recognizes the announcement
+dismiss button, Settings, News, region settings, licenses, terms, privacy policy
+and transferred images. It skips the external User manual link.
+Other packages use general native discovery.
+
+In `config/local-config.json`, `crawler.screenMapExternalRoutes` maps package IDs
+to lists of trailing control labels. For example, `[["FAQ", "FAQ"]]` excludes
+the second tap on that route. The rule applies when discovering new states in
+either mapping mode. Existing approved scenario files retain their recorded paths.
+
 ## What the map can find
 
 The mapper follows native Android and iOS accessibility hierarchies across apps.
@@ -103,8 +128,22 @@ distinct observed UI states, captures a screenshot of each, and records where
 each attempted control leads. Dialogs and scroll positions can produce separate
 states. A control can lead back to an existing state or leave the state unchanged.
 The same page can have multiple states when its visible controls change.
-The mapper checks eligible taps before queued scrolls or swipes so menus and
-other button-driven paths are explored before deeper gesture paths.
+The mapper tries newly exposed navigation first, with Settings and menus
+leading other controls on the same screen. It then checks vertical scrolling,
+Help and walkthrough buttons, horizontal swipes, repeated controls from earlier
+screens on the path, and return buttons. Launch-based mapping applies this
+order across pending routes. For example, it can scroll a Settings list to
+find more rows before spending a limited path budget on Home or Back.
+Keep-open mapping uses the order within each screen and resumes the parent's
+remaining routes when a tab or collapsing section returns to that screen.
+
+On Android, a clickable row can have its visible label on a child. For example,
+mini Link exposes **Appearance** as text inside a clickable Settings row. The
+mapper can use that label to locate and verify the parent. It can open a
+**Light mode / Dark mode** row while leaving radio selections to the user.
+It records ambiguous
+matches and excluded actions as blocked. The review summary counts controls per
+screen state, so a persistent button can appear on multiple screens.
 The generated scenario checks paths to newly discovered states and the alternate
 routes it successfully observed.
 
@@ -117,12 +156,22 @@ out, the dashboard reports the reason and disables approval.
 On Android, keep the baseline device unlocked and its screen awake during mapping.
 If the dashboard detects a permission prompt, a visible native alert, a locked
 Android device, or the baseline app losing foreground, mapping pauses and opens
-**Action needed on the baseline device**. Handle the prompt on the device and
-return to the app, then select **Continue mapping**. The mapper retries the
-same route once from launch to check that it can be replayed. If the route
-still needs input, it stays blocked. Choose **Skip this route** to continue with
-other routes. At launch the equivalent action is **Stop mapping**, since there
-is no baseline screen yet. Approval and comparison follow the usual workflow.
+**User operation required**. The dialog shows the route and what to do on the
+device. Use **Test sound** before mapping to check the local two-note chime.
+The dashboard plays it once per new prompt. You can turn it off in the mapping
+settings or in the dialog. The browser remembers your preference when local
+storage is available.
+
+| Action | What happens |
+| --- | --- |
+| **Continue mapping** | Handle the prompt on the phone first. Keep-open mode checks the screen again and allows up to three responses for the same pending choice during that check. Launch-based mapping retries the route once from launch. |
+| **Skip this route** | When available, leave the route incomplete and move on. In keep-open mode, return to the previous screen on the phone first. |
+| **Stop mapping** | End the session and keep captured screens for review. The dashboard shows **Stopped**. |
+
+If mapping cannot recover, **Mapping stopped** shows the reason. Close the
+message to inspect the activity log and any saved draft. If the dashboard
+connection drops during a prompt, wait for it to reconnect before responding.
+
 The same dialog covers recognized region, privacy and terms consent screens,
 and radio-button pages that require a choice to continue. If one onboarding
 decision leads to another, complete each on the device. The mapper checks for
@@ -180,8 +229,8 @@ tries the native buttons first and uses an equivalent swipe when a button is
 unavailable or fails to reach another state.
 
 The mini Link+ Home layout exposed `settingsButton` in the measured run.
-The example above shows how to add that navigation control to a local config.
-The shipped mini Link config includes another Settings control, the walkthrough's Skip and arrow
+The example above shows the entry used in the local config. The shipped mini
+Link config includes both Settings controls, the walkthrough's Skip and arrow
 buttons, open-source licenses, terms of use, INSTAX AiR Studio, Click to Collage,
 and Match Test. Complete the app's permission setup on the test device before
 mapping beyond those prompts. The mapper records the prompt if it appears.

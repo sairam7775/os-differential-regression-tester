@@ -9,6 +9,7 @@ import re
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -24,7 +25,10 @@ _NAVIGATION = re.compile(
     r"(?:(?:open|show|view|go to) )?(?:home|settings|preferences|about(?: us)?|help(?: center)?|faq|"
     r"information|info|news|notifications?|menu|navigation|back|navigate up|close|cancel|"
     r"library|gallery|photos|images|history|profile|dashboard|search|browse|explore|favorites|"
-    r"details|overview|tutorial|accessibility|appearance|privacy policy|terms(?: of service| and conditions)?|"
+    r"details|overview|tutorial|accessibility|appearance|privacy policy|terms(?: of service| of use| and conditions)?|"
+    r"theme|language|notifications settings|account settings|other settings|others|support|"
+    r"region settings|language settings|display settings|theme settings|appearance settings|app mode settings|"
+    r"設定|メニュー|ヘルプ|外観|表示設定|その他|詳細|履歴|お知らせ|戻る|閉じる|"
     r"(?:open source |oss )?licen[cs]es?|legal|advanced|display|general|options)"
 )
 _EXTRA_DENIES = (
@@ -56,6 +60,10 @@ _COVERAGE_NOTE = (
 
 class MappingBlocked(RuntimeError):
     """A navigation or screen check that cannot be verified safely."""
+
+
+class MappingStopped(Exception):
+    """The operator ended mapping while the worker was waiting for input."""
 
 
 class _HierarchyPending(MappingBlocked):
@@ -127,12 +135,71 @@ def _words(value):
 
 def _navigation_label(value):
     words = _words(value).split()
-    decorations = {"btn", "button", "icon", "tab", "row", "item", "link", "cell", "nav"}
+    decorations = {"btn", "button", "icon", "tab", "row", "item", "link", "cell", "nav", "layout"}
     while words and words[0] in decorations:
         words.pop(0)
     while words and words[-1] in decorations:
         words.pop()
     return bool(_NAVIGATION.fullmatch(" ".join(words)))
+
+
+class _RoutePriority(IntEnum):
+    MENU = 0
+    NEW_TAP = 1
+    SCROLL = 2
+    GUIDE = 3
+    SWIPE = 4
+    REPEATED = 5
+    RETURN = 6
+
+
+def _navigation_priority(control, inherited, pager_buttons):
+    """Prefer fresh routes, with native pager arrows before equivalent swipes."""
+    if control["kind"] == "scroll_down":
+        return _RoutePriority.SCROLL
+    if control["kind"] != "tap":
+        return _RoutePriority.SWIPE
+    if control["identity"] in pager_buttons:
+        return _RoutePriority.GUIDE
+    label = _words(control["label"].rsplit(":id/", 1)[-1])
+    words = set(label.split())
+    if words & {"home", "back", "close", "cancel", "戻る", "閉じる"} or label == "navigate up":
+        return _RoutePriority.RETURN
+    if control["identity"] in inherited:
+        return _RoutePriority.REPEATED
+    if words & {"help", "tutorial", "walkthrough", "ヘルプ"}:
+        return _RoutePriority.GUIDE
+    if words & {"settings", "menu", "preferences", "appearance", "設定", "メニュー", "外観"}:
+        return _RoutePriority.MENU
+    return _RoutePriority.NEW_TAP
+
+
+def _ranked_controls(state, path, screens):
+    """Defer repeated navigation and returns across the whole discovery queue."""
+    inherited = {item["identity"] for ref in path for item in screens[ref["screen"]]["controls"]
+                 if item["kind"] == "tap" and item["status"] != "blocked"}
+    candidates = []
+    for index, item in enumerate(state.controls):
+        if item["status"] != "unexplored":
+            continue
+        rank = _navigation_priority(item, inherited, state.pager_buttons.values())
+        candidates.append((rank, index, item))
+    return sorted(candidates)
+
+
+def _row_label(node, visible_nodes):
+    """Find a single label belonging to an Android tap target, never a nested action."""
+    labels = set()
+    for child in node.iter():
+        if child is node or child not in visible_nodes:
+            continue
+        if (crawler._is_input("android", child.attrib)
+                or any(crawler._truthy(child.get(key)) for key in ("clickable", "checkable", "long-clickable"))):
+            return None
+        for key in ("text", "content-desc"):
+            if child.get(key, "").strip():
+                labels.add((key, child.get(key)))
+    return next(iter(labels)) if len(labels) == 1 else None
 
 
 def _labels(platform, attrs):
@@ -143,7 +210,18 @@ def _labels(platform, attrs):
 
 def _app_policy(cfg, app_id):
     return {**cfg, "reviewedNavigation": cfg.get("screenMapNavigation", {}).get(app_id, []),
+            "externalRoutes": cfg.get("screenMapExternalRoutes", {}).get(app_id, []),
             "pagerNavigation": cfg.get("screenMapPagerButtons", {}).get(app_id, {})}
+
+
+def _exclude_external_routes(state, path, cfg):
+    labels = [ref["label"] for ref in path]
+    for control in state.controls:
+        if control["status"] != "unexplored" or control["kind"] != "tap":
+            continue
+        route = [*labels, control["label"]]
+        if any(suffix and route[-len(suffix):] == suffix for suffix in cfg.get("externalRoutes", [])):
+            control.update(status="blocked", reason="This route opens an external app")
 
 
 def _denied(labels, cfg):
@@ -152,12 +230,21 @@ def _denied(labels, cfg):
     }) or crawler._danger_reason(" ".join(labels), cfg)
 
 
-def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=()):
+def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(), row_label=None):
     label = crawler._label(platform, attrs) or "Unnamed control"
     locators = [locator for locator in crawler._locators(platform, attrs)
                 if locator["strategy"] != "class_name"]
     bounds = crawler._bounds_android(attrs.get("bounds")) if platform == "android" else crawler._bounds_ios(attrs)
     labels = _labels(platform, attrs)
+    parent_identity = crawler._control_identity(platform, attrs)
+    identity = parent_identity
+    if row_label:
+        key, label = row_label
+        labels = [label, *labels[1:]]
+        # Repeated list rows often share an ID or expose only a generic parent class.
+        xpath = f'//*[@{key}={crawler._xpath_literal(label)}]/ancestor::*[@clickable="true"][1]'
+        locators = [{"strategy": "xpath", "value": xpath}]
+        identity = _digest((identity, row_label))
     if kind == "tap" and not blocked:
         visible_labels = labels[:2] if platform == "android" else labels[:1]
         navigation_labels = [value for value in visible_labels if value] or labels
@@ -166,7 +253,8 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
                          and {"strategy": entry["strategy"], "value": entry.get("value")} in locators), None)
         if _denied([*labels, *descendants], cfg):
             blocked = "Action is excluded by the navigation policy"
-        elif reviewed is None and not any(_navigation_label(value) for value in navigation_labels):
+        elif (reviewed is None and row_label != ("text", "Light mode / Dark mode")
+              and not any(_navigation_label(value) for value in navigation_labels)):
             blocked = "Navigation intent could not be verified"
         elif not locators:
             blocked = "No stable locator"
@@ -182,21 +270,22 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
     return {
         "label": redact_values(label, secrets)[:200], "kind": kind, "bounds": bounds,
         "role": attrs.get("class") or attrs.get("type"),
-        "locators": safe_locators, "identity": crawler._control_identity(platform, attrs),
+        "locators": safe_locators, "identity": identity,
+        **({"parentIdentity": parent_identity} if row_label else {}),
         "status": "blocked" if blocked else "unexplored", "reason": blocked,
     }
 
 
 def _require_unlocked(driver, platform):
     if platform == "android" and driver.is_locked():
-        raise _UserActionRequired("Android device is locked. Unlock it and keep the screen awake before retrying.")
+        raise _UserActionRequired("Android device is locked. Unlock it and keep the screen awake before retrying.", "locked")
 
 
 def _foreground(driver, platform, app_id):
     context = crawler._foreground_context(driver, platform)
     if context.get("package" if platform == "android" else "bundleId") != app_id:
         _require_unlocked(driver, platform)
-        raise _OutsideBaseline("The baseline app lost the foreground. If a system prompt or picker is open, complete or dismiss it on the device, then return to the baseline app.")
+        raise _OutsideBaseline("The baseline app lost the foreground. If a system prompt or picker is open, complete or dismiss it on the device, then return to the baseline app.", "foreground")
     activity = context.get("activity") or ""
     return activity.removeprefix(app_id + ".") if platform == "android" else ""
 
@@ -281,7 +370,7 @@ def _choice_gate(nodes, platform):
     if any(_PRIVACY_HEADING.search(label) for label in labels) and (has_consent or (choices and has_continue)):
         return "privacy", "Review the privacy or terms choices on the baseline device and select the response you intend to test."
     if choices and has_continue and any(_REGION_HEADING.search(label) for label in labels):
-        return "region", "Choose the test region on the baseline device and use the app’s Next button."
+        return "region", "Review the test region on the baseline device. Select the intended region and continue, or dismiss the picker to leave it unchanged."
     if choices and has_continue and not any(_navigation_label(label) for label in button_labels):
         choice_key = _digest([_labels(platform, attrs) for attrs in choices])
         return choice_key, "This screen needs a selection. Choose the intended option on the baseline device and continue in the app."
@@ -297,6 +386,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         raise _HierarchyPending("App screen changed while the hierarchy was read.")
     nodes, overlay = _nodes(root, platform, app_id)
     nodes = list(nodes)
+    visible_nodes = {node for node, _, _, surface in nodes if not surface}
     user_action = None
     user_gate = None
     permission_window = any(node.get("package", "").endswith(".permissioncontroller") for node in root.iter())
@@ -308,6 +398,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     else:
         user_gate, user_action = _choice_gate(nodes, platform)
         if not user_action and (overlay or native_alert):
+            user_gate = "dialog"
             user_action = "A dialog or system screen needs your input. Complete or dismiss it on the baseline device, then return to the app."
     visible_pagers = {_portable(node.attrib, app_id).get("resource-id") for node, _, role, surface in nodes
                       if role in _ANDROID_PAGERS and not surface and crawler._is_scrollable(platform, node.attrib)}
@@ -366,7 +457,17 @@ def snapshot(driver, platform, app_id, cfg, secrets):
                 blocked = blocked or "Control may change data or needs a different gesture"
             descriptors = [label for child in node.iter() if child is not node and not crawler._is_input(platform, child.attrib)
                            for label in _labels(platform, child.attrib) if label]
-            controls.append(_control(platform, attrs, "tap", cfg, secrets, blocked=blocked, descendants=descriptors))
+            row_label = None
+            if android_click and not attrs.get("text") and not attrs.get("content-desc"):
+                row_label = _row_label(node, visible_nodes)
+                # Preserve existing stable, reviewed resource-ID routes.
+                if row_label and attrs.get("resource-id") and (
+                        _navigation_label(_labels(platform, attrs)[2]) or any(
+                            entry.get("strategy") == "id" and entry.get("value") == attrs["resource-id"]
+                            for entry in cfg["reviewedNavigation"])):
+                    row_label = None
+            controls.append(_control(platform, attrs, "tap", cfg, secrets, blocked=blocked,
+                                     descendants=descriptors, row_label=row_label))
 
         scrollable = crawler._is_scrollable(platform, attrs) if platform == "android" else role in _IOS_SCROLLS
         if scrollable:
@@ -406,7 +507,8 @@ def _tap(driver, platform, app_id, control, cfg):
         matches = []
         for element in crawler._find_elements(driver, bound):
             attrs = {key: str(element.get_attribute(key) or "") for key in crawler.CONTROL_ATTRIBUTES[platform]}
-            if crawler._control_identity(platform, _portable(attrs, app_id)) == control["identity"]:
+            identity = crawler._control_identity(platform, _portable(attrs, app_id))
+            if identity == control.get("parentIdentity", control["identity"]):
                 matches.append((element, attrs))
         if len(matches) > 1:
             break
@@ -451,7 +553,9 @@ def _move(driver, platform, app_id, current, reviewed, cfg):
     control = controls[0]
     _foreground(driver, platform, app_id)
     if kind == "tap":
-        _tap(driver, platform, app_id, {**control, "locators": reviewed["locators"]}, cfg)
+        # Nested rows must use the selector derived from the current visible child.
+        locators = control["locators"] if control.get("parentIdentity") else reviewed["locators"]
+        _tap(driver, platform, app_id, {**control, "locators": locators}, cfg)
     elif kind in _GESTURES:
         _scroll(driver, control["bounds"], kind)
     else:
@@ -586,6 +690,17 @@ def _pager_direction(state, control):
     return next((key for key, button in state.pager_buttons.items() if control["identity"] == button), None)
 
 
+def _already_navigated(state, control):
+    if control["kind"] not in _PAGER_GESTURES:
+        return False
+    button = state.pager_buttons.get((control["kind"], control["identity"]))
+    if button and any(item["kind"] == "tap" and item["identity"] == button
+                      and item["status"] == "mapped" for item in state.controls):
+        control["reason"] = "The configured native button already reached a destination for this direction"
+        return True
+    return False
+
+
 def _pager_attempt(path, screens, states, control):
     """Scope a swipe to its pager page and the route that entered that pager."""
     state = states[path[-1]["screen"]]
@@ -644,31 +759,33 @@ def _finish_screens(screens, states, reason):
         current = states[screen["id"]]
         others = [other for key, other in states.items() if key != screen["id"]]
         screen["title"] = _screen_title(current, others)
+        if screen["path"] and all(any(title in other.headings for other in others) for title in current.headings):
+            entry = screen["path"][-1]
+            if entry["label"] and _navigation_label(entry["label"]):
+                screen["title"] = entry["label"][:120]
         screen["match"] = _screen_spec(current, others)
 
 
 def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None, regions=(), progress=print,
           request_input=None):
-    """Explore native taps before gestures with data-preserving relaunch and branch outcomes."""
+    """Explore discovery routes before repeated navigation with data-preserving relaunch."""
     cfg = _app_policy(cfg, app_id)
     limits = _mapping_limits(cfg)
     screens, seen, states = {}, {}, {}
     tested_pager_actions = set()
     prompted_routes = {}
-    taps, gestures = deque([[]]), deque()
+    # Share one FIFO for fresh taps. Menus lead their siblings without
+    # starving shallower routes whenever a new submenu appears.
+    queues = {rank: deque() for rank in _RoutePriority if rank != _RoutePriority.MENU}
+    queues[_RoutePriority.NEW_TAP].append([])
     attempted = 0
     error = None
-    while (taps or gestures) and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
-        queue = taps or gestures
+    while any(queues.values()) and attempted < limits["maxTotalPaths"] and len(screens) < limits["maxScreens"]:
+        queue = next(pending for pending in queues.values() if pending)
         path = queue.popleft()
         incoming = screens[path[-1]["screen"]]["controls"][path[-1]["control"]] if path else None
-        if incoming and incoming["kind"] in _PAGER_GESTURES:
-            source = states[path[-1]["screen"]]
-            button = source.pager_buttons.get((incoming["kind"], incoming["identity"]))
-            if button and any(control["kind"] == "tap" and control["identity"] == button
-                              and control["status"] == "mapped" for control in source.controls):
-                incoming["reason"] = "The configured native button already reached a destination for this direction"
-                continue
+        if incoming and _already_navigated(states[path[-1]["screen"]], incoming):
+            continue
         pager_action, reversed_direction = _pager_attempt(path, screens, states, incoming) if incoming else (None, False)
         if reversed_direction and pager_action in tested_pager_actions:
             incoming["reason"] = "This pager content and swipe direction were already tested before returning here"
@@ -705,6 +822,7 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             destination = seen.get(current.fingerprint)
             if not destination:
                 destination = checkpoint
+                _exclude_external_routes(current, path, cfg)
                 screen = {"id": destination, "path": path,
                           "capture": capture, "controls": current.controls}
                 screens[destination] = screen
@@ -712,16 +830,13 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
                 states[destination] = current
                 progress(f"Mapped {len(screens)} screen state(s) after {attempted} path attempt(s).")
                 scheduled = 0
-                actionable = [(index, control) for index, control in enumerate(current.controls)
-                              if control["status"] == "unexplored"]
-                actionable.sort(key=lambda item: item[1]["kind"] != "tap")
-                for index, control in actionable:
+                for rank, index, control in _ranked_controls(current, path, screens):
                     if len(path) >= limits["maxDepth"] or scheduled >= limits["maxActionsPerScreen"]:
                         control["reason"] = "Depth or per-screen action limit reached"
                         continue
                     scheduled += 1
-                    queue = taps if control["kind"] == "tap" else gestures
-                    queue.append([*path, {"screen": destination, "control": index, "label": control["label"]}])
+                    pending = queues[max(rank, _RoutePriority.NEW_TAP)]
+                    pending.append([*path, {"screen": destination, "control": index, "label": control["label"]}])
             if incoming is not None:
                 outcome = "unchanged" if destination == path[-1]["screen"] else "mapped"
                 incoming.update(status=outcome, destination=destination, reason=None)
@@ -731,8 +846,12 @@ def crawl(driver, platform, app_id, out_root, cfg, *, secrets=(), activity=None,
             reason = str(exc) if isinstance(exc, MappingBlocked) else f"Appium action or capture failed ({type(exc).__name__})"
             if request_input and isinstance(exc, _UserActionRequired):
                 key = tuple((ref["screen"], ref["control"]) for ref in path)
-                retry, reason = _operator_retry(driver, platform, app_id, cfg, secrets, exc,
-                                                prompted_routes.setdefault(key, set()), request_input, route, bool(path))
+                try:
+                    retry, reason = _operator_retry(driver, platform, app_id, cfg, secrets, exc,
+                                                    prompted_routes.setdefault(key, set()), request_input, route, bool(path))
+                except MappingStopped as stop:
+                    error = str(stop)
+                    break
                 if retry:
                     if attempted < limits["maxTotalPaths"]:
                         queue.appendleft(path)
