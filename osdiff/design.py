@@ -284,6 +284,11 @@ def viewport_density(viewport, density, platform, server, *, current=False):
     return int(density)
 
 
+def reference_id(path):
+    """Identify an export by its local path, independently of content verification."""
+    return hashlib.sha256(str(Path(path).resolve()).encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def manual_images(source):
     """Read a local PNG or a directory of exports before any device changes."""
     source = Path(source).resolve()
@@ -306,7 +311,8 @@ def manual_images(source):
         elif dpi and all(abs(axis - round(dpi[0] / 72) * 72) < .1 for axis in dpi) and 2 <= round(dpi[0] / 72) <= 4:
             # Some Figma exports encode a multiple of 72 dpi. This is a hint, not Android DPI.
             hint = round(dpi[0] / 72) * 160
-        result.append({"referenceDigest": hashlib.sha256(path.read_bytes()).hexdigest(), "png": str(path), "name": path.stem, "size": list(size), "densityHint": hint})
+        result.append({"referenceId": reference_id(path), "referenceDigest": hashlib.sha256(path.read_bytes()).hexdigest(),
+                       "png": str(path), "name": path.stem, "size": list(size), "densityHint": hint})
     return result
 
 

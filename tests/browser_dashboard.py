@@ -26,6 +26,8 @@ const waitUntil = predicate => new Promise(resolve => {
 });
 (async () => {
   await waitUntil(() => el('form-hint').textContent.includes('Test inventory warning'));
+  await waitUntil(() => el('activity-status').dataset.status === 'BLOCKED');
+  if (el('error-dialog').open) return;
   if (el('workspace').hidden || !el('attach-original-inputs').checked) return;
   if (!document.querySelector('.mode svg').getBBox().width) return;
   el('attach-original-inputs').click();
@@ -47,9 +49,11 @@ const waitUntil = predicate => new Promise(resolve => {
   await waitUntil(() => document.activeElement === el('field-candidateDevice'));
   el('choose-scenario').click();
   if (!el('error-dialog').open || el('error-message').textContent !== phoneError.textContent) return;
-  el('error-dialog').close();
-  await waitUntil(() => document.activeElement === el('field-candidateDevice'));
+  // A second failure while the dialog is open replaces the first message.
   el('field-candidateDevice').value = 'fixture-2';
+  el('choose-scenario').click();
+  if (!el('error-message').textContent.includes('store app')) return;
+  el('error-dialog').close();
   el('field-candidateDevice').dispatchEvent(new Event('input', { bubbles: true }));
   if (phoneError.textContent.includes('same phone') || el('field-candidateDevice').hasAttribute('aria-invalid')) return;
   document.querySelector('.wizard-progress [data-go-step="1"]').click();
@@ -123,6 +127,19 @@ const waitUntil = predicate => new Promise(resolve => {
   if (bar.value !== 2 || !el('manual-next').hidden) return;
   el('manual-list').querySelector('.manual-actions button:last-child').click();
   if (bar.value !== 1 || el('manual-next').hidden || document.documentElement.scrollWidth > innerWidth) return;
+  const png = el('manual-list').querySelector('input');
+  png.value = '';
+  png.dispatchEvent(new Event('input', { bubbles: true }));
+  el('manual-list').querySelector('.manual-actions button').click();
+  await waitUntil(() => el('error-dialog').open);
+  if (!el('error-message').textContent.includes('reference PNG') ||
+      el('manual-capture').textContent !== 'Capture current screen') return;
+  el('error-dialog').close();
+  el('manual-prepare').click();
+  await waitUntil(ready);
+  if (el('manual-name').disabled || el('manual-list').children.length !== 1) return;
+  el('manual-restore').click();
+  await waitUntil(saved);
   document.body.dataset.smoke = 'passed';
 })();
 """
@@ -158,13 +175,17 @@ def main():
                       "dashboard/icons.svg", "dashboard/mark.svg"):
             (root / asset).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / asset, root / asset)
-        with (root / "dashboard/dashboard.js").open("a") as js:
-            js.write("\n" + CHECKS)
+        script = root / "dashboard/dashboard.js"
+        # Simulate a reload in a tab which acknowledged this job on the previous page.
+        script.write_text("sessionStorage.setItem('uiReview.lastFailedJob', 'previous');\n" +
+                          script.read_text() + "\n" + CHECKS)
         with (ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler) as server,
               patch.object(dashboard, "inventory", return_value=inventory),
               patch.object(dashboard, "_ios_inventory", return_value=inventory["ios"]),
               patch.object(dashboard.file_picker, "choose_paths", return_value=["."])):
             server.dashboard = dashboard.Dashboard(root, "config.json", capture=capture)
+            server.dashboard.job = dict(id="previous", status="BLOCKED", log=[], checks=[],
+                                        mode="market-run", platform="android", phase="readiness")
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:

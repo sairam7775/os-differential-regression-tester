@@ -251,6 +251,38 @@ class DashboardTests(unittest.TestCase):
                     board.start({**spec, **invalid})
             begin.assert_called_once()
 
+    def test_manual_report_counts_distinct_files_across_selections(self):
+        from osdiff import design
+
+        def capture(_cfg, _platform, _device, _app, name):
+            return {"name": name, "capture": str(self.root / (name + ".png")), "size": [40, 80],
+                    "capturedAt": "test", "target": {"appId": "example.app", "platform": "ios",
+                    "appVersion": "1", "appBuild": "1", "osVersion": "18"}}
+
+        board = dashboard.Dashboard(self.root, Path("config.json"), capture=capture)
+        spec = dict(mode="compare-design", platform="ios", device="test-sim", baselineAppId="example.app",
+                    designNavigation="manual", designRevision="v1", manualScreens=[])
+        images = []
+        for name in ["Home", "Profile", "Settings"]:
+            path = self.root / (name + ".png")
+            Image.new("RGB", (40, 80), "white").save(path)
+            images.append(design.manual_images(path)[0])
+        with patch.object(dashboard, "_ios_inventory", return_value=AVAILABLE["ios"]), patch.object(board, "_begin") as begin:
+            for image in images[:2]:
+                plan = board.prepare_screen(dict(spec, manualPng=image["png"]))
+                saved = board.capture_screen(dict(spec, preparation=plan["id"], name=image["name"]))
+                spec["manualScreens"].append(dict(id=saved["id"], png=image["png"]))
+            board.start(spec)
+            self.assertEqual(begin.call_args.args[-1][0]["_manualScope"]["loaded"], 2)
+            # Overlapping folder selections count each path once, including uncaptured exports.
+            plan = board.prepare_screen(dict(spec, manualPng=images[0]["png"],
+                                        referenceIds=[row["referenceId"] for row in images],
+                                        referenceScope=[row["referenceDigest"] for row in images]))
+            saved = board.capture_screen(dict(spec, preparation=plan["id"], name="Home"))
+            spec["manualScreens"][0]["id"] = saved["id"]
+            board.start(spec)
+            self.assertEqual(begin.call_args.args[-1][0]["_manualScope"]["loaded"], 3)
+
     def test_current_screen_design_job_bypasses_launching_readiness(self):
         Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
         spec = {"mode": "compare-design", "platform": "android", "device": "test-a",

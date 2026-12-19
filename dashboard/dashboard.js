@@ -67,16 +67,25 @@ function initialiseDashboard() {
   let attemptedTarget = false;
   let attemptedInputs = false;
   let lastFailedJob;
+  try {
+    lastFailedJob = sessionStorage.getItem("uiReview.lastFailedJob");
+  } catch { /* Keep duplicate suppression in memory when storage is disabled. */ }
+
+  function rememberFailure(id) {
+    lastFailedJob = id;
+    try {
+      sessionStorage.setItem("uiReview.lastFailedJob", id);
+    } catch { /* Storage may be disabled. */ }
+  }
 
   function showError(message = "", { field = "", popup = true } = {}) {
     const error = byId("form-error");
     error.textContent = message;
     error.hidden = !message;
     if (!message || !popup || document.querySelector("dialog[open]:not(#error-dialog)")) return;
-    if (errorDialog.open) return;
     errorFocus = field;
     setText("error-message", message);
-    errorDialog.showModal();
+    if (!errorDialog.open) errorDialog.showModal();
   }
 
   errorDialog.addEventListener("close", () => {
@@ -551,7 +560,7 @@ function initialiseDashboard() {
       const target = manualTarget();
       checkManualTarget(target);
       const priorReference = activeReference;
-      retaking = previous;
+      retaking = null;
       if (previous && !previous.png) throw new Error("Choose a reference PNG before retaking.");
       if (scan) {
         await loadDesigns(byId("manual-folder").value.trim(), sequence);
@@ -573,10 +582,13 @@ function initialiseDashboard() {
       }
       const manualDensity = target.platform === "android" ? byId("manual-density").value || null : null;
       setText("manual-preparation", "Preparing the device…");
+      const references = loadedDesigns.includes(activeReference) ? loadedDesigns : [activeReference];
       prepared = await request("/api/prepare-screen", { ...target, manualPng: activeReference.png, manualDensity,
         referenceDigest: activeReference.referenceDigest,
-        referenceScope: loadedDesigns.includes(activeReference) ? loadedDesigns.map(image => image.referenceDigest) :
-          [activeReference.referenceDigest] });
+        referenceScope: references.map(image => image.referenceDigest),
+        referenceIds: references.map(image => image.referenceId) });
+      retaking = previous;
+      refreshProgress();
       previouslyPrepared = true;
       const display = prepared.display;
       const settings = display.applied ? display.applied.density + " dpi (" + display.source + ")" :
@@ -586,7 +598,10 @@ function initialiseDashboard() {
       preparationTimeout = setTimeout(() => restoreDevice().catch(e => showError(e.message)), 300000);
       if (stage !== 3 || byId("design-navigation").value !== "manual") await restoreDevice();
     } catch (error) {
-      if (!prepared) setText("manual-preparation", "Preparation incomplete.");
+      if (!prepared) {
+        refreshProgress();
+        setText("manual-preparation", "Preparation incomplete.");
+      }
       showError(error.message);
     } finally {
       submitting = false;
@@ -1544,7 +1559,7 @@ function initialiseDashboard() {
         byId("mapping-prompt-error").hidden = true;
         showError();
       }
-      const stopped = job?.mappingError && {
+      const stopped = job?.mappingError && job.id !== lastFailedJob && {
         id: job.id, terminal: true, message: job.mappingError,
         route: mapping ? "Review the saved draft below. Resolve the issue before starting another map." :
           "Check the activity log before starting another map."
@@ -1593,7 +1608,7 @@ function initialiseDashboard() {
       restoredJob = true;
       if (showResult) setStage(5);
       if (job && !job.mappingError && ["ERROR", "BLOCKED"].includes(job.status) && lastFailedJob !== job.id) {
-        lastFailedJob = job.id;
+        rememberFailure(job.id);
         const blocked = (job.checks || []).filter(check => check.status === "BLOCKED");
         showError(blocked.length ? blocked.map(check => check.message).join(" ") :
           "The " + (job.phase === "readiness" ? "setup check" : "run") +
@@ -1835,6 +1850,7 @@ function initialiseDashboard() {
   byId("mapping-skip").addEventListener("click", () => respondToMapping("skip"));
   byId("mapping-stop").addEventListener("click", () => respondToMapping("stop"));
   byId("mapping-dismiss").addEventListener("click", () => {
+    rememberFailure(mappingPrompt.id);
     handledPromptId = mappingPrompt.id;
     renderMappingPrompt(null);
   });

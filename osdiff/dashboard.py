@@ -697,7 +697,17 @@ class Dashboard:
         if (not isinstance(scope, list) or len(scope) > 50 or image["referenceDigest"] not in scope
                 or any(not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) for key in scope)):
             raise ValueError("Reload the original PNG selection.")
-        image["referenceScope"] = scope
+        # Older clients supplied content digests only. Keep a separate identity
+        # for each export so different files with identical pixels count separately.
+        ids = spec.get("referenceIds")
+        if ids is not None:
+            if (not isinstance(ids, list) or len(ids) != len(scope)
+                    or any(not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) for key in ids)
+                    or len(set(ids)) != len(ids)
+                    or (image["referenceId"], image["referenceDigest"]) not in zip(ids, scope)):
+                raise ValueError("Reload the original PNG selection.")
+        image["referenceScope"] = ids or [image["referenceId"]]
+        image["loadedCount"] = len(scope)
         with self.lock:
             self._require_idle()
             _target(spec, "device", _android_devices() if system == "android" else _ios_inventory()["devices"])
@@ -752,7 +762,8 @@ class Dashboard:
                     self._finish_preparation()
             key = secrets.token_urlsafe(24)
             record.update(png=plan["image"]["png"], viewport=evidence,
-                          referenceDigest=plan["image"]["referenceDigest"], referenceScope=plan["image"]["referenceScope"])
+                          referenceDigest=plan["image"]["referenceDigest"], referenceScope=plan["image"]["referenceScope"],
+                          loadedCount=plan["image"]["loadedCount"])
             with self.lock:
                 self.captures[key] = (binding, record)
             return self._capture_info(key, record)
@@ -826,11 +837,12 @@ class Dashboard:
                 if readiness_only:
                     raise ValueError("Manual screens are verified when captured.")
                 rows = self._manual_rows(spec)
-                scope = {digest for row in rows for digest in row["referenceScope"]}
-                scope.update(row["referenceDigest"] for row in rows)
+                from osdiff.design import reference_id
+                scope = {key for row in rows for key in row["referenceScope"]}
+                scope.update(reference_id(row["png"]) for row in rows)
                 count = len(self.saved_captures(spec))
                 cfg = {**copy.deepcopy(self.config), "_manualCaptures": rows, "_manualScope": {
-                    "loaded": max(len(scope), max(len(row["referenceScope"]) for row in rows)),
+                    "loaded": max(len(scope), max(row["loadedCount"] for row in rows)),
                     "selected": len(rows), "captured": count, "excluded": count - len(rows)}}
                 cfg, args, identifiers = _build_design_job(spec, [], cfg, self.root,
                                                          ["compare-design", "--platform", spec["platform"]])
