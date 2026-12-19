@@ -11,8 +11,7 @@ Android design spot check, and pending paired-market validation.
 
 Start with [developer guide](DEVELOPER_GUIDE.md), [architecture](ARCHITECTURE.md),
 [configuration](CONFIGURATION.md), [artifacts](ARTIFACTS.md), and
-[baseline assessment](BASELINE_ASSESSMENT.md). README is the user-facing entry point;
-AGENTS.md and CLAUDE.md at the root orient coding agents.
+[baseline assessment](BASELINE_ASSESSMENT.md). Start with the README for user instructions.
 
 ## Evidence that must accompany the handoff
 
@@ -20,7 +19,7 @@ AGENTS.md and CLAUDE.md at the root orient coding agents.
 - Actual test count, failures/errors/skips, and installation blockers.
 - Distinction between compilation, synthetic probes, mocked tests, live Appium,
   emulator/simulator, and physical-device evidence.
-- Current review PR/head and whether Claude returned an actual review.
+- Pull request, reviewed commit and review findings.
 - Private storage of credentials, device identifiers, screenshots, and hierarchy.
 
 The original suite attempt had 14 passes and three error entries out of 17 loaded
@@ -31,7 +30,7 @@ mock import failed. Read the assessment for exact commands and limitations.
 
 | Priority | Next work | Completion evidence |
 | --- | --- | --- |
-| 1 | Safe live-control resolution, syntax-preserving privacy, fail-closed artifacts/assertions/traces/reset/identity, CLI/session/setup handling | Focused regressions, complete suite, independent Claude review |
+| 1 | Safe live-control resolution, syntax-preserving privacy, fail-closed artifacts/assertions/traces/reset/identity, CLI/session/setup handling | Focused regressions, complete suite, independent code review |
 | 2 | Android physical market-run; iOS physical validation when macOS/signing/two iPhones are available | Actual private device evidence tied to commit and unchanged app version/build |
 | 3 | Stable state identity, graph destinations/action outcomes, duplicate controls, scoped scrolling/back/tabs/dialogs/dynamic content | Controlled discovery/replay fixtures and honest frontier metrics |
 | 4 | Meaningful text/control changes, crash/hang/action evidence, visual noise, timing/severity | Known-good/bad fixtures with false-positive and false-negative checks |
@@ -66,6 +65,5 @@ and provenance evidence.
 
 Reproduce the issue, implement the smallest correct change, add a regression,
 run relevant checks, inspect error/cleanup/exit-code behavior, and update the
-corresponding known-issue comments and assessment status. Have Claude or another
-reviewer verify the exact diff. Do not merge or claim release validation based on
+corresponding known-issue comments and assessment status. Ask a second reviewer to verify the exact diff. Do not merge or claim release validation based on
 an unanswered review request.
