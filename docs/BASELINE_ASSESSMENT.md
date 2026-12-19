@@ -18,7 +18,7 @@ source files, all three test modules, configuration, scenarios, and scripts.
 No functional code changes have been made in this assessment.
 
 Developer comment/documentation follow-up: module/helper docstrings, the README,
-configuration/scenario explanations, artifact contracts, and agent handoff guidance
+configuration/scenario explanations, artifact contracts, and developer handoff guidance
 now describe these limitations directly. Read `DEVELOPER_GUIDE.md`,
 `CONFIGURATION.md`, and `ARTIFACTS.md` alongside this historical assessment.
 Executable behavior remains the imported baseline; no issue below is marked fixed.
@@ -74,8 +74,7 @@ comparison module. Successful compilation is not CLI or Appium validation.
 
 No `adb`, `appium`, or `xcrun` executable was found on PATH. No Android or iOS
 real-device testing, emulator testing, simulator testing, or live Appium
-session testing was performed. Claude review is pending the stabilization
-changes requested in the handoff.
+session testing was performed.
 
 ## Architecture and working foundations
 
@@ -272,8 +271,8 @@ test_methods_in_source: 38
 6. Commit CLI/setup and session lifecycle stabilization. Verify help/doctor,
    listing, run, auto-run, and market-run argument/error paths without device
    side effects; use real client capability serialization plus scoped mocks.
-7. Request Claude review of the stabilization diff, resolve actionable
-   findings, and rerun relevant checks. No Claude review result is claimed yet.
+7. Review the stabilization changes, resolve actionable findings and rerun
+   the relevant checks.
 8. Validate safe Android market-run on two physical devices with identical
    store version/build and verified different OS identity. Keep device evidence
    local/private and record the exact tested commit. Validate iOS only with

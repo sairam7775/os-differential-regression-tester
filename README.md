@@ -205,12 +205,9 @@ same checkout.
 5. [Baseline assessment](docs/BASELINE_ASSESSMENT.md): issues requiring fixes.
 6. [Future reference](docs/FUTURE_REFERENCE.md): priorities and next-review checklist.
 
-Agent instructions are in [AGENTS.md](AGENTS.md); Claude-specific orientation is in
-[CLAUDE.md](CLAUDE.md). Follow [automatic discovery](docs/AUTO_DISCOVERY.md) and
+Follow [automatic discovery](docs/AUTO_DISCOVERY.md) and
 [scenario format](docs/SCENARIOS.md) when extending existing behavior.
 
 ## Credits
 
-sairam7775 created UI review. OpenAI Codex assisted
-with screen mapping, scenario review, and verification.
-[Creator’s GitHub profile](https://github.com/sairam7775)
+UI Review was created by [sairam7775](https://github.com/sairam7775).

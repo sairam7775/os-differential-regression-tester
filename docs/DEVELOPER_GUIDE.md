@@ -114,7 +114,7 @@ captures at 320 dpi and verified display restoration. An open-screen fixture
 run preserved the existing Android process. These checks validate the fixture
 workflows on an emulator.
 
-The Claude review fixes passed **164 tests** with zero failures, errors, or skips.
+The code review fixes passed **164 tests** with zero failures, errors, or skips.
 All 11 test modules also passed in separate Python processes. The checks used the
 project virtual environment, fixture artifacts, and mocked device calls. The CLI
 also served the dashboard HTML and JavaScript on loopback in a local HTTP smoke
@@ -152,10 +152,9 @@ is a retrospective full-code review. Its base branch holds the pre-import commit
 its head holds the reviewed code/documentation. It does not target `main`, which
 already contains the import. Merging it is not a rollout of fixes to `main`.
 
-The installed Claude Code CLI completed a separate read-only review of local
-`main` at `c357030247fff93cbda2b3fad57fbdb5b79d3a3d`. The fixes were
-verified against that snapshot and exercised with focused regressions. Claude
-reviewed the functional patch at `102b3e5`, then the follow-up changes addressed
+A separate read-only review covered local `main` at `c357030247fff93cbda2b3fad57fbdb5b79d3a3d`. The fixes were
+verified against that snapshot and exercised with focused regressions.
+Following review of the functional patch at `102b3e5`, follow-up changes addressed
 navigation failure classification, approved app dialogs, and semantic comparison
 noise. Future reviews should record the reviewed commit, severity, source
 location, trigger, impact, and regression test.

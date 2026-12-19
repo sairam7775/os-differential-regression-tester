@@ -25,9 +25,7 @@
     "developerGuide": "docs/DEVELOPER_GUIDE.md",
     "configuration": "docs/CONFIGURATION.md",
     "artifacts": "docs/ARTIFACTS.md",
-    "baselineAssessment": "docs/BASELINE_ASSESSMENT.md",
-    "agentInstructions": "AGENTS.md",
-    "claudeInstructions": "CLAUDE.md"
+    "baselineAssessment": "docs/BASELINE_ASSESSMENT.md"
   },
   "validation": {
     "status": "baseline_requires_stabilization",
@@ -38,7 +36,6 @@
     "baselineDiscoveryErrors": 2,
     "physicalDeviceValidationPerformed": false,
     "liveAppiumValidationPerformed": false,
-    "completedClaudeReviewReceived": false,
     "details": "Historical baseline evidence; see docs/BASELINE_ASSESSMENT.md. Documentation changes are not functional fixes."
   }
 }
