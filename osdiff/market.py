@@ -15,24 +15,22 @@ import subprocess
 from pathlib import Path
 
 from osdiff import devices as device_tools
+from osdiff.evidence import is_android_emulator, known, os_identity as _os_identity
 from osdiff.fsutil import private_dir, write_json
 from osdiff.report_metadata import android_sdk_details, bundle_details
 
 
 def _run(cmd, timeout=30, check=True):
-    """Run a bounded physical-device probe; checked errors include command/output detail."""
+    """Run a bounded physical-device probe; keep identifiers and command output out of errors."""
     try:
         proc = subprocess.run(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Command timed out after {timeout}s: {' '.join(cmd)}") from exc
+        raise RuntimeError(f"Device metadata query timed out after {timeout}s") from exc
     if check and proc.returncode != 0:
-        raise RuntimeError(
-            f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
-            f"{proc.stderr.strip() or proc.stdout.strip()}"
-        )
+        raise RuntimeError(f"Device metadata query failed (exit {proc.returncode})")
     return proc.stdout.strip()
 
 
@@ -42,14 +40,18 @@ def _adb(serial, *args, timeout=30, check=True):
     return _run([adb, "-s", serial, *args], timeout=timeout, check=check)
 
 
-def list_android_devices():
+def list_android_devices(diagnostics=None):
     """Parse authorized adb devices -l entries; callers still need to reject emulators."""
     adb = device_tools.adb_path() or "adb"
-    out = _run([adb, "devices", "-l"], check=False)
+    out = _run([adb, "devices", "-l"])
+    if "List of devices attached" not in out:
+        raise RuntimeError("ADB did not return a device inventory.")
     devices = []
     for line in out.splitlines()[1:]:
         parts = line.strip().split()
         if len(parts) < 2 or parts[1] != "device":
+            if diagnostics is not None and len(parts) >= 2 and parts[1] in {"offline", "unauthorized"}:
+                diagnostics.append(f"An Android device is {parts[1]}. Reconnect and authorize USB debugging.")
             continue
         meta = {}
         for token in parts[2:]:
@@ -61,8 +63,10 @@ def list_android_devices():
 
 
 def _android_is_emulator(serial):
-    """Check emulator serial prefix and ro.kernel.qemu before physical-device market testing."""
-    return serial.startswith("emulator-") or _adb(serial, "shell", "getprop", "ro.kernel.qemu", check=False).strip() == "1"
+    """Check both virtualization flags, including emulators reached through TCP."""
+    return is_android_emulator(serial, {} if serial.startswith("emulator-") else {
+        key: _adb(serial, "shell", "getprop", key).strip()
+        for key in ("ro.kernel.qemu", "ro.boot.qemu")})
 
 
 def _android_package_installed(serial, package_id):
@@ -77,37 +81,31 @@ def _android_pkg_dump(serial, package_id):
 
 def _extract_android_version(dump):
     """Return marketing versionName and numeric versionCode strings, or None when unavailable."""
-    version_name = None
-    version_code = None
-    m = re.search(r"\bversionName=([^\s]+)", dump)
-    if m:
-        version_name = m.group(1)
-    m = re.search(r"\bversionCode=(\d+)", dump)
-    if m:
-        version_code = m.group(1)
-    return version_name, version_code
+    names = {v.strip() for v in re.findall(r"\bversionName=([^\r\n]*)", dump)}
+    codes = set(re.findall(r"\bversionCode=(\d+)(?=\s|$)", dump))
+    name = next(iter(names)) if len(names) == 1 else None
+    return name if known(name) else None, next(iter(codes)) if len(codes) == 1 else None
 
 
 def _android_installer(serial, package_id):
     """Prefer installer-source metadata and fall back to pm list packages -i.
     
     This is metadata-based provenance, not cryptographic verification of a store
-    receipt. The first available source label is used by the current parser."""
+    receipt. Conflicting installer labels leave the origin unverified."""
     raw = _adb(serial, "shell", "cmd", "package", "get-install-source", package_id, check=False)
     candidates = []
     for label in (
         "Installer package name", "Installing package name",
-        "Initiating package name", "Originating package name",
     ):
         m = re.search(rf"{re.escape(label)}:\s*([^\s]+)", raw, re.I)
         if m and m.group(1).lower() != "null":
             candidates.append(m.group(1))
     if not candidates:
         fallback = _adb(serial, "shell", "pm", "list", "packages", "-i", package_id, check=False)
-        m = re.search(r"installer=([^\s]+)", fallback)
-        if m and m.group(1).lower() != "null":
-            candidates.append(m.group(1))
-    return candidates[0] if candidates else None, raw
+        candidates = re.findall(rf"(?m)^package:{re.escape(package_id)}[ \t]+installer=(\S+)[ \t]*$", fallback)
+        if not all(map(known, candidates)):
+            return None, raw
+    return candidates[0] if len(set(candidates)) == 1 else None, raw
 
 
 def _android_launch_activity(serial, package_id):
@@ -145,16 +143,15 @@ def _android_environment(serial):
 def probe_android_market_device(serial, package_id, allowed_installers=None, app_activity=None):
     """Verify authorization/physical target and return installed app, OS, origin, and environment facts.
     
-    All operations inspect the specified serial. Missing version/build fails pair
-    validation; OS identity missingness still needs stricter checks."""
+    Pair validation requires known version and build and a comparable OS difference."""
     allowed_installers = list(allowed_installers or ["com.android.vending"])
     connected = {d["serial"]: d for d in list_android_devices()}
     if serial not in connected:
-        raise RuntimeError(f"Android device {serial!r} is not connected/authorized in adb.")
+        raise RuntimeError("The selected Android device is not connected or authorized in ADB.")
     if _android_is_emulator(serial):
-        raise RuntimeError(f"{serial} is an emulator. market-run requires a physical Android device.")
+        raise RuntimeError("The selected device is an emulator. market-run requires a physical Android device.")
     if not _android_package_installed(serial, package_id):
-        raise RuntimeError(f"{package_id} is not installed on Android device {serial}.")
+        raise RuntimeError(f"{package_id} is not installed on the selected Android device.")
 
     dump = _android_pkg_dump(serial, package_id)
     version_name, version_code = _extract_android_version(dump)
@@ -226,6 +223,11 @@ def probe_ios_market_device(server_url, udid, bundle_id, app_store_confirmed=Fal
             pass
 
 
+def ios_info(info):
+    nested = info.get("lockdownInfo") or {}
+    return {**nested, **info, "locale": info.get("currentLocale") or info.get("locale")}
+
+
 def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
     """Read market evidence from an existing caller-owned XCUITest session."""
     caps = dict(driver.capabilities or {})
@@ -233,6 +235,7 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
         info = driver.execute_script("mobile: deviceInfo", {}) or {}
     except Exception:
         info = {}
+    info = ios_info(info)
     indicators = [caps.get("isSimulator"), caps.get("appium:isSimulator"),
                   info.get("simulator"), info.get("isSimulator")]
     if any(str(flag).lower() == "true" for flag in indicators):
@@ -263,13 +266,12 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
     apps = _normalize_ios_apps(raw_apps)
     app = next((x for x in apps if x.get("CFBundleIdentifier") == bundle_id), None)
     if not app:
-        raise RuntimeError(f"{bundle_id} is not installed on iOS device {udid}.")
+        raise RuntimeError(f"{bundle_id} is not installed on the selected iOS device.")
 
     product_type = info.get("productType") or info.get("ProductType")
     documented_model = info.get("model") or info.get("Model")
-    model = product_type or documented_model or caps.get("deviceName") or "iPhone"
+    model = product_type or documented_model or "iPhone"
     generic_model = str(model).strip().lower() in {"iphone", "ipad", "ios device", "unknown", ""}
-    name = info.get("name") or info.get("deviceName") or info.get("DeviceName") or caps.get("deviceName") or model
     try:
         size = driver.get_window_size()
         screen_size = f"{size.get('width')}x{size.get('height')}"
@@ -284,8 +286,8 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
     return {
         "platform": "ios", "physicalDevice": True if physical else None, "deviceId": udid,
         "manufacturer": "Apple", "model": model, "modelVerified": not generic_model,
-        "deviceName": name,
-        "osVersion": str(caps.get("platformVersion") or info.get("productVersion") or info.get("ProductVersion") or "unknown"),
+        "deviceName": model,
+        "osVersion": str(caps.get("appium:platformVersion") or caps.get("platformVersion") or info.get("productVersion") or info.get("ProductVersion") or "unknown"),
         "apiLevel": None,
         "securityPatch": None,
         "buildFingerprint": info.get("buildVersion") or info.get("BuildVersion"),
@@ -302,19 +304,6 @@ def ios_market_facts(driver, udid, bundle_id, app_store_confirmed):
         ),
         "marketOriginRaw": None, "toolInstalledApp": False,
     }
-
-
-def _os_identity(device):
-    """Form a version/API/patch/build tuple with a consistent marker for unknowns."""
-    fields = ("osVersion", "apiLevel", "securityPatch", "buildFingerprint")
-    values = [str(device.get(key) or "").strip() for key in fields]
-    if device.get("platform") == "android":
-        # Android fingerprints include brand/product/device before the OS build.
-        # A different phone with the same release, build ID and increment is not a new OS.
-        build = re.fullmatch(r"[^:/]+/[^:/]+/[^:/]+:([^:/]+/[^:/]+/[^:/]+):[^:/]+/[^:/]+", values[-1])
-        values[-1] = build.group(1) if build else ""
-    unknown = {"", "unknown", "unavailable", "n/a", "none", "null"}
-    return tuple("" if value.lower() in unknown else value for value in values)
 
 
 def _environment_differences(baseline, candidate):
@@ -339,21 +328,21 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
     errors, warnings = [], []
     if baseline.get("deviceId") == candidate.get("deviceId"):
         errors.append("baseline_and_candidate_device_ids_must_differ")
-    if baseline.get("platform") != candidate.get("platform"):
+    if baseline.get("platform") not in {"android", "ios"} or baseline.get("platform") != candidate.get("platform"):
         errors.append("platform_mismatch")
-    if baseline.get("appId") != candidate.get("appId"):
+    if not known(baseline.get("appId")) or baseline.get("appId") != candidate.get("appId"):
         errors.append("app_id_mismatch")
     for role, device in (("baseline", baseline), ("candidate", candidate)):
-        if device.get("physicalDevice") is not True:
+        if not known(device.get("deviceId")) or device.get("physicalDevice") is not True:
             errors.append(f"{role}_physical_device_unverified")
 
     bver, cver = baseline.get("appVersion"), candidate.get("appVersion")
     bbuild, cbuild = baseline.get("appBuild"), candidate.get("appBuild")
-    if not bver or not cver:
+    if not known(bver) or not known(cver):
         errors.append("app_version_unavailable")
     elif bver != cver:
         errors.append("app_version_mismatch")
-    if not bbuild or not cbuild:
+    if not known(bbuild) or not known(cbuild):
         errors.append("app_build_unavailable")
     elif str(bbuild) != str(cbuild):
         errors.append("app_build_mismatch")
@@ -390,7 +379,7 @@ def validate_market_pair(baseline, candidate, require_same_model=False, require_
         else:
             warnings.append("Device environment differs: " + ", ".join(item["key"] for item in environment_differences))
 
-    same_app = bool(bver and cver and bbuild and cbuild and bver == cver and str(bbuild) == str(cbuild))
+    same_app = all(map(known, (bver, cver, bbuild, cbuild))) and bver == cver and str(bbuild) == str(cbuild)
     return {
         "valid": not errors, "errors": errors, "warnings": warnings,
         "sameHardwareModel": same_model and models_verified,
@@ -451,6 +440,7 @@ def _sanitized_device(device):
         item["deviceIdMasked"] = (device_id[:4] + "…" + device_id[-4:]) if len(device_id) > 10 else "<redacted>"
         item["deviceIdSha256"] = hashlib.sha256(device_id.encode("utf-8")).hexdigest()
     item.pop("marketOriginRaw", None)
+    item.pop("deviceName", None)
     return item
 
 

@@ -41,7 +41,13 @@ def _command(arguments, timeout=20):
 
 def _server_ready(server):
     try:
+        from urllib.parse import urlsplit
+        url = urlsplit(server)
+        if url.scheme not in {"http", "https"} or not url.hostname or url.query or url.fragment:
+            return False
         with urlopen(server.rstrip("/") + "/status", timeout=4) as response:
+            if response.status != 200:
+                return False
             return json.load(response).get("value", {}).get("ready") is True
     except (AttributeError, OSError, ValueError):
         return False
@@ -53,12 +59,19 @@ def _ios_error(detail, *, automation=False):
         return "Unlock the iPhone, keep it connected, and retry."
     if "developer mode" in error:
         return "Enable Developer Mode on the authorized iPhone and retry."
-    if not automation and "timed out" in error:
+    if any(word in error for word in ("disconnected", "connection lost", "no device", "device not found", "offline")):
+        return "The iPhone disconnected. Reconnect it, unlock it and check Xcode."
+    if "untrusted" in error or "trust this computer" in error:
+        return "Check device trust in Xcode and on the iPhone."
+    if "timed out" in error or "timeout" in error:
         return "The iPhone did not respond in time. Keep it unlocked and connected, then retry."
     if automation and any(word in error for word in (
-        "webdriveragent", "xcodebuild", "signing", "provisioning", "code signature", "certificate",
+        "development team", "signing", "provisioning", "code signature", "certificate",
     )):
         return "Appium could not start WebDriverAgent. Check its signing team and provisioning on this iPhone."
+    if automation and ("xcodebuild" in error or "webdriveragent" in error):
+        return ("WebDriverAgent build or launch failed. Check the Xcode build log for the "
+                "specific cause, including runtime availability and signing settings.")
     if any(word in error for word in (
         "invalid code signature", "inadequate entitlements", "explicitly trusted", "untrusted",
     )):
@@ -91,7 +104,7 @@ def _simulators():
                     for group in data["devices"].values() for device in group}
         except (TypeError, KeyError, ValueError):
             pass
-    return {}
+    raise Blocked("Device access", "Xcode could not read the simulator inventory. Check simctl and retry.")
 
 
 def _ios_apps(label, device_id, app_ids, simulator, market_mode):
@@ -113,7 +126,7 @@ def _ios_apps(label, device_id, app_ids, simulator, market_mode):
         return
 
     for app in app_ids:
-        ok, data, detail = _xcode(device_id, ["info", "apps", "--bundle-id", app])
+        ok, data, detail = _xcode(device_id, ["info", "apps", "--include-default-apps", "--bundle-id", app])
         if not ok:
             raise Blocked(label, _ios_error(detail))
         emit("PASS", label, "Xcode can access the selected iPhone.")

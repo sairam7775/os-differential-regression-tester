@@ -41,3 +41,10 @@ class AppCatalogTests(unittest.TestCase):
             {"id": "com.example.baseline", "name": "Smoke"},
             {"id": "com.example.candidate", "name": "Smoke"},
         ])
+
+    def test_physical_ios_includes_store_apps(self):
+        records = {"apps": [{"bundleIdentifier": "com.example.store", "name": "Store App"}]}
+        with patch.object(app_catalog, "_xcode", return_value=(True, records, "")) as query:
+            result = app_catalog.installed_apps("ios", {"id": "test", "virtual": False})
+        self.assertIn("--include-default-apps", query.call_args.args[1])
+        self.assertEqual(result, [{"id": "com.example.store", "name": "Store App"}])

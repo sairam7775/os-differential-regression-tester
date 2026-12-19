@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
 import copy
 import json
 import mimetypes
@@ -20,11 +21,12 @@ from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
 from osdiff import app_catalog, devices, file_picker
+from osdiff.evidence import is_android_emulator
 from osdiff.fsutil import redact_values, write_json
 from osdiff.readiness import APP_ID as _APP_ID, PREFIX as _READINESS_PREFIX
 from osdiff.screen_map import INPUT_PREFIX, scenario_digest, validate_review
 from osdiff.mapped_workbook import export_workbook
-from osdiff.scenario_file import SCENARIO_EXTENSIONS, read_scenario
+from osdiff.scenario_file import SCENARIO_EXTENSIONS, read_scenario, validate_artifact_paths
 
 _EVIDENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-[0-9a-f]{8}(?:-[a-z-]+)?")
@@ -32,8 +34,11 @@ _MODES = {"compare-installed", "run", "market-run"}
 _EXIT_STATUS = {0: "COMPLETE", 1: "ERROR", 2: "FAIL", 3: "INVALID", 130: "CANCELLED"}
 _ASSETS = {"/": "dashboard.html", "/dashboard.html": "dashboard.html",
            "/dashboard/dashboard.css": "dashboard/dashboard.css",
+           "/dashboard/mark.svg": "dashboard/mark.svg",
+           "/dashboard/icons.svg": "dashboard/icons.svg",
            "/dashboard/dashboard.js": "dashboard/dashboard.js",
            "/templates/figma-manifest.json": "docs/examples/figma-manifest.json",
+           "/templates/ui_review_scenario.xlsx": "docs/templates/ui_review_scenario.xlsx",
            "/templates/mini_link_settings.xlsx": "scenarios/examples/mini_link_settings.xlsx"}
 
 
@@ -54,9 +59,14 @@ def _read_json(value, fallback):
 def _android_devices(connection_issues=None):
     adb = devices.adb_path()
     if not adb:
+        if connection_issues is not None:
+            connection_issues["diagnostic"] = "ADB is missing. Check the Android SDK location."
         return []
     found = []
-    for line in _optional_command([adb, "devices"]).splitlines()[1:]:
+    listing = _optional_command([adb, "devices"])
+    if "List of devices attached" not in listing and connection_issues is not None:
+        connection_issues["diagnostic"] = "ADB inventory failed or timed out. Check the SDK and refresh."
+    for line in listing.splitlines()[1:]:
         parts = line.split()
         if len(parts) < 2:
             continue
@@ -68,6 +78,14 @@ def _android_devices(connection_issues=None):
         props = _optional_command([adb, "-s", serial, "shell", "getprop"])
         values = dict(re.findall(r"^\[([^\]]+)\]: \[(.*)\]$", props, re.MULTILINE))
         if not values:
+            if connection_issues is not None:
+                connection_issues["diagnostic"] = "ADB could not read device properties. Check authorization and retry."
+            continue
+        try:
+            virtual = is_android_emulator(serial, values)
+        except ValueError as exc:
+            if connection_issues is not None:
+                connection_issues["diagnostic"] = str(exc)
             continue
         found.append({
             "id": serial,
@@ -75,7 +93,7 @@ def _android_devices(connection_issues=None):
             "version": values.get("ro.build.version.release"),
             "api": values.get("ro.build.version.sdk"),
             "patch": values.get("ro.build.version.security_patch"),
-            "virtual": serial.startswith("emulator-") or "1" in (values.get("ro.kernel.qemu"), values.get("ro.boot.qemu")),
+            "virtual": virtual,
         })
     return found
 
@@ -84,7 +102,20 @@ def _ios_inventory():
     if platform.system() != "Darwin":
         return {"supported": False, "devices": [], "versions": [], "profiles": []}
 
-    simulator = _read_json(_optional_command(["xcrun", "simctl", "list", "-j"]), {})
+    diagnostics = []
+    simulator = _read_json(_optional_command(["xcrun", "simctl", "list", "-j"]), None)
+    def valid_rows(rows, *required):
+        return isinstance(rows, list) and all(
+            isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key] for key in required)
+            for row in rows
+        )
+
+    if (not isinstance(simulator, dict) or not isinstance(simulator.get("devices"), dict)
+            or not valid_rows(simulator.get("runtimes", []), "identifier", "version")
+            or not valid_rows(simulator.get("devicetypes", []), "name")
+            or not all(valid_rows(group, "udid", "name") for group in simulator["devices"].values())):
+        diagnostics.append("Simulator inventory failed. Check Xcode and the installed runtimes.")
+        simulator = {}
     runtimes = {
         row["identifier"]: row["version"] for row in simulator.get("runtimes", [])
         if row.get("isAvailable") and ".iOS-" in row.get("identifier", "")
@@ -104,7 +135,10 @@ def _ios_inventory():
         for runtime, group in simulator.get("devices", {}).items() if runtime in runtimes
         for row in group if row.get("isAvailable") and row.get("state") == "Booted"
     ]
-    physical = _read_json(_optional_command(["xcrun", "xcdevice", "list", "--timeout", "3"]), [])
+    physical = _read_json(_optional_command(["xcrun", "xcdevice", "list", "--timeout", "3"]), None)
+    if not isinstance(physical, list) or any(not isinstance(row, dict) for row in physical):
+        diagnostics.append("Physical iPhone inventory failed or timed out. Check Xcode and device trust.")
+        physical = []
     targets.extend(
         {"id": row["identifier"], "name": row.get("modelName") or "iPhone",
          "version": row.get("operatingSystemVersion"), "virtual": False}
@@ -112,12 +146,13 @@ def _ios_inventory():
         if row.get("available") and not row.get("simulator") and row.get("identifier")
         and row.get("platform") == "com.apple.platform.iphoneos"
     )
-    return {"supported": True, "versions": versions, "devices": targets,
+    return {"supported": True, "versions": versions, "devices": targets, "diagnostics": diagnostics,
+            "source": "xcdevice/simctl", "deviceCount": len(targets), "status": "incomplete" if diagnostics else "ok",
             "profiles": list(profile_versions), "profileVersions": profile_versions}
 
 
 def _version_key(value):
-    parts = tuple(int(part) for part in value.split(".") if part.isdigit())
+    parts = tuple(int(part) for part in str(value).split(".") if part.isdigit())
     return (parts + (0, 0, 0))[:3]
 
 
@@ -130,7 +165,9 @@ def inventory(root):
         "keepOpenMapping": True,
         "android": {
             "supported": True,
-            "devices": android_targets,
+            "devices": android_targets, "source": "adb", "deviceCount": len(android_targets),
+            "status": "incomplete" if any(connection_issues.values()) else "ok",
+            "diagnostics": [connection_issues["diagnostic"]] if "diagnostic" in connection_issues else [],
             "connectionIssues": connection_issues,
             "images": sorted(images, key=lambda image: _version_key(image["version"])),
             "virtualTools": bool(devices.sdk_tool("avdmanager") and devices.emulator_path() and devices.adb_path()),
@@ -216,36 +253,33 @@ def _configure_virtual(spec, platform_name, choices, cfg, root, *, baseline_only
         platform_cfg[role][device_field] = f"OSDIFF_DASH_{platform_name.upper()}_{role.upper()}"
 
 
-def build_job(spec, available, base, root, *, reviewed=None):
-    """Validate dashboard choices and produce an allowlisted CLI invocation."""
-    mode = _required(spec, "mode", "a test workflow")
-    platform_name = _required(spec, "platform", "a platform")
-    if mode not in _MODES | {"compare-design"} or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
-        raise ValueError("That workflow or platform is unavailable.")
-    choices = available[platform_name]
-    args = [mode, "--platform", platform_name]
-    cfg = copy.deepcopy(base)
-    if mode == "compare-design":
-        return _build_design_job(spec, choices["devices"], cfg, root, args)
+def _scenario_inputs(spec, root, reviewed=None):
+    mode, platform_name = spec["mode"], spec["platform"]
     scenarios = spec.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         raise ValueError("Choose at least one JSON or Excel scenario file.")
+    rows = []
     names = {"run-summary.json"}
     for scenario in scenarios:
         if not isinstance(scenario, str) or not scenario.strip():
             raise ValueError("Choose valid JSON or Excel scenario files.")
-        if reviewed and scenario == str(reviewed[0]):
+        if reviewed is not None and scenario == str(reviewed[0]):
             path, data = scenario, reviewed[1]
         else:
             suffix = Path(scenario).suffix.lower()
             if suffix not in SCENARIO_EXTENSIONS:
                 raise ValueError("Choose a .json or .xlsx scenario file.")
-            path = _path(root, scenario, suffix)
-            data = read_scenario(path)
+            try:
+                path = _path(root, scenario, suffix)
+                data = read_scenario(path)
+            except ValueError as exc:
+                raise ValueError(f"{Path(scenario).name} — {exc}") from exc
         label = Path(path).name
         if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
             raise ValueError(f"{label} requires a scenario name and a step list.")
-        validate_review(data)
+        validate_review(data, platform=platform_name,
+                        app_id=spec.get("appId" if mode == "market-run" else "baselineAppId"))
+        validate_artifact_paths([data])
         name = data.get("name")
         if (not isinstance(name, str) or not _EVIDENCE_ID.fullmatch(name)
                 or name.endswith(".") or name.casefold() in names):
@@ -269,6 +303,88 @@ def build_job(spec, available, base, root, *, reviewed=None):
                 checkpoints.add(checkpoint.casefold())
         if not checkpoints:
             raise ValueError(f"{label} needs a checkpoint for {platform_name}.")
+        rows.append((path, data))
+
+    return rows
+
+
+def _design_inputs(spec, root):
+    from osdiff import design, installed
+
+    system = spec["platform"]
+    folder, issues = None, []
+    files = spec.get("scenarios")
+    if not isinstance(files, list) or not files:
+        raise ValueError("Choose at least one JSON or Excel scenario file.")
+    paths = []
+    for value in files:
+        if not isinstance(value, str) or Path(value).suffix.lower() not in SCENARIO_EXTENSIONS:
+            raise ValueError("Choose a .json or .xlsx scenario file.")
+        paths.append(_path(root, value, Path(value).suffix.lower()))
+    manifest = (_path(root, _required(spec, "designManifest", "a design manifest"), ".json")
+                if spec.get("designManifest") else None)
+    revision = _required(spec, "designRevision", "the design revision") if spec.get("designRevision") else None
+    scenarios = installed.load_scenarios(paths, system)
+    if spec.get("designFolder"):
+        folder = (root / Path(_required(spec, "designFolder", "a Figma PNG folder")).expanduser()).resolve()
+        _, frames, issues = design.folder_references(folder, paths, scenarios, system, manifest=manifest, revision=revision)
+    else:
+        _, frames = design.procedure_references(paths, scenarios, system, manifest=manifest, revision=revision)
+    return paths, scenarios, manifest, revision, folder, frames, issues
+
+
+def input_preview(spec, root):
+    """Check the same local inputs as a run without opening a device or returning action values."""
+    system = spec.get("platform")
+    if system not in ("android", "ios") or spec.get("mode") not in (*_MODES, "compare-design"):
+        raise ValueError("Choose a comparison and platform.")
+    frames, issues = {}, []
+    if spec["mode"] == "compare-design":
+        paths, scenarios, _, _, _, frames, issues = _design_inputs(spec, root)
+        rows = zip(paths, scenarios, strict=True)
+    else:
+        rows = _scenario_inputs(spec, root)
+    files = []
+    for path, data in rows:
+        steps = [step for step in data["steps"] if system in (step.get("platforms") or [system])]
+        checks = []
+        for step in steps:
+            if step["type"] == "checkpoint":
+                frame = frames.get((data["name"], step["id"]))
+                checks.append({"id": step["id"], "png": Path(frame["png"]).name if frame else None})
+        files.append({"name": Path(path).name, "steps": len(steps), "checks": checks})
+    return {"files": files, "issues": issues}
+
+
+def choose_inputs(kind, root):
+    paths = file_picker.choose_paths(kind, root)
+    if kind != "scenario-folder" or not paths:
+        return {"paths": paths}
+    # Only enumerate the directory explicitly picked in the native dialog.
+    folder = root / paths[0]
+    entries = [item for item in folder.iterdir() if item.suffix.lower() in (*SCENARIO_EXTENSIONS, ".png")
+               and not item.name.startswith((".", "~$"))
+               and not item.is_symlink() and item.is_file() and not any(c in item.name for c in "\r\n")]
+    scenarios = sorted((item.name for item in entries if item.suffix.lower() in SCENARIO_EXTENSIONS),
+                       key=lambda name: (name.casefold(), name))
+    if not scenarios:
+        raise ValueError("No .xlsx or .json files here. Choose the folder that directly contains your procedures.")
+    return {"folder": paths[0], "paths": [str(Path(paths[0]) / name) for name in scenarios],
+            "pngs": sum(item.suffix.lower() == ".png" for item in entries)}
+
+
+def build_job(spec, available, base, root, *, reviewed=None):
+    """Validate dashboard choices and produce an allowlisted CLI invocation."""
+    mode = _required(spec, "mode", "a test workflow")
+    platform_name = _required(spec, "platform", "a platform")
+    if mode not in _MODES | {"compare-design"} or platform_name not in {"android", "ios"} or not available[platform_name]["supported"]:
+        raise ValueError("That workflow or platform is unavailable.")
+    choices = available[platform_name]
+    args = [mode, "--platform", platform_name]
+    cfg = copy.deepcopy(base)
+    if mode == "compare-design":
+        return _build_design_job(spec, choices["devices"], cfg, root, args)
+    for path, _ in _scenario_inputs(spec, root, reviewed):
         args.extend(["--scenario", path])
 
     identifiers = []
@@ -299,37 +415,24 @@ def build_job(spec, available, base, root, *, reviewed=None):
 
 
 def _build_design_job(spec, devices_available, cfg, root, args):
-    from osdiff import design, installed
+    from osdiff import design
 
     system = spec["platform"]
-    device = _target(spec, "device", devices_available)
     app = _app_id(spec, "baselineAppId", "the app under test")
     navigation = spec.get("designNavigation", "procedure")
+    # Manual batches were bound to this device when the operator took each capture.
+    device = (_required(spec, "device", "the capture device") if navigation == "manual"
+              else _target(spec, "device", devices_available))
     viewport = spec.get("designViewport", "native")
     if not isinstance(viewport, str):
         raise ValueError("Choose the device viewport or Match Figma.")
     density = design.viewport_density(viewport, spec.get("designDensity"), system,
                                      cfg.get("appium", {}).get("serverUrl", "http://127.0.0.1:4723"),
-                                     current=navigation == "current")
+                                     current=navigation in ("current", "manual"))
     if navigation == "procedure":
-        files = spec.get("scenarios")
-        if not isinstance(files, list) or not files:
-            raise ValueError("Choose at least one JSON or Excel scenario file.")
-        paths = []
-        for value in files:
-            if not isinstance(value, str) or Path(value).suffix.lower() not in SCENARIO_EXTENSIONS:
-                raise ValueError("Choose a .json or .xlsx scenario file.")
-            paths.append(_path(root, value, Path(value).suffix.lower()))
-        manifest = (_path(root, _required(spec, "designManifest", "a design manifest"), ".json")
-                    if spec.get("designManifest") else None)
-        revision = _required(spec, "designRevision", "the design revision") if spec.get("designRevision") else None
-        scenarios = installed.load_scenarios(paths, system)
-        if spec.get("designFolder"):
-            folder = (root / Path(_required(spec, "designFolder", "a Figma PNG folder")).expanduser()).resolve()
-            design.folder_references(folder, paths, scenarios, system, manifest=manifest, revision=revision)
+        paths, _, manifest, revision, folder, _, _ = _design_inputs(spec, root)
+        if folder:
             args.extend(["--design-folder", str(folder)])
-        else:
-            design.procedure_references(paths, scenarios, system, manifest=manifest, revision=revision)
         for path in paths:
             args.extend(["--scenario", path])
         args.extend(["--device", device, "--app-id", app])
@@ -337,6 +440,14 @@ def _build_design_job(spec, devices_available, cfg, root, args):
             args.extend(["--design-manifest", manifest])
         elif revision:
             args.extend(["--design-revision", revision])
+    elif navigation == "manual":
+        revision = _required(spec, "designRevision", "a design revision")
+        budget = spec.get("designBudget", .005)
+        top, bottom = spec.get("designIgnoreTop", 0), spec.get("designIgnoreBottom", 0)
+        design.manual_references(cfg.get("_manualCaptures"), revision, system, app, budget=budget,
+                                 ignore_top=top, ignore_bottom=bottom)
+        args.extend(["--device", device, "--app-id", app, "--manual-batch", "--design-revision", revision,
+                     "--max-changed-ratio", str(budget), "--ignore-top", str(top), "--ignore-bottom", str(bottom)])
     elif navigation in ("screen", "current"):
         revision = _required(spec, "designRevision", "a design revision")
         name = _required(spec, "designScreenName", "a screen name")
@@ -474,8 +585,17 @@ def _history(root):
     return reports
 
 
+class ExpiredPreparation(ValueError):
+    """The caller's manual preparation has already ended."""
+
+
 class Dashboard:
-    def __init__(self, root, config):
+    def __init__(self, root, config, *, capture=None, device_lock=nullcontext):
+        self.capture = capture
+        self.device_lock = device_lock
+        self.prepared = None
+        self.captures = {}
+        self.capturing = False
         self.root = root.resolve()
         config = (self.root / config).resolve()
         self.config = json.loads(config.read_text(encoding="utf-8"))
@@ -483,7 +603,7 @@ class Dashboard:
         if url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("The local dashboard requires a loopback Appium server URL.")
         self.token = secrets.token_urlsafe(32)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.job = None
         self.worker = None
         self._review = None
@@ -507,19 +627,228 @@ class Dashboard:
                 return self._review["document"]
 
     def _require_idle(self):
+        if self.prepared:
+            raise ValueError("Finish the prepared capture or restore the device first.")
+        if self.capturing:
+            raise ValueError("Wait for the screen capture to finish.")
         if self.job and self.job["status"] == "RUNNING":
             raise ValueError("Wait for the active job to finish.")
 
     def _begin(self, spec, phase, message, target, arguments):
+        if spec.get("attachOriginalInputs") is False:
+            arguments[0].setdefault("artifactPrivacy", {})["attachOriginalInputs"] = False
         self.job = {"id": secrets.token_urlsafe(12), "status": "RUNNING", "mode": spec["mode"], "platform": spec["platform"],
                     "phase": phase, "exitCode": None, "report": None, "checks": [],
                     "log": deque([message], maxlen=250)}
         self.worker = threading.Thread(target=target, args=arguments, daemon=True)
         self.worker.start()
 
+    def _finish_preparation(self):
+        from osdiff import design
+        plan = self.prepared
+        if not plan:
+            return
+        plan["timer"].cancel()
+        evidence = plan["evidence"]
+        try:
+            if plan["viewport"]:
+                viewport = plan["viewport"]
+                plan["viewport"] = None
+                viewport.__exit__(None, None, None)
+            elif evidence.get("restored") is False:
+                design.restore_display(plan["binding"][1], evidence)
+        except RuntimeError as exc:
+            plan["failed"] = True
+            retry = threading.Timer(30, self._expire, args=(plan["id"],))
+            plan["timer"] = retry
+            retry.daemon = True
+            retry.start()
+            raise ValueError(f"{exc}. Reconnect the phone and retry Restore device.") from exc
+        self.prepared = None
+        plan["lock"].close()
+
+    def restore_screen(self, key):
+        with self.lock:
+            if not self.prepared or self.prepared["id"] != key:
+                raise ExpiredPreparation("This preparation is no longer active.")
+            if self.capturing:
+                raise ValueError("A capture is in progress. Wait for it to restore the device.")
+            self._finish_preparation()
+
+    def _expire(self, key):
+        try:
+            self.restore_screen(key)
+        except ValueError:
+            # _finish_preparation already scheduled another restoration attempt.
+            pass
+
+    def prepare_screen(self, spec):
+        from osdiff import design
+        system = spec.get("platform")
+        if not self.capture or system not in ("android", "ios") or spec.get("mode") != "compare-design":
+            raise ValueError("Choose an installed app for Figma comparison.")
+        device = _required(spec, "device", "the selected device")
+        app = _app_id(spec, "baselineAppId", "the app under test")
+        path = _path(self.root, _required(spec, "manualPng", "a Figma PNG"), ".png")
+        image = design.manual_images(path)[0]
+        if spec.get("referenceDigest", image["referenceDigest"]) != image["referenceDigest"]:
+            raise ValueError("PNG changed since selection. Reload the designs and review them.")
+        scope = spec.get("referenceScope", [image["referenceDigest"]])
+        if (not isinstance(scope, list) or len(scope) > 50 or image["referenceDigest"] not in scope
+                or any(not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) for key in scope)):
+            raise ValueError("Reload the original PNG selection.")
+        # Older clients supplied content digests only. Keep a separate identity
+        # for each export so different files with identical pixels count separately.
+        ids = spec.get("referenceIds")
+        if ids is not None:
+            if (not isinstance(ids, list) or len(ids) != len(scope)
+                    or any(not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) for key in ids)
+                    or len(set(ids)) != len(ids)
+                    or (image["referenceId"], image["referenceDigest"]) not in zip(ids, scope)):
+                raise ValueError("Reload the original PNG selection.")
+        image["referenceScope"] = ids or [image["referenceId"]]
+        image["loadedCount"] = len(scope)
+        with self.lock:
+            self._require_idle()
+            _target(spec, "device", _android_devices() if system == "android" else _ios_inventory()["devices"])
+            key = secrets.token_urlsafe(24)
+            timer = threading.Timer(300, self._expire, args=(key,))
+            timer.daemon = True
+            stack = ExitStack()
+            evidence = {}
+            self.prepared = {"id": key, "binding": (system, device, app), "timer": timer, "lock": stack,
+                             "image": image, "viewport": None, "evidence": evidence, "failed": False}
+            try:
+                stack.enter_context(self.device_lock())
+                if system == "android":
+                    override = design.viewport_density("match", spec.get("manualDensity"), system,
+                        self.config["appium"].get("serverUrl", "http://127.0.0.1:4723"))
+                    design.recover_display(device)
+                    density, evidence["source"] = design.manual_density(device, image, override)
+                    viewport = design.android_viewport(device, image["size"], density, evidence)
+                    viewport.__enter__()
+                    self.prepared["viewport"] = viewport
+                timer.start()
+                return {"id": key, **image, "display": evidence}
+            except Exception as exc:
+                self._finish_preparation()
+                raise ValueError(redact_values(str(exc), [device])) from exc
+
+    def capture_screen(self, spec):
+        from osdiff import design
+        name = design._text(spec.get("name"), "screen name")
+        binding = (spec.get("platform"), spec.get("device"), spec.get("baselineAppId"))
+        with self.lock:
+            plan = self.prepared
+            if (not plan or plan["failed"] or plan["id"] != spec.get("preparation")
+                    or plan["binding"] != binding or self.capturing or spec.get("mode") != "compare-design"):
+                raise ValueError("Prepare the selected device and reference before capturing.")
+            self.capturing = True
+            plan["timer"].cancel()
+        try:
+            try:
+                evidence = plan["evidence"]
+                if evidence and design.current_display(binding[1]) != evidence["applied"]:
+                    raise ValueError("The viewport changed. Prepare the device again.")
+                record = self.capture(copy.deepcopy(self.config), *binding, name)
+                if record["size"] != plan["image"]["size"]:
+                    width, height = record["size"]
+                    expected_width, expected_height = plan["image"]["size"]
+                    raise ValueError(f"Capture size {width} × {height} differs from the reference "
+                                     f"{expected_width} × {expected_height}. Check rotation and PNG export size.")
+            finally:
+                with self.lock:
+                    self.capturing = False
+                    self._finish_preparation()
+            key = secrets.token_urlsafe(24)
+            record.update(png=plan["image"]["png"], viewport=evidence,
+                          referenceDigest=plan["image"]["referenceDigest"], referenceScope=plan["image"]["referenceScope"],
+                          loadedCount=plan["image"]["loadedCount"])
+            with self.lock:
+                self.captures[key] = (binding, record)
+            return self._capture_info(key, record)
+        except (ValueError, RuntimeError) as exc:
+            if binding[0] == "ios" and isinstance(exc, RuntimeError):
+                from osdiff.readiness import _ios_error
+                raise ValueError(_ios_error(str(exc), automation=True)) from exc
+            names = self.config.get("appium", {}).get("sensitiveEnvNames", [])
+            values = [binding[1], *(os.getenv(key) for key in names), *self.config.get("crawler", {}).get("sensitiveValues", [])]
+            raise ValueError(redact_values(str(exc), values)[:400]) from exc
+        except Exception as exc:
+            if binding[0] == "ios":
+                from osdiff.readiness import _ios_error
+                raise ValueError(_ios_error(str(exc), automation=True)) from exc
+            raise ValueError(f"Capture failed ({type(exc).__name__}). Check Appium and keep the selected app open.") from exc
+
+    @staticmethod
+    def _capture_info(key, record):
+        return {"id": key, "referenceDigest": record["referenceDigest"], "png": record["png"], "name": record["name"], "size": record["size"], "capturedAt": record["capturedAt"]}
+
+    def saved_captures(self, spec):
+        binding = (spec.get("platform"), spec.get("device"), spec.get("baselineAppId"))
+        with self.lock:
+            return [self._capture_info(key, record) for key, (target, record) in reversed(self.captures.items())
+                    if target == binding and Path(record["capture"]).is_file()]
+
+    def _manual_rows(self, spec):
+        import unicodedata
+
+        def normalized(name):
+            return unicodedata.normalize("NFC", name).casefold()
+
+        selected = spec.get("manualScreens")
+        if not isinstance(selected, list) or not 1 <= len(selected) <= 50:
+            raise ValueError("Capture between 1 and 50 screens.")
+        binding = (spec.get("platform"), spec.get("device"), spec.get("baselineAppId"))
+        files = {}
+        if spec.get("manualFolder"):
+            folder = (self.root / Path(_required(spec, "manualFolder", "a reference folder")).expanduser()).resolve()
+            if not folder.is_dir():
+                raise ValueError("Select a local folder with Figma PNGs.")
+            for path in folder.iterdir():
+                if path.suffix.lower() == ".png" and not path.is_symlink() and path.is_file():
+                    files.setdefault(normalized(path.stem), []).append(path)
+        rows = []
+        for item in selected:
+            if not isinstance(item, dict):
+                raise ValueError("Check the selected screen list.")
+            record = self.captures.get(_required(item, "id", "a saved capture"))
+            if not record or record[0] != binding:
+                raise ValueError("Capture this screen again using the selected device and app.")
+            name = record[1]["name"]
+            if item.get("png"):
+                png = _path(self.root, _required(item, "png", "a reference PNG"), ".png")
+            else:
+                matches = files.get(normalized(name), [])
+                if len(matches) != 1:
+                    raise ValueError(f"Choose a PNG for {name}. Expected one matching filename in the folder.")
+                png = str(matches[0])
+            digest = record[1]["referenceDigest"] if str(png) == record[1]["png"] else item.get("referenceDigest")
+            if not digest:
+                raise ValueError("Review the new PNG before reassigning this screen.")
+            rows.append({**record[1], "png": png, "referenceDigest": digest})
+        return rows
+
     def start(self, spec, *, readiness_only=False):
         with self.lock:
             self._require_idle()
+            manual = spec.get("mode") == "compare-design" and spec.get("designNavigation") == "manual"
+            if manual:
+                if readiness_only:
+                    raise ValueError("Manual screens are verified when captured.")
+                rows = self._manual_rows(spec)
+                from osdiff.design import reference_id
+                scope = {key for row in rows for key in row["referenceScope"]}
+                scope.update(reference_id(row["png"]) for row in rows)
+                count = len(self.saved_captures(spec))
+                cfg = {**copy.deepcopy(self.config), "_manualCaptures": rows, "_manualScope": {
+                    "loaded": max(len(scope), max(row["loadedCount"] for row in rows)),
+                    "selected": len(rows), "captured": count, "excluded": count - len(rows)}}
+                cfg, args, identifiers = _build_design_job(spec, [], cfg, self.root,
+                                                         ["compare-design", "--platform", spec["platform"]])
+                self._begin(spec, "comparison", "Comparing saved screens…", self._execute,
+                            (cfg, args, None, identifiers))
+                return
             available = inventory(self.root)
             current_design = spec.get("mode") == "compare-design" and spec.get("designNavigation") == "current"
             if readiness_only:
@@ -596,6 +925,9 @@ class Dashboard:
                                   "canSkip": event["canSkip"]}
                         self._mapping_input = process.stdin
                         self.job["mappingInput"] = prompt
+                        timer = threading.Timer(600, self._expire_prompt, args=(prompt["id"],))
+                        timer.daemon = True
+                        timer.start()
                         self.job["log"].append("Mapping is waiting for input on the baseline device.")
                     continue
                 if args[0] == "map-screens" and line.startswith("Screen map ID: "):
@@ -618,6 +950,12 @@ class Dashboard:
                     self.job["log"].append(safe[:1200])
             return process.wait()
 
+    def _expire_prompt(self, key):
+        try:
+            self.respond_to_mapping({"promptId": key, "decision": "stop"})
+        except ValueError:
+            pass  # Already answered or closed.
+
     def respond_to_mapping(self, spec):
         with self.lock:
             prompt = self.job.get("mappingInput") if self.job else None
@@ -625,6 +963,8 @@ class Dashboard:
             if (not prompt or not self._mapping_input or spec.get("promptId") != prompt["id"]
                     or decision not in ("continue", "skip", "stop")):
                 raise ValueError("There is no matching mapping prompt to respond to.")
+            if decision == "skip" and not prompt.get("canSkip"):
+                raise ValueError("This step cannot be skipped.")
             try:
                 self._mapping_input.write(decision + "\n")
                 self._mapping_input.flush()
@@ -736,8 +1076,7 @@ class Dashboard:
 
     def open_google_play(self, spec):
         with self.lock:
-            if self.job and self.job["status"] == "RUNNING":
-                raise ValueError("Open the store after the active comparison finishes.")
+            self._require_idle()
             device = _target(spec, "device", _android_devices())
             app = _app_id(spec, "appId", "the Google Play app")
             adb = devices.adb_path()
@@ -789,7 +1128,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "object-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+                         "img-src 'self' blob:; object-src 'none'; frame-ancestors 'self'; base-uri 'none'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -814,6 +1153,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"job": self.dashboard.snapshot(), "mapping": self.dashboard.map_status()})
         elif path == "/api/history":
             self._json(200, {"runs": _history(self.dashboard.root)})
+        elif path.startswith("/manual/"):
+            with self.dashboard.lock:
+                saved = self.dashboard.captures.get(path.removeprefix("/manual/"))
+            if saved and not Path(saved[1]["capture"]).is_symlink():
+                self._file(Path(saved[1]["capture"]))
+            else:
+                self._json(404, {"error": "Screen capture unavailable."})
         elif path.startswith("/maps/"):
             parts = path.split("/", 3)
             if len(parts) == 4 and _RUN_ID.fullmatch(parts[2]) and parts[2].endswith("-screen-map"):
@@ -871,8 +1217,41 @@ class Handler(BaseHTTPRequestHandler):
             spec = _read_json(self.rfile.read(length), None)
             if not isinstance(spec, dict):
                 raise ValueError("Invalid dashboard request.")
+            if self.path == "/api/manual-preview":
+                from osdiff import design
+                path = _path(self.dashboard.root, _required(spec, "png", "a Figma PNG"), ".png")
+                digest = _required(spec, "referenceDigest", "the selected reference")
+                self._send(200, "image/png", design.manual_preview(path, digest))
+                return
+            if self.path == "/api/manual-images":
+                from osdiff import design
+                source = Path(_required(spec, "source", "a Figma folder or PNG")).expanduser()
+                self._json(200, {"images": design.manual_images(self.dashboard.root / source)})
+                return
+            if self.path == "/api/prepare-screen":
+                self._json(200, self.dashboard.prepare_screen(spec))
+                return
+            if self.path == "/api/restore-screen":
+                self.dashboard.restore_screen(spec.get("preparation"))
+                self._json(200, {"ok": True})
+                return
+            if self.path == "/api/capture-screen":
+                self._json(200, self.dashboard.capture_screen(spec))
+                return
+            if self.path == "/api/saved-captures":
+                self._json(200, {"screens": self.dashboard.saved_captures(spec)})
+                return
             if self.path == "/api/choose-input":
-                self._json(200, {"paths": file_picker.choose_paths(spec.get("kind"), self.dashboard.root)})
+                self._json(200, choose_inputs(spec.get("kind"), self.dashboard.root))
+                return
+            if self.path == "/api/input-preview":
+                try:
+                    preview = input_preview(spec, self.dashboard.root)
+                except (ValueError, OSError) as exc:
+                    values = self.dashboard.config.get("crawler", {}).get("sensitiveValues", [])
+                    names = self.dashboard.config.get("appium", {}).get("sensitiveEnvNames", [])
+                    raise ValueError(redact_values(str(exc), [*values, *(os.getenv(name) for name in names)])[:500]) from exc
+                self._json(200, preview)
                 return
             if self.path == "/api/start":
                 self.dashboard.start(spec)
@@ -901,21 +1280,35 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(404, {"error": "Page not found."})
                 return
-        except (ValueError, OSError) as exc:
+        except ExpiredPreparation as exc:
+            self._json(409, {"error": str(exc), "code": "PREPARATION_EXPIRED"})
+            return
+        except (ValueError, OSError, SyntaxError) as exc:
             self._json(400, {"error": str(exc)})
             return
         self._json(202, {"ok": True})
 
 
-def serve(root, config, port, open_browser):
+def serve(root, config, port, open_browser, *, capture=None, device_lock=nullcontext):
     if not 0 <= port <= 65535:
         raise ValueError("Dashboard port must be between 0 and 65535.")
-    dashboard = Dashboard(root, config)
+    dashboard = Dashboard(root, config, capture=capture, device_lock=device_lock)
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        server.daemon_threads = False  # Let an in-flight capture restore the device on exit.
         server.dashboard = dashboard
         url = f"http://127.0.0.1:{server.server_address[1]}"
         print(f"Local: {url}", flush=True)
         if open_browser:
             webbrowser.open(url)
-        server.serve_forever()
+        import signal
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            with dashboard.lock:
+                if not dashboard.capturing:
+                    dashboard._finish_preparation()
     return 0

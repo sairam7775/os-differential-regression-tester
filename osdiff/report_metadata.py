@@ -62,7 +62,7 @@ def binary_details(platform, app_path):
     """Read the supplied virtual test artifact when the appropriate SDK tools are installed."""
     if platform == "ios":
         return _bundle_on_disk(app_path)
-    aapt = devices.android_build_tool("aapt")
+    aapt = devices.android_build_tool("aapt") or devices.android_build_tool("aapt2")
     if not aapt:
         return {}
     output = _run_optional([aapt, "dump", "badging", str(app_path)])
@@ -119,7 +119,13 @@ def installed_details(driver, server, platform, device_id, app_ids):
     device = {}
     try:
         info = driver.execute_script("mobile: deviceInfo", {}) or {}
-        model = info.get("productType") or info.get("model")
+        info = market.ios_info(info)
+        model = info.get("productType") or info.get("ProductType") or info.get("model")
+        for key, value in (("buildFingerprint", info.get("BuildVersion") or info.get("buildVersion")),
+                           ("osVersion", info.get("ProductVersion") or info.get("productVersion")),
+                           ("locale", info.get("locale"))):
+            if value:
+                device[key] = value
         if model:
             device["model"] = model
     except Exception:

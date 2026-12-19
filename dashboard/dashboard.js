@@ -52,15 +52,81 @@ function initialiseDashboard() {
       body: JSON.stringify(data),
     };
     const response = await fetch(path, options);
+    if (response.ok && response.headers.get("Content-Type") === "image/png") return response.blob();
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "The local service returned an error.");
+    if (!response.ok) {
+      const error = new Error(result.error || "The local service returned an error.");
+      error.code = result.code;
+      throw error;
+    }
     return result;
   }
 
-  function showError(message = "") {
+  const errorDialog = byId("error-dialog");
+  let errorFocus = "";
+  let attemptedTarget = false;
+  let attemptedInputs = false;
+  let lastFailedJob;
+  try {
+    lastFailedJob = sessionStorage.getItem("uiReview.lastFailedJob");
+  } catch { /* Keep duplicate suppression in memory when storage is disabled. */ }
+
+  function rememberFailure(id) {
+    lastFailedJob = id;
+    try {
+      sessionStorage.setItem("uiReview.lastFailedJob", id);
+    } catch { /* Storage may be disabled. */ }
+  }
+
+  function showError(message = "", { field = "", popup = true } = {}) {
     const error = byId("form-error");
     error.textContent = message;
     error.hidden = !message;
+    if (!message || !popup || document.querySelector("dialog[open]:not(#error-dialog)")) return;
+    errorFocus = field;
+    setText("error-message", message);
+    if (!errorDialog.open) errorDialog.showModal();
+  }
+
+  errorDialog.addEventListener("close", () => {
+    const field = byId(errorFocus);
+    if (field?.getClientRects().length && !field.disabled) field.focus();
+  });
+
+  function showValidation(issue, step) {
+    if (step === 2) attemptedTarget = true;
+    else attemptedInputs = true;
+    if (stage !== step) setStage(step);
+    updateButtons();
+    showError(issue.message, { field: issue.field });
+    if (issue.field && byId(issue.field)?.getClientRects().length) {
+      byId("form-error").hidden = true;
+    }
+  }
+
+  function renderFieldError(id, issue, fallback) {
+    const error = byId(id);
+    const previous = byId(error.dataset.field);
+    const field = issue?.field ? byId(issue.field) : null;
+    if (previous && previous !== field) {
+      previous.removeAttribute("aria-invalid");
+      const descriptions = (previous.getAttribute("aria-describedby") || "").split(" ").filter(value => value && value !== id);
+      if (descriptions.length) previous.setAttribute("aria-describedby", descriptions.join(" "));
+      else previous.removeAttribute("aria-describedby");
+    }
+    if (field) {
+      field.setAttribute("aria-invalid", "true");
+      const descriptions = new Set((field.getAttribute("aria-describedby") || "").split(" ").filter(Boolean));
+      descriptions.add(id);
+      field.setAttribute("aria-describedby", [...descriptions].join(" "));
+    }
+    const container = field?.closest(".field") || field?.closest("label.checkbox")?.parentElement;
+    const anchor = byId(fallback);
+    if (container && error.parentElement !== container) container.append(error);
+    if (!container && error.previousElementSibling !== anchor) anchor.after(error);
+    error.dataset.field = field?.id || "";
+    error.hidden = !issue;
+    setText(id, issue?.message || "");
   }
 
   function mode() {
@@ -72,6 +138,166 @@ function initialiseDashboard() {
     return byId("scenario-source").querySelector("input:checked").value;
   }
 
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    use.setAttribute("href", "dashboard/icons.svg#" + name);
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("icon");
+    svg.append(use);
+    return svg;
+  }
+
+  function caption(button, image, text) {
+    if (button.textContent !== text || !button.querySelector("svg")) {
+      button.replaceChildren(icon(image), document.createTextNode(text));
+    }
+  }
+
+  for (const card of document.querySelectorAll(".mode")) card.prepend(icon(card.dataset.icon));
+  for (const [name, selector] of Object.entries({
+    history: "#saved-results, #manual-restore", folder: "#browse-folder", file: "#browse-scenarios",
+    download: ".input-heading a[download], .result-links a[download]", open: "#result-html, #result-pdf",
+    check: "#check-readiness, #check-setup, #approve-map-only", sound: "#mapping-sound-test",
+    map: "#load-design-screens", design: "#manual-load", refresh: "#recheck, #manual-prepare",
+    back: ".wizard-panel .secondary[data-go-step]",
+  })) {
+    for (const target of document.querySelectorAll(selector)) target.prepend(icon(name));
+  }
+  for (const next of document.querySelectorAll(".primary[data-go-step], #choose-scenario, #review-run")) {
+    next.append(icon("next"));
+  }
+
+  const launchFile = "scenarios/examples/launch_screen.json";
+  function selectedProcedures() {
+    if (scenarioSource() === "launch") return [launchFile];
+    if (scenarioSource() !== "file" || (mode() === "compare-design" && byId("design-navigation").value !== "procedure")) return [];
+    return scenarioFiles();
+  }
+
+  function chooseFolderFiles({ folder, paths, pngs }) {
+    const panel = byId("folder-dialog");
+    const list = byId("folder-files");
+    const all = byId("folder-all");
+    const include = byId("folder-png");
+    const apply = byId("folder-apply");
+    setText("folder-name", folder);
+    list.replaceChildren();
+    const selected = new Set(scenarioFiles());
+    const boxes = paths.map(path => {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = path;
+      box.checked = selected.has(path) || paths.length === 1;
+      box.disabled = selected.has(path);
+      label.append(box, document.createTextNode(path.split(/[\\/]/).pop() + (box.disabled ? " · Already added" : "")));
+      list.append(label);
+      return box;
+    });
+    const canInclude = mode() === "compare-design" && pngs > 0;
+    byId("folder-png-option").hidden = !canInclude;
+    include.checked = false;
+    setText("folder-png-label", pngs === 1 ? "Use the Figma PNG in this folder" :
+      "Use all " + pngs + " Figma PNGs in this folder");
+    function refresh() {
+      const count = boxes.filter(box => box.checked).length;
+      all.indeterminate = count > 0 && count < boxes.length;
+      all.checked = count === boxes.length;
+      all.disabled = boxes.every(box => box.disabled);
+      const added = boxes.filter(box => box.checked && !box.disabled).length;
+      apply.textContent = added ? "Add " + added + (added === 1 ? " file" : " files") : "Apply selection";
+      apply.disabled = !count || (!added && !include.checked);
+    }
+    list.onchange = include.onchange = refresh;
+    all.onchange = () => {
+      for (const box of boxes) if (!box.disabled) box.checked = all.checked;
+      refresh();
+    };
+    apply.onclick = () => {
+      if (canInclude && include.checked) byId("design-folder").value = folder;
+      selectFiles([...selected, ...boxes.filter(box => box.checked).map(box => box.value)]);
+      panel.close();
+    };
+    byId("folder-cancel").onclick = () => panel.close();
+    refresh();
+    panel.showModal();
+  }
+
+  let previewKey = "";
+  let previewTimer;
+  let previewSequence = 0;
+  let previewProblem = "";
+
+  function schedulePreview() {
+    const paths = selectedProcedures();
+    const active = (stage === 3 || stage === 4) && token && scenarioSource() === "file" && paths.length;
+    const design = mode() === "compare-design";
+    const spec = { mode: mode(), platform: platformField.value, scenarios: paths };
+    if (active) {
+      if (design) Object.assign(spec, designSelection());
+      try { resolveAppNames(spec, true); } catch { /* Target errors are shown separately. */ }
+    }
+    const key = active ? JSON.stringify(spec) : "";
+    if (key === previewKey) return;
+    previewKey = key;
+    clearTimeout(previewTimer);
+    const sequence = ++previewSequence;
+    const status = byId("input-preview");
+    const issues = byId("preview-issues");
+    issues.hidden = true;
+    issues.replaceChildren();
+    for (const info of document.querySelectorAll(".file-checks")) info.replaceChildren();
+    previewProblem = "";
+    if (!key) {
+      status.dataset.state = "";
+      return;
+    }
+    status.dataset.state = "pending";
+    status.textContent = previewProblem = "Checking your files…";
+    previewTimer = setTimeout(async () => {
+      try {
+        const result = await request("/api/input-preview", spec);
+        if (sequence !== previewSequence) return;
+        let total = 0, matched = 0;
+        result.files.forEach(({ steps, checks }, index) => {
+          total += checks.length;
+          matched += checks.filter(item => item.png).length;
+          const container = byId("selected-files").children[index].querySelector(".file-checks");
+          const description = document.createElement("summary");
+          description.textContent = steps + (steps === 1 ? " step" : " steps") + " · " +
+            checks.length + (checks.length === 1 ? " checkpoint" : " checkpoints");
+          const list = document.createElement("ol");
+          for (const item of checks) {
+            const line = document.createElement("li");
+            line.textContent = item.id + (design ? " → " + (item.png || "No PNG assigned") : "");
+            list.append(line);
+          }
+          container.replaceChildren(description, list);
+          container.open = design && checks.length <= 5 && result.files.length <= 3;
+        });
+        for (const [name, reason] of result.issues) {
+          const item = document.createElement("li");
+          item.textContent = name + " — " + reason;
+          issues.append(item);
+        }
+        issues.hidden = !result.issues.length;
+        const warning = result.issues.length || (design && matched < total);
+        status.dataset.state = warning ? "warning" : "ok";
+        status.textContent = total + (total === 1 ? " checkpoint" : " checkpoints") +
+          (design ? " · " + matched + (matched === 1 ? " PNG match" : " PNG matches") : " found") +
+          (result.issues.length ? " · " + result.issues.length +
+            (result.issues.length === 1 ? " PNG needs review" : " PNGs need review") : "");
+        previewProblem = "";
+      } catch (error) {
+        if (sequence !== previewSequence) return;
+        status.dataset.state = "error";
+        status.textContent = previewProblem = error.message;
+      }
+      updateButtons();
+    }, 250);
+  }
+
   function scenarioFiles() {
     const lines = byId("scenarios").value.split(/\r?\n/).map(line =>
       line.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1").replace(/^\.\//, "")
@@ -80,6 +306,7 @@ function initialiseDashboard() {
   }
 
   function renderFiles() {
+    previewKey = null;
     const paths = scenarioFiles();
     const selected = byId("selected-files");
     selected.replaceChildren();
@@ -99,7 +326,9 @@ function initialiseDashboard() {
         location.textContent = "Unsupported file type. Choose .xlsx or .json.";
         location.className = "invalid-file";
       }
-      info.append(name, location);
+      const checks = document.createElement("details");
+      checks.className = "file-checks";
+      info.append(name, location, checks);
       if (paths.length > 1) {
         for (const direction of [-1, 1]) {
           const move = document.createElement("button");
@@ -167,14 +396,17 @@ function initialiseDashboard() {
   async function chooseInput(button, kind, input) {
     if (choosingInput || !token) return;
     choosingInput = true;
-    const caption = button.textContent;
+    const original = [...button.childNodes];
     updateButtons();
     button.textContent = "Choosing…";
     showError();
     try {
-      const { paths } = await request("/api/choose-input", { kind });
+      const result = await request("/api/choose-input", { kind });
+      const { paths } = result;
       if (!paths.length) return;
-      if (kind === "scenarios") {
+      if (kind === "scenario-folder") {
+        chooseFolderFiles(result);
+      } else if (kind === "scenarios") {
         selectFiles([...scenarioFiles(), ...paths]);
       } else if (input.isConnected) {
         input.value = paths[0];
@@ -184,7 +416,7 @@ function initialiseDashboard() {
       showError(error.message);
     } finally {
       choosingInput = false;
-      button.textContent = caption;
+      button.replaceChildren(...original);
       updateButtons();
     }
   }
@@ -195,17 +427,405 @@ function initialiseDashboard() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = kind === "folder" ? "Browse folder…" : "Browse…";
+    caption(button, kind === "folder" ? "folder" : "file", kind === "folder" ? "Browse folder…" : "Browse…");
     button.setAttribute("aria-label", "Browse for " + input.labels[0].textContent);
     button.addEventListener("click", () => chooseInput(button, kind, input));
     input.replaceWith(group);
     group.append(input, button);
   }
 
+  const manualScreens = [];
+  let prepared = null;
+  let preparationTimeout;
+  let retaking = null;
+
+  const designPicker = byId("manual-reference");
+  let loadedDesigns = [];
+  let activeReference = null;
+  let previouslyPrepared = false;
+  let manualRead = 0;
+  let scanTimer;
+  let previewUrl = "";
+
+  function isCaptured(design) {
+    return manualScreens.some(row => row.png === design.png && row.referenceDigest === design.referenceDigest &&
+      row.size[0] === design.size[0] && row.size[1] === design.size[1]);
+  }
+
+  function refreshProgress() {
+    const total = loadedDesigns.length;
+    byId("design-progress").hidden = !total;
+    const index = loadedDesigns.indexOf(activeReference);
+    const done = loadedDesigns.map(isCaptured);
+    const count = done.filter(Boolean).length;
+    const remaining = total - count;
+    const next = byId("manual-next");
+    const pending = done.findIndex((saved, i) => !saved && i > index);
+    const nextIndex = pending >= 0 ? pending : done.indexOf(false);
+    next.hidden = nextIndex < 0 || nextIndex === index;
+    next.dataset.index = nextIndex;
+    loadedDesigns.forEach((design, i) => {
+      const label = (i + 1) + ". " + design.name + " · " + design.size.join(" × ") + (done[i] ? " · Captured" : "");
+      if (designPicker.options[i].text !== label) designPicker.options[i].text = label;
+    });
+    if (total) {
+      setText("design-progress-count", count + " of " + total + " Figma " + (total === 1 ? "design" : "designs") + " captured");
+      setText("design-progress-left", remaining ? remaining + " remaining" : "All designs captured");
+      byId("design-progress").dataset.complete = remaining === 0;
+      byId("design-progress-bar").max = total;
+      byId("design-progress-bar").value = count;
+    }
+    if (activeReference) {
+      const captured = isCaptured(activeReference);
+      setText("figma-position", index < 0 ? "Figma reference" : "Figma design " + (index + 1) + " of " + total);
+      setText("figma-state", retaking ? "Retaking" : captured ? "Captured" : "To capture");
+      byId("figma-state").dataset.done = captured;
+      setText("figma-filename", activeReference.png.split(/[\\/]/).pop());
+    }
+  }
+
+  function clearPreview() {
+    const image = byId("figma-preview");
+    image.hidden = true;
+    image.removeAttribute("src");
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = "";
+    byId("figma-panel").hidden = true;
+    activeReference = null;
+  }
+
+  async function previewDesign(design, sequence) {
+    clearPreview();
+    activeReference = design;
+    byId("figma-panel").hidden = false;
+    setText("figma-preview-status", "Loading preview…");
+    refreshProgress();
+    try {
+      const blob = await request("/api/manual-preview", { png: design.png, referenceDigest: design.referenceDigest });
+      if (sequence !== manualRead) return;
+      const image = byId("figma-preview");
+      image.alt = "Figma reference for " + design.name;
+      previewUrl = URL.createObjectURL(blob);
+      image.src = previewUrl;
+      await image.decode();
+      if (sequence !== manualRead) return;
+      setText("figma-preview-status", "");
+      image.hidden = false;
+    } catch (error) {
+      if (sequence !== manualRead) return;
+      setText("figma-preview-status", "Preview unavailable. Reload the designs.");
+      throw error;
+    }
+  }
+
+  async function loadDesigns(source, sequence) {
+    byId("manual-preparation").classList.remove("error-text");
+    setText("manual-preparation", "Reading Figma PNGs…");
+    const { images } = await request("/api/manual-images", { source });
+    if (sequence !== manualRead) return;
+    loadedDesigns = images;
+    designPicker.replaceChildren(...images.map(image => new Option(image.name, image.png)));
+    const first = images.findIndex(image => !isCaptured(image));
+    designPicker.selectedIndex = Math.max(0, first);
+    await previewDesign(images[designPicker.selectedIndex], sequence);
+  }
+
+  async function restoreDevice() {
+    if (!prepared) return;
+    const id = prepared.id;
+    try {
+      await request("/api/restore-screen", { preparation: id });
+    } catch (error) {
+      if (error.code !== "PREPARATION_EXPIRED") throw error;
+    }
+    if (prepared?.id === id) {
+      clearTimeout(preparationTimeout);
+      prepared = null;
+      setText("manual-preparation", "Preparation ended. Select a design or use Prepare again.");
+      updateButtons();
+    }
+  }
+
+  async function prepareDevice(previous = null, scan = false) {
+    if (submitting || running || choosingInput) return;
+    submitting = true;
+    updateButtons();
+    showError();
+    clearTimeout(scanTimer);
+    const sequence = ++manualRead;
+    setText("manual-status", "");
+    byId("manual-preparation").classList.remove("error-text");
+    try {
+      await restoreDevice();
+      const target = manualTarget();
+      checkManualTarget(target);
+      const priorReference = activeReference;
+      retaking = null;
+      if (previous && !previous.png) throw new Error("Choose a reference PNG before retaking.");
+      if (scan) {
+        await loadDesigns(byId("manual-folder").value.trim(), sequence);
+      } else if (previous) {
+        // A retake replaces one capture, not the operator's loaded folder.
+        const { images: [reference] } = await request("/api/manual-images", { source: previous.png });
+        const index = loadedDesigns.findIndex(image => image.png === reference.png);
+        if (index >= 0) loadedDesigns[index] = reference;
+        designPicker.selectedIndex = index;
+        await previewDesign(reference, sequence);
+      } else {
+        const design = loadedDesigns[designPicker.selectedIndex];
+        if (!design) throw new Error("Load a Figma PNG or folder first.");
+        await previewDesign(design, sequence);
+      }
+      if (sequence !== manualRead || stage !== 3 || byId("design-navigation").value !== "manual") return;
+      if (previous || !byId("manual-name").value.trim() || activeReference !== priorReference) {
+        byId("manual-name").value = previous?.name || activeReference.name;
+      }
+      const manualDensity = target.platform === "android" ? byId("manual-density").value || null : null;
+      setText("manual-preparation", "Preparing the device…");
+      const references = loadedDesigns.includes(activeReference) ? loadedDesigns : [activeReference];
+      prepared = await request("/api/prepare-screen", { ...target, manualPng: activeReference.png, manualDensity,
+        referenceDigest: activeReference.referenceDigest,
+        referenceScope: references.map(image => image.referenceDigest),
+        referenceIds: references.map(image => image.referenceId) });
+      retaking = previous;
+      refreshProgress();
+      previouslyPrepared = true;
+      const display = prepared.display;
+      const settings = display.applied ? display.applied.density + " dpi (" + display.source + ")" :
+        "iOS retains its native size. Capture must match the export.";
+      setText("manual-preparation", "Ready · " + prepared.size.join(" × ") + " px · " + settings +
+        " · Open the target page now. Preparation expires in 5 minutes.");
+      preparationTimeout = setTimeout(() => restoreDevice().catch(e => showError(e.message)), 300000);
+      if (stage !== 3 || byId("design-navigation").value !== "manual") await restoreDevice();
+    } catch (error) {
+      if (!prepared) {
+        refreshProgress();
+        setText("manual-preparation", "Preparation incomplete.");
+      }
+      showError(error.message);
+    } finally {
+      submitting = false;
+      updateButtons();
+    }
+  }
+
+  byId("manual-load").onclick = () => prepareDevice(null, !activeReference);
+  byId("manual-reload").onclick = () => byId("manual-folder").dispatchEvent(new Event("input", { bubbles: true }));
+  designPicker.onchange = () => prepareDevice();
+  byId("manual-next").onclick = event => {
+    designPicker.selectedIndex = Number(event.currentTarget.dataset.index);
+    prepareDevice();
+  };
+  byId("manual-prepare").onclick = () => prepareDevice(retaking);
+  byId("manual-restore").onclick = () => restoreDevice().catch(e => showError(e.message));
+  byId("manual-folder").oninput = () => {
+    const sequence = ++manualRead;
+    clearTimeout(scanTimer);
+    clearPreview();
+    loadedDesigns = [];
+    previouslyPrepared = false;
+    designPicker.replaceChildren();
+    retaking = null;
+    refreshProgress();
+    setText("manual-status", "");
+    byId("manual-preparation").classList.remove("error-text");
+    byId("manual-name").value = "";
+    restoreDevice().catch(e => showError(e.message));
+    const source = byId("manual-folder").value.trim();
+    if (!source) return setText("manual-preparation", "Choose a folder or a PNG.");
+    // Inspect local files only. Device settings change on explicit preparation.
+    scanTimer = setTimeout(async () => {
+      try {
+        await loadDesigns(source, sequence);
+        if (sequence === manualRead) setText("manual-preparation", "Check the preview, then prepare the device.");
+      } catch (error) {
+        if (sequence === manualRead) {
+          byId("manual-preparation").classList.add("error-text");
+          setText("manual-preparation", error.message);
+        }
+      } finally {
+        if (sequence === manualRead) updateButtons();
+      }
+    }, 300);
+  };
+  byId("manual-density").oninput = () => restoreDevice().catch(e => showError(e.message));
+  window.addEventListener("pagehide", () => {
+    if (prepared) fetch("/api/restore-screen", {method: "POST", keepalive: true,
+      headers: {"Content-Type": "application/json", "X-OSDiff-Token": token},
+      body: JSON.stringify({preparation: prepared.id})}).catch(() => {});
+  });
+
+
+
+  function manualTarget() {
+    const target = { ...formValues(), platform: platformField.value, mode: mode() };
+    resolveAppNames(target, true);
+    return target;
+  }
+
+  function checkManualTarget(target) {
+    if (manualScreens.some(row => row.device !== target.device || row.platform !== target.platform ||
+        row.baselineAppId !== target.baselineAppId)) {
+      throw new Error("Return to the device and app used for these captures or remove them to start a new batch.");
+    }
+  }
+
+  function manualRow(target, saved) {
+    return { ...target, ...saved, originalPng: saved.png, originalDigest: saved.referenceDigest };
+  }
+
+  function renderManual() {
+    refreshProgress();
+    byId("manual-saved").open = false;
+    const list = byId("manual-list");
+    list.replaceChildren();
+    const count = manualScreens.length;
+    setText("manual-count", count ? count + (count === 1 ? " captured screen" : " captured screens") : "No screens captured yet");
+    for (const row of manualScreens) {
+      const card = document.createElement("div");
+      card.className = "manual-row";
+      const preview = document.createElement("a");
+      preview.href = "/manual/" + row.id;
+      preview.target = "_blank";
+      preview.rel = "noopener";
+      const image = document.createElement("img");
+      image.src = preview.href;
+      image.alt = "View " + row.name;
+      preview.append(image);
+      const field = document.createElement("div");
+      field.className = "field";
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.id = "png-" + row.id;
+      label.htmlFor = input.id;
+      label.textContent = row.name + " · " + row.size.join(" × ") + " px";
+      input.value = row.png;
+      input.placeholder = row.name + ".png from folder, or choose a PNG";
+      input.addEventListener("input", async () => {
+        const source = input.value.trim();
+        row.png = source;
+        row.referenceDigest = null;
+        refreshProgress();
+        updateButtons();
+        if (!source.toLowerCase().endsWith(".png")) return;
+        try {
+          const { images } = await request("/api/manual-images", { source });
+          if (row.png === source && images.length === 1) {
+            if (images[0].png === row.originalPng && images[0].referenceDigest !== row.originalDigest) {
+              showError("The reference changed. Use Retake to capture this design again.");
+              return;
+            }
+            row.png = images[0].png;
+            row.referenceDigest = images[0].referenceDigest;
+            refreshProgress();
+            updateButtons();
+          }
+        } catch (error) { if (row.png === source) showError(error.message); }
+      });
+      field.append(label, input);
+      const actions = document.createElement("div");
+      actions.className = "manual-actions";
+      const download = document.createElement("a");
+      download.href = preview.href;
+      download.download = row.name + ".png";
+      download.textContent = "Save PNG";
+      actions.append(download);
+      for (const [title, callback] of [
+        ["Retake", () => prepareDevice(row)],
+        ["Remove", () => {
+          if (retaking === row) retaking = null;
+          manualScreens.splice(manualScreens.indexOf(row), 1);
+          renderManual();
+          setText("manual-status", "Removed " + row.name + " from this batch.");
+          showError();
+          updateButtons();
+        }],
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary";
+        button.textContent = title;
+        button.addEventListener("click", callback);
+        actions.append(button);
+      }
+      card.append(preview, field, actions);
+      list.append(card);
+      addBrowseButton(input, "png");
+    }
+  }
+
+  byId("manual-saved").addEventListener("toggle", async event => {
+    if (!event.currentTarget.open) return;
+    const previous = byId("manual-previous");
+    previous.textContent = "Loading…";
+    try {
+      const target = manualTarget();
+      checkManualTarget(target);
+      const { screens } = await request("/api/saved-captures", target);
+      previous.replaceChildren();
+      for (const screen of screens) {
+        if (manualScreens.some(row => row.name.normalize().toLowerCase() === screen.name.normalize().toLowerCase())) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary";
+        button.textContent = screen.name + " · " + new Date(screen.capturedAt).toLocaleString();
+        button.addEventListener("click", () => {
+          if (submitting || running || manualScreens.length >= 50) return;
+          manualScreens.push(manualRow(target, screen));
+          renderManual();
+          showError();
+          updateButtons();
+        });
+        previous.append(button);
+      }
+      if (!previous.childElementCount) previous.textContent = "No other saved screens for this app and device.";
+    } catch (error) {
+      previous.textContent = error.message;
+    }
+  });
+
+  async function captureManual() {
+    if (!prepared) return showError("Prepare a design before capturing.");
+    const previous = retaking;
+    if (submitting || running || choosingInput || !token) return;
+    const name = previous ? previous.name : byId("manual-name").value.trim();
+    if (!name) return showError("Enter the open screen’s name.");
+    if (!previous && manualScreens.some(row => row.name.normalize().toLowerCase() === name.normalize().toLowerCase())) {
+      return showError("That name is already in the batch. Use Retake or enter a unique name.");
+    }
+    if (!previous && manualScreens.length >= 50) return showError("This batch already has 50 screens.");
+    submitting = true;
+    updateButtons();
+    showError();
+    try {
+      const target = manualTarget();
+      checkManualTarget(target);
+      setText("figma-state", "Capturing…");
+      setText("manual-status", "Capturing " + name + "… Keep the screen still.");
+      const saved = await request("/api/capture-screen", { ...target, name, preparation: prepared.id });
+      const row = manualRow(target, saved);
+      if (previous) manualScreens[manualScreens.indexOf(previous)] = row;
+      else manualScreens.push(row);
+      retaking = null;
+      byId("manual-name").value = "";
+      renderManual();
+      setText("manual-status", "Saved " + name + (byId("manual-next").hidden ?
+        ". Review the captured screens below." : ". Choose Next uncaptured design when ready."));
+    } catch (error) {
+      refreshProgress();
+      setText("manual-status", "Capture was not added. Resolve the issue, then choose Prepare again to retry this design.");
+      showError(error.message);
+    } finally {
+      try { await restoreDevice(); } catch (error) { showError(error.message); }
+      submitting = false;
+      updateButtons();
+    }
+  }
+
   function designSelection() {
     const navigation = byId("design-navigation").value;
     const spec = { designNavigation: navigation };
-    if (platformField.value === "android" && navigation !== "current" && byId("design-match-viewport").checked) {
+    if (platformField.value === "android" && !["current", "manual"].includes(navigation) && byId("design-match-viewport").checked) {
       spec.designViewport = "match";
       const density = byId("design-density").value;
       if (density) spec.designDensity = density;
@@ -220,7 +840,11 @@ function initialiseDashboard() {
       spec.designBudget = Number(byId("design-budget").value) / 100;
       spec.designIgnoreTop = Number(byId("design-ignore-top").value);
       spec.designIgnoreBottom = Number(byId("design-ignore-bottom").value);
-      if (navigation === "screen") {
+      if (navigation === "manual") {
+        delete spec.designPng;
+        spec.manualFolder = "";
+        spec.manualScreens = manualScreens.map(({ id, png, referenceDigest }) => ({ id, png, referenceDigest }));
+      } else if (navigation === "screen") {
         [spec.designMap, spec.designScreenName] = byId("design-screen").value.split(":");
       } else {
         spec.designScreenName = byId("design-current-name").value.trim();
@@ -233,6 +857,7 @@ function initialiseDashboard() {
     const requestId = ++designScreenRequest;
     const picker = byId("design-screen");
     const status = byId("design-screen-status");
+    status.classList.remove("error-text");
     const selection = picker.value;
     const platform = platformField.value;
     options(picker, [], "Loading approved screens…");
@@ -250,7 +875,9 @@ function initialiseDashboard() {
     } catch (error) {
       if (requestId !== designScreenRequest) return;
       options(picker, [], "Approved screens unavailable");
+      status.classList.add("error-text");
       status.textContent = error.message;
+      showError(error.message, { field: "design-screen" });
     } finally {
       updateButtons();
     }
@@ -262,6 +889,7 @@ function initialiseDashboard() {
   }
 
   function setStage(step, focus = true) {
+    if (step !== 3 && prepared) restoreDevice().catch(e => showError(e.message));
     stage = step;
     if (step < 5) furthestStage = Math.max(step, furthestStage);
     for (const panel of document.querySelectorAll("[data-step-panel]")) {
@@ -369,12 +997,14 @@ function initialiseDashboard() {
       const named = catalog.filter(app => app.name.toLowerCase() === value.toLowerCase());
       if (selected || named.length === 1) {
         spec[input.name] = (selected || named[0]).id;
-      } else if (named.length > 1) {
-        throw new Error("More than one installed app has that name. Choose the entry with the intended app ID.");
-      } else if (idPattern.test(value)) {
+      } else if (named.length <= 1 && idPattern.test(value)) {
         spec[input.name] = value;
       } else {
-        throw new Error("Choose an installed app from the list or enter its package or bundle ID.");
+        const error = new Error(named.length > 1 ?
+          "More than one installed app has that name. Choose the entry with the intended app ID." :
+          "Choose an installed app from the list or enter its package or bundle ID.");
+        error.field = input.id;
+        throw error;
       }
     }
   }
@@ -385,6 +1015,7 @@ function initialiseDashboard() {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.name = name;
+    input.id = "field-" + name;
     input.checked = !!checked;
     input.required = true;
     wrapper.append(input, document.createTextNode(label));
@@ -430,6 +1061,7 @@ function initialiseDashboard() {
     const testType = mode();
     currentFormKey = system + ":" + testType;
     const values = savedFields.get(currentFormKey) || {};
+    byId("form-hint").after(byId("target-error"));
     fields.replaceChildren();
     catalog = [];
     catalogRequest++;
@@ -512,6 +1144,7 @@ function initialiseDashboard() {
         hint += " Unlock the Android device and allow USB debugging, then refresh.";
       }
     }
+    for (const diagnostic of available?.diagnostics || []) hint += " " + diagnostic;
     start.dataset.ready = ready ? "yes" : "no";
     mapButton.dataset.ready = canMap ? "yes" : "no";
     byId("form-hint").textContent = hint;
@@ -520,45 +1153,57 @@ function initialiseDashboard() {
     updateButtons();
   }
 
+  function issue(message, field = "") { return { message, field }; }
+
+  function duplicatePhone() {
+    if (mode() !== "market-run") return false;
+    const { baselineDevice, candidateDevice } = formValues();
+    return !!baselineDevice && baselineDevice === candidateDevice;
+  }
+
   function targetError(baselineOnly, diagnose = false) {
-    if (!inventory) return "Wait for the local device list to load.";
-    if (!inventory[platformField.value]?.supported) return byId("form-hint").textContent;
+    return targetIssue(baselineOnly, diagnose)?.message || "";
+  }
+
+  function targetIssue(baselineOnly, diagnose = false) {
+    if (!inventory) return issue("Wait for the local device list to load.");
+    if (!inventory[platformField.value]?.supported) return issue(byId("form-hint").textContent);
     const testType = mode();
     const values = formValues();
     if (testType === "compare-design") {
-      if (!values.device) return "Select the device that has the app installed.";
-      if (!values.baselineAppId?.trim()) return "Choose the app under test.";
+      if (!values.device) return issue("Select the device that has the app installed.", "field-device");
+      if (!values.baselineAppId?.trim()) return issue("Choose the app under test.", "field-baselineAppId");
     } else if (testType === "compare-installed") {
-      if (!values.device) return "Select the device that has the apps installed.";
-      if (!values.baselineAppId?.trim()) return "Choose the baseline app.";
-      if (!baselineOnly && !diagnose && !values.candidateAppId?.trim()) return "Choose the candidate app.";
+      if (!values.device) return issue("Select the device that has the apps installed.", "field-device");
+      if (!values.baselineAppId?.trim()) return issue("Choose the baseline app.", "field-baselineAppId");
+      if (!baselineOnly && !diagnose && !values.candidateAppId?.trim()) return issue("Choose the candidate app.", "field-candidateAppId");
     } else if (testType === "market-run") {
-      if (!values.baselineDevice) return "Choose the baseline phone.";
-      if (!values.appId?.trim()) return "Choose the store app on the baseline phone.";
-      if (!baselineOnly && !values.candidateDevice) return "Choose the candidate phone.";
-      if (!baselineOnly && values.baselineDevice === values.candidateDevice) return "Choose two different phones.";
+      if (!values.baselineDevice) return issue("Choose the baseline phone.", "field-baselineDevice");
+      if (!baselineOnly && values.baselineDevice === values.candidateDevice) return issue("Baseline and candidate are set to the same phone. Select a different connected phone under Candidate phone and OS. If only one phone is listed, connect a second phone and select Refresh devices.", "field-candidateDevice");
+      if (!values.appId?.trim()) return issue("Choose the store app on the baseline phone.", "field-appId");
+      if (!baselineOnly && !values.candidateDevice) return issue("Choose the candidate phone.", "field-candidateDevice");
       if (!baselineOnly && platformField.value === "ios" && !values.appStoreConfirmed) {
-        return "Confirm the app came from the App Store on both phones.";
+        return issue("Confirm the app came from the App Store on both phones.", "field-appStoreConfirmed");
       }
     } else {
-      if (mapButton.dataset.ready !== "yes") return byId("form-hint").textContent;
-      if (!values.appPath?.trim()) return "Enter the path to the local app.";
-      if (!values.baselineOS) return "Choose the baseline OS version.";
-      if (!baselineOnly && !values.candidateOS) return "Choose the candidate OS version.";
+      if (mapButton.dataset.ready !== "yes") return issue(byId("form-hint").textContent);
+      if (!values.appPath?.trim()) return issue("Enter the path to the local app.", "field-appPath");
+      if (!values.baselineOS) return issue("Choose the baseline OS version.", "field-baselineOS");
+      if (!baselineOnly && !values.candidateOS) return issue("Choose the candidate OS version.", "field-candidateOS");
       const osLevel = version => platformField.value === "android" ? version?.split(".")[0] : version;
       if (!baselineOnly && (osLevel(values.baselineOS) === osLevel(values.candidateOS) || start.dataset.ready !== "yes")) {
-        return "Choose two different OS versions supported by the selected image or simulator model.";
+        return issue("Choose two different OS versions supported by the selected image or simulator model.", "field-candidateOS");
       }
     }
     try {
       resolveAppNames(values, baselineOnly);
     } catch (error) {
-      return error.message;
+      return issue(error.message, error.field);
     }
     if (!baselineOnly && testType === "compare-installed" && values.baselineAppId === values.candidateAppId) {
-      return "Choose two different installed apps.";
+      return issue("Choose two different installed apps.", "field-candidateAppId");
     }
-    return "";
+    return null;
   }
 
   function baselineKey(spec) {
@@ -567,44 +1212,52 @@ function initialiseDashboard() {
     return JSON.stringify([spec.mode, spec.platform, ...keys.map(key => String(spec[key] || "").trim())]);
   }
 
-  function scenarioError() {
+  function scenarioIssue() {
     const usesFiles = scenarioSource() === "file" &&
       (mode() !== "compare-design" || byId("design-navigation").value === "procedure");
     if (usesFiles && scenarioFiles().some(path => !/\.(xlsx|json)$/i.test(path))) {
-      return "Choose Excel (.xlsx) or JSON (.json) files. Remove any other file types.";
+      return issue("Choose Excel (.xlsx) or JSON (.json) files. Remove any other file types.");
     }
     if (mode() === "compare-design") {
       const spec = designSelection();
-      if (spec.designDensity && !byId("design-density").validity.valid) return "Enter a density from 72 to 1000 dpi.";
+      if (spec.designDensity && !byId("design-density").validity.valid) return issue("Enter a density from 72 to 1000 dpi.", "design-density");
       if (spec.designNavigation === "procedure") {
-        if (!scenarioFiles().length) return "Add at least one JSON or Excel procedure.";
+        if (!scenarioFiles().length) return issue("Add at least one JSON or Excel procedure.");
         if (!spec.designFolder && !spec.designManifest && !scenarioFiles().some(path => /\.xlsx$/i.test(path))) {
-          return "Enter a Figma PNG folder or manifest, or add an Excel procedure with PNG references.";
+          return issue("Enter a Figma PNG folder or manifest, or add an Excel procedure with PNG references.", "design-folder");
         }
       } else {
-        if (!spec.designScreenName) return "Choose or name the target screen.";
-        if (!spec.designPng || !spec.designRevision) return "Enter the reference PNG path and design revision.";
+        if (spec.designNavigation === "manual") {
+          if (!manualScreens.length) return issue("Capture at least one screen.", "manual-folder");
+          try { checkManualTarget(manualTarget()); } catch (error) { return issue(error.message, error.field); }
+          if (!spec.manualFolder && manualScreens.some(row => !row.png || !row.referenceDigest)) return issue("Choose a folder or a PNG for every captured screen.");
+        } else {
+          if (!spec.designScreenName) return issue("Choose or name the target screen.", spec.designNavigation === "screen" ? "design-screen" : "design-current-name");
+          if (!spec.designPng) return issue("Enter the reference PNG path.", "design-png");
+        }
+        if (!spec.designRevision) return issue("Enter the design revision.", "design-revision");
         if (!byId("design-budget").value || !byId("design-budget").validity.valid) {
-          return "Enter a changed-pixel limit from 0 to 10%.";
+          return issue("Enter a changed-pixel limit from 0 to 10%.", "design-budget");
         }
         if (!byId("design-ignore-top").validity.valid || !byId("design-ignore-bottom").validity.valid) {
-          return "Enter whole pixels for the ignored edges.";
+          return issue("Enter a valid whole-pixel value for the ignored edge.", !byId("design-ignore-top").validity.valid ? "design-ignore-top" : "design-ignore-bottom");
         }
-        return "";
+        return null;
       }
     }
-    if (scenarioSource() === "file") return scenarioFiles().length ? "" : "Add at least one scenario file.";
-    if (!review?.canApprove || !mapDocument) return "Map the baseline app and review its draft first.";
+    if (scenarioSource() === "launch") return null;
+    if (scenarioSource() === "file") return scenarioFiles().length ? (previewProblem ? issue(previewProblem) : null) : issue("Add at least one scenario file.");
+    if (!review?.canApprove || !mapDocument) return issue("Map the baseline app and review its draft first.");
     if (mapBinding?.id === review.id) {
       const values = { ...formValues(), mode: mode(), platform: platformField.value };
       try {
         resolveAppNames(values, true);
       } catch (error) {
-        return error.message;
+        return issue(error.message, error.field);
       }
-      if (baselineKey(values) !== mapBinding.key) return "The baseline changed. Map it again or restore the original selection.";
+      if (baselineKey(values) !== mapBinding.key) return issue("The baseline changed. Map it again or restore the original selection.");
     }
-    return "";
+    return null;
   }
 
   function renderSelection() {
@@ -618,11 +1271,13 @@ function initialiseDashboard() {
     const design = mode() === "compare-design" ? designSelection() : null;
     const designScreen = design?.designNavigation === "screen" ?
       byId("design-screen").selectedOptions[0]?.textContent : design?.designScreenName;
+    const manual = design?.designNavigation === "manual";
     const pairs = design ? [["Device", chosen("device")], ["App under test", values.baselineAppId],
       ...(design.designFolder ? [["Figma PNG folder", design.designFolder]] : []),
-      ...(design.designManifest ? [["Design manifest", design.designManifest]] : design.designPng ?
+      ...(manual ? [["Design revision", design.designRevision], ["PNG folder", design.manualFolder || "Individual files"],
+        ...manualScreens.map(row => [row.name, row.png || row.name + ".png"])] : design.designManifest ? [["Design manifest", design.designManifest]] : design.designPng ?
         [["Reference PNG", design.designPng]] : design.designFolder ? [] : [["Design references", "Excel checkpoint rows"]]),
-      ["Viewport", design.designViewport === "match" ?
+      ["Viewport", manual ? "Saved capture sizes" : design.designViewport === "match" ?
         (design.designDensity ? "Match Figma at " + design.designDensity + " dpi" : "Match Figma, keeping device density") : "Current device viewport"]]
       : mode() === "compare-installed" ? [["Device", chosen("device")],
       ["Baseline app", values.baselineAppId], ["Candidate app", values.candidateAppId]] :
@@ -630,10 +1285,10 @@ function initialiseDashboard() {
         ["Candidate phone", chosen("candidateDevice")], ["Store app", values.appId]] :
         [["App", values.appPath], ["Virtual target", chosen("simulatorModel") || chosen("variant")],
           ["Baseline OS", chosen("baselineOS")], ["Candidate OS", chosen("candidateOS")]];
-    const scenario = scenarioSource() === "file" ? scenarioFiles().join(", ") :
+    const scenario = scenarioSource() === "launch" ? "Launch screen only · 1 checkpoint" : scenarioSource() === "file" ? scenarioFiles().join(", ") :
       mapDocument && "Screen map · " + mapDocument.screenMap.screens.length + " states · Partial coverage";
     const platformName = platformField.value === "ios" ? "iOS" : "Android";
-    for (const [name, value] of [["Platform", platformName], ...pairs, designScreen ? ["Screen", designScreen] : ["Scenario", scenario]]) {
+    for (const [name, value] of [["Platform", platformName], ...pairs, ...(manual ? [] : [designScreen ? ["Screen", designScreen] : ["Scenario", scenario]])]) {
       const term = document.createElement("dt");
       const detail = document.createElement("dd");
       term.textContent = name;
@@ -643,17 +1298,43 @@ function initialiseDashboard() {
   }
 
   function updateButtons() {
+    schedulePreview();
     const busy = running || submitting || choosingInput || !token;
-    for (const button of document.querySelectorAll("#browse-scenarios, .path-picker button")) {
+    for (const button of document.querySelectorAll("#browse-scenarios, #browse-folder, #recheck, .path-picker button")) {
       button.disabled = busy;
     }
     const mapping = scenarioSource() === "map";
     const design = mode() === "compare-design";
     const navigation = design ? byId("design-navigation").value : "";
-    const currentDesign = navigation === "current";
-    const scenarioProblem = scenarioError();
-    const readinessProblem = targetError(false, true);
-    const runProblem = targetError(false) || scenarioProblem;
+    const manual = navigation === "manual";
+    const currentDesign = navigation === "current" || manual;
+    byId("manual-design").hidden = !manual;
+    byId("single-png").hidden = manual;
+    byId("manual-capture").disabled = busy || !prepared || !!targetError(true);
+    byId("manual-name").disabled = busy || !prepared || !!retaking;
+    byId("manual-saved").hidden = busy || !!prepared;
+    caption(byId("manual-capture"), "camera", retaking ? "Replace capture" : "Capture current screen");
+    byId("manual-density-field").hidden = platformField.value !== "android";
+    byId("manual-load").hidden = !!prepared || previouslyPrepared;
+    caption(byId("manual-load"), "design", activeReference ? "Prepare device" : "Load designs and prepare device");
+    byId("manual-load").disabled = busy || !byId("manual-folder").value.trim() || !!targetError(true);
+    byId("manual-prepare").hidden = !!prepared || !previouslyPrepared;
+    byId("manual-restore").hidden = !prepared;
+    byId("manual-reload").hidden = !!prepared || !loadedDesigns.length;
+    byId("manual-reload").disabled = busy;
+    byId("manual-restore").disabled = busy || !prepared;
+    byId("manual-prepare").disabled = busy || (!designPicker.value && !retaking);
+    byId("manual-next").disabled = busy || !!targetError(true);
+    designPicker.disabled = busy || !loadedDesigns.length;
+    for (const id of ["manual-folder", "manual-density"]) byId(id).disabled = busy;
+
+    for (const field of byId("manual-list").querySelectorAll("input, button")) field.disabled = busy || !!prepared;
+    const inputIssue = scenarioIssue();
+    const scenarioProblem = inputIssue?.message || "";
+    const target = targetIssue(false);
+    renderFieldError("target-error", attemptedTarget || duplicatePhone() ? target : null, "form-hint");
+    renderFieldError("input-error", attemptedInputs && inputIssue?.field ? inputIssue : null, "scenario-hint");
+    const runProblem = target?.message || scenarioProblem;
     const hasDraft = !!review?.canApprove && !!mapDocument;
     const baselineProblem = targetError(true);
     const keepOpenAvailable = !!inventory?.keepOpenMapping && mode() !== "run";
@@ -661,7 +1342,8 @@ function initialiseDashboard() {
     byId("keep-app-open").disabled = busy || !keepOpenAvailable;
     byId("keep-open-note").hidden = !keepOpenAvailable || !byId("keep-app-open").checked;
     byId("scenario-map").hidden = !mapping;
-    byId("scenario-files").hidden = mapping || (design && navigation !== "procedure");
+    byId("launch-note").hidden = scenarioSource() !== "launch";
+    byId("scenario-files").hidden = scenarioSource() !== "file" || (design && navigation !== "procedure");
     byId("scenario-source").hidden = design;
     byId("baseline-note").hidden = design;
     byId("design-method").hidden = !design;
@@ -670,28 +1352,33 @@ function initialiseDashboard() {
     byId("design-workbook-revision").disabled = !!byId("design-manifest").value.trim();
     byId("design-map-field").hidden = navigation !== "screen";
     byId("design-reference").hidden = !design || navigation === "procedure";
-    byId("design-current-field").hidden = !currentDesign;
-    byId("design-open-note").hidden = !currentDesign;
+    byId("design-current-field").hidden = navigation !== "current";
+    byId("design-open-note").hidden = navigation !== "current";
     byId("design-viewport-field").hidden = !design || platformField.value !== "android" || currentDesign;
     byId("design-density-field").hidden = !byId("design-match-viewport").checked;
     byId("load-design-screens").disabled = busy || !!baselineProblem;
-    setText("scenario-hint", mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : scenarioProblem);
+    const hint = mapping ? baselineProblem || (hasDraft ? scenarioProblem : "") : scenarioProblem;
+    setText("scenario-hint", hint === previewProblem || (attemptedInputs && inputIssue?.field) ? "" : hint);
+    byId("scenario-hint").classList.toggle("error-text", !!hint);
     mapButton.disabled = busy || !!baselineProblem;
     mapButton.className = hasDraft ? "secondary" : "primary";
-    mapButton.textContent = hasDraft ? "Map baseline again" : "Map baseline screens";
+    caption(mapButton, "map", hasDraft ? "Map baseline again" : "Map baseline screens");
     byId("review-run").hidden = mapping && !hasDraft;
-    byId("review-run").disabled = busy;
+    byId("review-run").disabled = busy || (manual && !!prepared) || byId("input-preview").dataset.state === "pending";
     const canExportMap = !!inventory?.mappedWorkbook;
     byId("map-excel").hidden = !canExportMap;
     byId("map-export-status").hidden = !canExportMap;
     byId("approve-map-only").hidden = !canExportMap || !hasDraft || !!review?.approved;
     byId("approve-map-only").disabled = busy || !!baselineProblem || !!scenarioProblem;
-    byId("check-setup").disabled = busy || !!readinessProblem || currentDesign;
-    readinessButton.disabled = busy || !!readinessProblem || currentDesign;
-    start.textContent = design ? "Compare with Figma" : mapping && !review?.approved ? "Approve scenario and run" : "Start comparison";
-    start.disabled = busy || !!runProblem;
+    byId("check-setup").disabled = busy || !token || currentDesign;
+    readinessButton.disabled = busy || !token || currentDesign;
+    caption(start, "play", design ? "Compare with Figma" : mapping && !review?.approved ? "Approve scenario and run" : "Start comparison");
+    start.disabled = busy || !token || (stage !== 4 && !!runProblem);
     if (stage === 4) {
+      setText("run-description", manual ? "Review the saved screens and reference files. Comparison uses the stored screenshots." :
+        currentDesign ? "Keep the selected screen open until capture finishes." : "The tool checks readiness before it runs the scenario.");
       renderSelection();
+      byId("run-hint").classList.toggle("error-text", !!runProblem);
       setText("run-hint", runProblem || (mapping && !review.approved ?
         "Starting this comparison approves the reviewed draft." : ""));
     }
@@ -720,7 +1407,7 @@ function initialiseDashboard() {
     } catch (error) {
       showError(error.message);
     } finally {
-      button.textContent = "Refresh devices";
+      caption(button, "refresh", "Refresh devices");
       button.disabled = false;
     }
   }
@@ -825,6 +1512,7 @@ function initialiseDashboard() {
       byId("mapping-prompt-error").hidden = true;
       setText("mapping-prompt-title", prompt.terminal ? "Mapping stopped" : "User operation required");
       setText("mapping-prompt-message", prompt.message);
+      byId("mapping-prompt-message").classList.toggle("error", !!prompt.terminal);
       setText("mapping-prompt-route", prompt.route);
       byId("mapping-skip").hidden = !prompt.canSkip;
       byId("mapping-stop").hidden = byId("mapping-continue").hidden =
@@ -835,7 +1523,10 @@ function initialiseDashboard() {
     for (const button of ["mapping-continue", "mapping-skip", "mapping-stop"]) {
       byId(button).disabled = sendingMappingResponse || !token || pollUnavailable;
     }
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      if (errorDialog.open) errorDialog.close();
+      dialog.showModal();
+    }
   }
 
   async function respondToMapping(decision) {
@@ -868,7 +1559,7 @@ function initialiseDashboard() {
         byId("mapping-prompt-error").hidden = true;
         showError();
       }
-      const stopped = job?.mappingError && {
+      const stopped = job?.mappingError && job.id !== lastFailedJob && {
         id: job.id, terminal: true, message: job.mappingError,
         route: mapping ? "Review the saved draft below. Resolve the issue before starting another map." :
           "Check the activity log before starting another map."
@@ -916,9 +1607,16 @@ function initialiseDashboard() {
       }
       restoredJob = true;
       if (showResult) setStage(5);
+      if (job && !job.mappingError && ["ERROR", "BLOCKED"].includes(job.status) && lastFailedJob !== job.id) {
+        rememberFailure(job.id);
+        const blocked = (job.checks || []).filter(check => check.status === "BLOCKED");
+        showError(blocked.length ? blocked.map(check => check.message).join(" ") :
+          "The " + (job.phase === "readiness" ? "setup check" : "run") +
+          " stopped. Open the activity log to see what failed.");
+      }
       updateButtons();
     } catch (error) {
-      showError("The local dashboard service is unavailable. " + error.message);
+      showError("The local dashboard service is unavailable. " + error.message, { popup: !pollUnavailable });
       pollUnavailable = true;
       if (mappingPrompt && !mappingPrompt.terminal) {
         renderMappingPrompt(mappingPrompt);
@@ -1077,17 +1775,16 @@ function initialiseDashboard() {
     const mappingOnly = path === "/api/map-screens";
     const approving = path === "/api/approve-map";
     const readinessOnly = path === "/api/readiness";
-    const problem = targetError(mappingOnly || approveOnly, readinessOnly) ||
-      (!mappingOnly && !readinessOnly ? scenarioError() : "");
-    if (problem) {
-      showError(problem);
-      return;
-    }
+    const targetProblem = targetIssue(mappingOnly || approveOnly, readinessOnly);
+    const inputProblem = !mappingOnly && !readinessOnly ? scenarioIssue() : null;
+    if (targetProblem) return showValidation(targetProblem, 2);
+    if (inputProblem) return showValidation(inputProblem, 3);
     if (running || submitting || !token) return;
     submitting = true;
     updateButtons();
     const spec = { ...formValues(), mode: mode(), platform: platformField.value,
-      scenarios: scenarioSource() === "file" ? scenarioFiles() : [] };
+      attachOriginalInputs: byId("attach-original-inputs").checked,
+      scenarios: selectedProcedures() };
     if (mode() === "compare-design") Object.assign(spec, designSelection());
     if (mappingOnly && inventory?.keepOpenMapping && mode() !== "run") spec.keepOpen = byId("keep-app-open").checked;
     if (spec.variant) [spec.imageTag, spec.abi] = spec.variant.split("/");
@@ -1102,13 +1799,13 @@ function initialiseDashboard() {
       }
       running = true;
       if (mappingOnly) pendingMapBinding = baselineKey(spec);
-      activityPhase = mappingOnly ? "mapping" : spec.designNavigation === "current" ? "comparison" : "readiness";
+      activityPhase = mappingOnly ? "mapping" : ["current", "manual"].includes(spec.designNavigation) ? "comparison" : "readiness";
       renderChecks([]);
       const badge = byId("activity-status");
       badge.textContent = "Running";
       badge.dataset.status = "RUNNING";
       const message = mappingOnly ? "Mapping screens on the baseline" :
-        activityPhase === "comparison" ? "Checking the open app" : "Checking readiness";
+        spec.designNavigation === "manual" ? "Comparing saved screens" : activityPhase === "comparison" ? "Checking the open app" : "Checking readiness";
       byId("activity-meta").textContent = message;
       byId("log").textContent = message + "…";
       byId("activity").querySelector("details").open = true;
@@ -1125,20 +1822,20 @@ function initialiseDashboard() {
   }));
   byId("saved-results").addEventListener("click", () => setStage(5));
   byId("choose-scenario").addEventListener("click", () => {
-    const problem = targetError(true);
-    if (problem) showError(problem);
+    const problem = targetIssue(!duplicatePhone());
+    if (problem) showValidation(problem, 2);
     else {
       setStage(3);
       if (mode() === "compare-design" && byId("design-navigation").value === "screen") loadDesignScreens();
     }
   });
   byId("review-run").addEventListener("click", () => {
-    const problem = scenarioError();
-    if (problem) showError(problem);
+    const problem = scenarioIssue();
+    if (problem) showValidation(problem, 3);
     else setStage(4);
   });
   byId("check-setup").addEventListener("click", () => {
-    setStage(4);
+    if (!targetIssue(false, true)) setStage(4);
     launch("/api/readiness");
   });
   start.addEventListener("click", () => launch(scenarioSource() === "map" ? "/api/approve-map" : "/api/start"));
@@ -1153,6 +1850,7 @@ function initialiseDashboard() {
   byId("mapping-skip").addEventListener("click", () => respondToMapping("skip"));
   byId("mapping-stop").addEventListener("click", () => respondToMapping("stop"));
   byId("mapping-dismiss").addEventListener("click", () => {
+    rememberFailure(mappingPrompt.id);
     handledPromptId = mappingPrompt.id;
     renderMappingPrompt(null);
   });
@@ -1172,6 +1870,8 @@ function initialiseDashboard() {
   byId("store-form").addEventListener("submit", event => {
     event.preventDefault();
     const message = byId("store-message");
+    message.classList.remove("error-text");
+    showError();
     try {
       const id = storeIdentity();
       const url = platformField.value === "android" ?
@@ -1181,36 +1881,72 @@ function initialiseDashboard() {
       message.textContent = platformField.value === "android" ?
         "Complete installation in Google Play." : "Open the listing on the target iPhone to complete installation.";
     } catch (error) {
+      message.classList.add("error-text");
       message.textContent = error.message;
+      showError(error.message, { field: "store-id" });
     }
   });
 
   byId("open-on-device").addEventListener("click", async () => {
     const message = byId("store-message");
+    message.classList.remove("error-text");
+    showError();
     try {
       const device = byId("store-device").value;
-      if (!device) throw new Error("Choose an Android device.");
+      if (!device) {
+        message.classList.add("error-text");
+        message.textContent = "Choose an Android device.";
+        showError(message.textContent, { field: "store-device" });
+        return;
+      }
       await request("/api/store", { device, appId: storeIdentity() });
       message.textContent = "Google Play opened on the selected device. Complete installation there.";
     } catch (error) {
+      message.classList.add("error-text");
       message.textContent = error.message;
+      showError(error.message, { field: "store-id" });
     }
   });
 
-  workflow.addEventListener("change", render);
-  platformField.addEventListener("change", render);
+  for (const selector of [workflow, platformField]) {
+    selector.addEventListener("change", () => {
+      attemptedTarget = attemptedInputs = false;
+      showError();
+      render();
+    });
+  }
   fields.addEventListener("input", () => { showError(); updateButtons(); });
-  fields.addEventListener("change", updateButtons);
+  fields.addEventListener("change", event => {
+    if (["baselineDevice", "candidateDevice"].includes(event.target.name) && duplicatePhone()) {
+      showValidation(targetIssue(false), 2);
+    } else {
+      updateButtons();
+    }
+  });
   byId("scenario-source").addEventListener("change", () => { showError(); updateButtons(); });
   byId("scenarios").addEventListener("input", renderFiles);
+  byId("browse-folder").onclick = event => chooseInput(event.currentTarget, "scenario-folder");
+  byId("recheck").onclick = () => { previewKey = ""; updateButtons(); };
   byId("remove-all").addEventListener("click", () => selectFiles([]));
   byId("file-search").addEventListener("input", renderLibrary);
   byId("browse-scenarios").addEventListener("click", event => chooseInput(event.currentTarget, "scenarios"));
+  byId("manual-capture").addEventListener("click", () => captureManual());
+  byId("manual-name").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) captureManual();
+  });
+  addBrowseButton(byId("manual-folder"), "folder");
+  const single = document.createElement("button");
+  single.type = "button";
+  single.className = "secondary";
+  caption(single, "design", "Browse PNG…");
+  single.onclick = () => chooseInput(single, "png", byId("manual-folder"));
+  byId("manual-folder").parentElement.append(single);
   addBrowseButton(byId("design-folder"), "folder");
   addBrowseButton(byId("design-png"), "png");
   addBrowseButton(byId("design-manifest"), "manifest");
   byId("design-field").addEventListener("input", () => { showError(); updateButtons(); });
   byId("design-navigation").addEventListener("change", () => {
+    if (prepared) restoreDevice().catch(e => showError(e.message));
     showError();
     updateButtons();
     if (byId("design-navigation").value === "screen") loadDesignScreens();

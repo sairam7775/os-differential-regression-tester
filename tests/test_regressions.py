@@ -56,6 +56,7 @@ class ComparatorRegressionTests(unittest.TestCase):
             encoding="utf-8",
         )
         state = {
+            "scenario": scenario, "checkpoint": cp, "platform": "android",
             "assertions": [{"type": "element_present", "passed": True, "message": "ok"}],
             "recentActions": [{"type": "tap", "status": "passed", "durationSeconds": 0.2}],
         }
@@ -186,7 +187,7 @@ class ComparatorRegressionTests(unittest.TestCase):
             base.save(root / "baseline.png")
             candidate.save(root / "candidate.png")
             cfg = {"visualBlurRadius": 0, "ignoreRegions": {"android": [
-                {"x": 66, "y": 140, "width": 29, "height": 19},
+                {"x": 66, "y": 140, "width": 30, "height": 20},
             ]}}
             comparison = root / "comparison.png"
             with patch("osdiff.difference_types.shutil.which", return_value=None):
@@ -249,7 +250,7 @@ class ComparatorRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             report = root / "report"
-            cfg = dict(self.cfg, ignoreRegions={"android": [{"x": 0, "y": 0, "width": 99, "height": 24}]})
+            cfg = dict(self.cfg, ignoreRegions={"android": [{"x": 0, "y": 0, "width": 100, "height": 25}]})
             for role in ("baseline", "candidate"):
                 self._write_summary(root, role, [{"scenario": "flow", "status": "passed"}])
                 self._checkpoint(root, role, cp="details #1", color=(0, 0, 0))
@@ -263,7 +264,7 @@ class ComparatorRegressionTests(unittest.TestCase):
             results = compare_platform(root, "android", cfg, report)
             result, = results
             self.assertEqual(result["comparisonStatus"], "FAIL")
-            self.assertAlmostEqual(result["visual"]["changedPixelRatio"], 0.08)
+            self.assertAlmostEqual(result["visual"]["changedPixelRatio"], 1600 / 17500)
             images = result["images"]
             self.assertTrue(images["candidate"].startswith("screen-captures/"))
             self.assertEqual((report / images["candidate"]).read_bytes(), source.read_bytes())
@@ -473,7 +474,8 @@ class VirtualOSGateTests(unittest.TestCase):
                         patch.object(cli, "stop_appium"),
                         patch.object(cli.devices, "prepare_android", side_effect=devices),
                         patch.object(cli.devices, "stop_android") as stop,
-                        patch.object(cli.report_metadata, "binary_details", return_value={}),
+                        patch.object(cli.report_metadata, "binary_details", return_value={
+                            "appId": cfg["android"]["appPackage"], "appVersion": "1.0", "appBuild": "1"}),
                         patch.object(cli.report_metadata, "virtual_device_details", return_value={}),
                         patch.object(runner, "run_target", return_value=[]) as scripted,
                         patch.object(crawler, "crawl_baseline", return_value={}),

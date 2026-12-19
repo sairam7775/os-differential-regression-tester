@@ -43,6 +43,7 @@ class ReadinessTests(unittest.TestCase):
 
         def command(argv):
             if argv[3:5] == ["info", "apps"]:
+                self.assertIn("--include-default-apps", argv)
                 result = Path(argv[argv.index("--json-output") + 1])
                 result.write_text(json.dumps({"result": {"apps": [{"bundleIdentifier": app}]}}),
                                   encoding="utf-8")

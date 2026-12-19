@@ -34,6 +34,65 @@ class DesignComparisonTests(unittest.TestCase):
         self.capture = self.output / "mock" / "settings" / "screen.png"
         self.capture.parent.mkdir(parents=True)
 
+    def test_manual_png_scales_and_mixed_dimensions(self):
+        folder = self.root / "exports"
+        folder.mkdir()
+        Image.new("RGB", (720, 1280)).save(folder / "A.png", dpi=(144, 144))
+        Image.new("RGB", (720, 1452)).save(folder / "B.png")
+        a, b = design.manual_images(folder)
+        self.assertEqual(a["densityHint"], 320)
+        self.assertEqual(b["size"], [720, 1452])
+        with patch.object(design, "current_display", return_value={"size": "1080x2424", "density": "420"}):
+            self.assertEqual(design.manual_density("phone", b, None)[0], 280)
+            self.assertEqual(design.manual_density("phone", a, 300)[0], 300)
+        (folder / "bad.png").write_bytes(b"bad")
+        with self.assertRaises((OSError, ValueError)):
+            design.manual_images(folder)
+
+    def test_manual_preview_is_scaled_and_strips_metadata_without_modifying_source(self):
+        from PIL.PngImagePlugin import PngInfo
+
+        png = self.root / "preview.png"
+        metadata = PngInfo()
+        metadata.add_text("description", "private metadata")
+        Image.new("RGB", (720, 1440), "#3067ab").save(png, pnginfo=metadata)
+        original = png.read_bytes()
+        image, = design.manual_images(png)
+        data = design.manual_preview(png, image["referenceDigest"])
+        self.assertEqual(png.read_bytes(), original)
+        self.assertNotIn(b"private metadata", data)
+        with Image.open(io.BytesIO(data)) as preview:
+            self.assertEqual(preview.size, (440, 880))
+            self.assertEqual(preview.getpixel((0, 0)), (48, 103, 171, 255))
+        self.reference.save(png)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            design.manual_preview(png, image["referenceDigest"])
+
+    def test_manual_batch_uses_saved_captures_and_checks_identity_and_size(self):
+        import hashlib
+        rows = []
+        for index, name in enumerate(("Home", "Settings")):
+            path = self.root / f"capture-{index}.png"
+            (self.reference if not index else Image.new("RGB", self.reference.size, "black")).save(path)
+            rows.append({"name": name, "capture": str(path), "size": [100, 200], "capturedAt": "test",
+                         "target": {"appId": "example.app", "platform": "android", "appBuild": "1", "appVersion": "1.0", "osVersion": "16"},
+                         "referenceDigest": hashlib.sha256((self.root / "settings.png").read_bytes()).hexdigest(),
+                         "digest": hashlib.sha256(path.read_bytes()).hexdigest(), "png": str(self.root / "settings.png")})
+        def validate(batch):
+            return design.manual_references(batch, "v1", "android", "example.app")
+        _, frames = validate(rows)
+        design.stage_manual(rows, self.output)
+        staged = design.stage_references(frames, self.report)
+        results = design.evaluate(self.output, self.report, "android", staged, {})
+        self.assertEqual([r["comparisonStatus"] for r in results], ["PASS", "FAIL"])
+        self.assertEqual([r["designFrame"]["name"] for r in results], ["Home", "Settings"])
+        for change in ({"name": "home"}, {"size": [200, 300]}, {"target": {**rows[0]["target"], "appBuild": "2"}}):
+            with self.assertRaises(ValueError):
+                validate([rows[0], {**rows[1], **change}])
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Retake"):
+            design.stage_manual(rows, self.output)
+
     def evaluate(self, candidate, *, status="passed"):
         self.manifest.write_text(json.dumps({"version": 1, "revision": "Mock v1", "frames": self.frames}))
         (self.output / "run-summary.json").write_text(json.dumps([
@@ -154,6 +213,7 @@ class DesignComparisonTests(unittest.TestCase):
         def capture(_server, _runtime, _system, _app, scenarios, output, **_kwargs):
             size = displays[-1]
             checkpoints = [step["id"] for step in scenarios[0]["steps"]]
+            self.assertEqual(checkpoints, ["home"] if size == (260, 440) else ["settings"])
             for name in checkpoints:
                 path = output / "journey" / name
                 path.mkdir(parents=True)
@@ -241,16 +301,13 @@ class DesignComparisonTests(unittest.TestCase):
         self.assertEqual(design.viewport_density("match", "320", "android", url), 320)
 
     def test_screen_name_uses_app_matched_approved_route(self):
-        example = {
-            "name": "mapped_example", "steps": [
-                {"type": "mapped_relaunch"}, {"type": "checkpoint", "mappedScreen": "screen_home", "id": "screen_home"},
-                {"type": "mapped_relaunch"}, {"type": "checkpoint", "mappedScreen": "screen_settings", "id": "screen_settings"},
-            ],
-            "screenMap": {"version": 1, "appId": "example.app", "platform": "android", "screens": [
-                {"title": "Home", "id": "screen_home", "path": []},
-                {"title": "Settings", "id": "screen_settings", "path": [{"label": "Settings"}]},
-            ]},
-        }
+        example = screen_map.draft_scenario("example", {
+            "version": 1, "appId": "example.app", "platform": "android", "screens": [
+                {"title": "Home", "id": "screen_home", "match": {"fingerprint": "home"}, "path": [], "controls": [
+                    {"label": "Settings", "destination": "screen_settings", "status": "mapped", "kind": "tap", "identity": "button"}]},
+                {"title": "Settings", "id": "screen_settings", "match": {"fingerprint": "settings"}, "controls": [],
+                 "path": [{"screen": "screen_home", "control": 0, "label": "Settings"}]},
+            ]})
         map_id = "20261215-091401-411758-4c0f2ae3-screen-map"
         path = self.root / "runs" / map_id / "mapping" / "approved-scenario.json"
         path.parent.mkdir(parents=True)

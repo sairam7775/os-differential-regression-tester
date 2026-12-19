@@ -24,7 +24,16 @@ from appium import webdriver
 from appium.options.android import UiAutomator2Options
 from appium.options.ios import XCUITestOptions
 from appium.webdriver.common.appiumby import AppiumBy
+from osdiff.evidence import FailureKind
 from selenium.webdriver.support.ui import WebDriverWait
+
+
+def infrastructure_failure(exc):
+    from selenium.common.exceptions import InvalidSessionIdException, WebDriverException, TimeoutException, NoSuchElementException
+    return (isinstance(exc, (OSError, InvalidSessionIdException)) or
+            isinstance(exc, WebDriverException) and not isinstance(exc, (TimeoutException, NoSuchElementException)) or
+            any(token in str(exc).lower() for token in ("socket hang up", "transport", "disconnected",
+                "connection refused", "invalid session", "session deleted", "connection reset", "read timed out")))
 
 
 class CheckpointCaptureError(RuntimeError):
@@ -71,7 +80,8 @@ def _assertion(driver, platform, assertion):
         if typ == "element_present":
             result.update(passed=True, message="Element present")
         elif typ == "text_equals":
-            expected = os.path.expandvars(str(assertion.get("value", "")))
+            from osdiff.scenario_file import expanded_text
+            expected = expanded_text(assertion.get("value"))
             actual = element.text or ""
             result.update(
                 passed=(actual == expected),
@@ -94,6 +104,8 @@ def _assertion(driver, platform, assertion):
         else:
             result["message"] = f"Unsupported assertion: {typ}"
     except Exception as exc:
+        if infrastructure_failure(exc):
+            raise
         result["message"] = f"{type(exc).__name__}: {exc}"
     return result
 
@@ -160,13 +172,12 @@ def _execute(driver, platform, step):
     if typ == "tap":
         _find(driver, platform, step["locator"], step.get("timeout", 10)).click()
     elif typ == "type_text":
+        from osdiff.scenario_file import expanded_text
+        text = expanded_text(step.get("text"))
         element = _find(driver, platform, step["locator"], step.get("timeout", 10))
         if step.get("clear", True):
-            try:
-                element.clear()
-            except Exception:
-                pass
-        element.send_keys(os.path.expandvars(str(step.get("text", ""))))
+            element.clear()
+        element.send_keys(text)
     elif typ == "wait_for":
         _find(driver, platform, step["locator"], step.get("timeout", 10))
     elif typ == "sleep":
@@ -183,7 +194,8 @@ def _execute(driver, platform, step):
             int(step.get("durationMs", 500)),
         )
     elif typ == "terminate_app":
-        driver.terminate_app(step["appId"])
+        if driver.terminate_app(step["appId"]) is False:
+            raise RuntimeError("Application termination failed")
     elif typ == "activate_app":
         driver.activate_app(step["appId"])
     else:
@@ -359,6 +371,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 driver = webdriver.Remote(server_url, options=_options(options_runtime, platform))
             except Exception:
                 run["setupFailed"] = True
+                run["failureKind"] = FailureKind.SESSION.value
                 raise
         playback = screen_map.Playback(driver, platform, runtime, installed_app_id, scenario) if mapped else None
         test_app = installed_app_id or runtime.get("appPackage" if platform == "android" else "bundleId")
@@ -415,6 +428,10 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                         **({"system_checkpoint": True} if system_step else {}),
                     )
                 except Exception as exc:
+                    if infrastructure_failure(exc):
+                        run["failureKind"] = FailureKind.TRANSPORT.value
+                    if isinstance(exc, CheckpointCaptureError):
+                        run["failureKind"] = FailureKind.EVIDENCE.value
                     if playback:
                         message = str(exc) if isinstance(exc, (CheckpointCaptureError, screen_map.MappingBlocked)) else type(exc).__name__
                         run["mappedPathFailures"][step["id"]] = redact_values(message, secrets)
@@ -436,7 +453,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 continue
 
             rec = {"type": step["type"], "status": "running", "error": None}
-            start = time.time()
+            start = time.monotonic()
             try:
                 if playback and step["type"] == "mapped_relaunch":
                     playback.relaunch()
@@ -456,6 +473,10 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                         _execute(driver, platform, step)
                 rec["status"] = "passed"
             except Exception as exc:
+                if infrastructure_failure(exc):
+                    run["failureKind"] = FailureKind.TRANSPORT.value
+                elif step["type"] in ("terminate_app", "activate_app"):
+                    run["failureKind"] = FailureKind.ENVIRONMENT.value
                 rec["status"] = "failed"
                 rec["error"] = redact_values(f"{type(exc).__name__}: {exc}", secrets)
                 if playback:
@@ -465,7 +486,7 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 elif not step.get("continueOnFailure", False):
                     raise
             finally:
-                rec["durationSeconds"] = round(time.time() - start, 3)
+                rec["durationSeconds"] = round(time.monotonic() - start, 3)
                 run["actions"].append(rec)
                 recent.append(rec)
                 run["completedSteps"] += 1
@@ -480,6 +501,8 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
         run["status"] = "passed"
     except Exception as exc:
         run["status"] = "failed"
+        if infrastructure_failure(exc):
+            run["failureKind"] = FailureKind.TRANSPORT.value
         if isinstance(exc, SystemUIBlocked):
             run["blockedSystemUI"] = True
         run["error"] = f"{type(exc).__name__}: {exc}"
@@ -491,13 +514,14 @@ def run_scenario(server_url, runtime, platform, scenario, out_root, *, session=N
                 _stop_installed(driver, installed_app_id)
             except Exception:
                 run["status"] = "failed"
+                run["failureKind"] = FailureKind.CLEANUP.value
                 if not run["error"]:
                     run["error"] = f"Could not stop {installed_app_id} after the scenario"
         if driver is not None and session is None:
             try:
                 driver.quit()
             except Exception:
-                pass
+                run.update(status="failed", failureKind=FailureKind.CLEANUP.value, error="Session cleanup failed")
     for key in ("error", "traceback"):
         if run.get(key):
             run[key] = redact_values(run[key], secrets)
@@ -513,9 +537,9 @@ def run_target(server_url, runtime, platform, scenarios, output):
     out = private_dir(output)
     summary = []
     for scenario in documents:
-        validate_review(scenario)
         if platform not in scenario.get("platforms", [platform]):
             continue
+        validate_review(scenario, platform=platform, app_id=runtime.get("appPackage" if platform == "android" else "bundleId"))
         summary.append(run_scenario(server_url, runtime, platform, scenario, out))
     write_json(out / "run-summary.json", summary)
     return summary

@@ -400,17 +400,13 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
             else:
                 mismatched.append(device)
 
+    # Names are user-controlled. Never delete an existing simulator by name.
     if recreate:
-        for device in matching + mismatched:
-            _run(["xcrun", "simctl", "shutdown", device["udid"]], check=False)
-            _run(["xcrun", "simctl", "delete", device["udid"]], check=False)
         matching = []
-    else:
-        # Remove same-name simulators tied to the wrong runtime so they can never be reused.
-        for device in mismatched:
-            _run(["xcrun", "simctl", "shutdown", device["udid"]], check=False)
-            _run(["xcrun", "simctl", "delete", device["udid"]], check=False)
-
+    if len(matching) > 1:
+        raise RuntimeError("Multiple simulators match this name. Select a unique simulator.")
+    if matching and matching[0].get("deviceTypeIdentifier", dtype["identifier"]) != dtype["identifier"]:
+        raise RuntimeError("Existing simulator has a different device type.")
     already_booted = bool(matching and matching[0].get("state") in {"Booted", "Booting"})
     if matching:
         udid = matching[0]["udid"]
@@ -443,11 +439,13 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
             )
     except (Exception, KeyboardInterrupt):
         if not already_booted:
-            stop_ios({"udid": udid})
+            stop_ios({"udid": udid, "createdForRun": not matching})
         raise
 
     return {
         "udid": udid,
+        "startedByRun": not already_booted,
+        "createdForRun": bool(recreate),
         "runtimeVersion": str(runtime.get("version")),
         "runtimeIdentifier": runtime["identifier"],
         "buildFingerprint": runtime.get("buildversion"),
@@ -456,9 +454,11 @@ def prepare_ios(runtime_version, device_type, sim_name, recreate=True):
 
 def stop_ios(info):
     """Attempt to shut down only the returned simulator UDID; shutdown errors are ignored."""
-    if not info:
+    if not info or not info.get("startedByRun", True):
         return
     try:
         _run(["xcrun", "simctl", "shutdown", info["udid"]], check=False)
+        if info.get("createdForRun"):
+            _run(["xcrun", "simctl", "delete", info["udid"]], check=False)
     except Exception:
         pass

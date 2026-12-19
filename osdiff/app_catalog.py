@@ -109,7 +109,7 @@ def _ios_apps(device_id, virtual):
             for key, row in records.items() if row.get("ApplicationType") == "User" and APP_ID.fullmatch(key)
         ]
 
-    ok, result, _ = _xcode(device_id, ["info", "apps", "--include-removable-apps"])
+    ok, result, _ = _xcode(device_id, ["info", "apps", "--include-default-apps", "--include-removable-apps"])
     if not ok:
         raise ValueError("Xcode could not list the apps. Unlock the iPhone, check device trust, and try again.")
     return [
