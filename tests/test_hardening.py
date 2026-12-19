@@ -148,8 +148,8 @@ class CrawlerHardeningTests(unittest.TestCase):
 
     def test_action_truncation_is_recorded(self):
         xml = '''<hierarchy>
-          <node class="android.widget.Button" text="A" clickable="true" bounds="[0,0][10,10]"/>
-          <node class="android.widget.Button" text="B" clickable="true" bounds="[10,0][20,10]"/>
+          <node class="android.widget.Button" text="Home" clickable="true" bounds="[0,0][10,10]"/>
+          <node class="android.widget.Button" text="Details" clickable="true" bounds="[10,0][20,10]"/>
         </hierarchy>'''
         actions, blocked, _ = crawler.discover_actions(xml, "android", {"maxActionsPerScreen": 1, "safeMode": True})
         self.assertEqual(len(actions), 1)
@@ -174,7 +174,7 @@ class CrawlerHardeningTests(unittest.TestCase):
         actions, blocked, _ = crawler.discover_actions(xml, "android", cfg)
         action, = actions
         self.assertEqual(blocked[0]["label"], "Restricted")
-        driver = Mock()
+        driver = Mock(page_source=xml)
         first, second = Mock(), Mock()
         for element, label in ((first, "Restricted"), (second, "Details")):
             element.get_attribute.side_effect = {
@@ -343,7 +343,9 @@ class CrawlerHardeningTests(unittest.TestCase):
                 Image.new("RGB", (10,10), "white").save(cp/"screen.png")
                 (cp/"source.xml").write_text('<hierarchy><node class="Button" resource-id="x"/></hierarchy>')
                 (cp/"state.json").write_text(json.dumps({
-                    "recentActions":[{"status":"passed","durationSeconds":duration}], "assertions":[]
+                    "scenario":"auto_crawl", "checkpoint":"home", "platform":"android",
+                    "recentActions":[{"status":"passed","durationSeconds":duration,
+                                      "durationSamples":[duration, duration, 30]}], "assertions":[]
                 }))
             results = compare_platform(root, "android", cfg, root/"report")
             cp = next(x for x in results if x["checkpoint"] == "home")
@@ -385,7 +387,7 @@ class ReportHardeningTests(unittest.TestCase):
                 (base/"auto_crawl"/"home").mkdir(parents=True)
                 (base/"run-summary.json").write_text(json.dumps([{"scenario":"auto_crawl","status":"passed"}]))
                 Image.new("RGB", (10,10), "white").save(base/"auto_crawl"/"home"/"screen.png")
-                (base/"auto_crawl"/"home"/"state.json").write_text(json.dumps({"recentActions":[],"assertions":[]}))
+                (base/"auto_crawl"/"home"/"state.json").write_text(json.dumps({"scenario":"auto_crawl","checkpoint":"home","platform":"android","recentActions":[],"assertions":[]}))
             (root/"android"/"baseline"/"auto_crawl"/"home"/"source.xml").write_text("<broken")
             (root/"android"/"candidate"/"auto_crawl"/"home"/"source.xml").write_text("<also-broken")
             results = compare_platform(root, "android", cfg, root/"report")
@@ -501,7 +503,7 @@ class InfrastructureHardeningTests(unittest.TestCase):
         cli = self.cli
         connected = [{"serial": "test-phone", "model": "TestPhone"}, {"serial": "emulator-5554"}]
         with patch.object(devices, "adb_path", return_value="/sdk/platform-tools/adb"):
-            with patch.object(market, "list_android_devices", return_value=connected):
+            with patch.object(market, "list_android_devices", return_value=connected), patch.object(market, "_adb", return_value="0"):
                 with patch.object(cli.platform, "system", return_value="Linux"), redirect_stdout(StringIO()) as output:
                     self.assertEqual(cli.list_real_devices_cmd(None), 0)
         self.assertIn("model=TestPhone", output.getvalue())

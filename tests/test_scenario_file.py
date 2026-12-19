@@ -10,13 +10,63 @@ from PIL import Image
 
 from osdiff import dashboard, design, installed, runner, screen_map
 from osdiff.mapped_workbook import export_workbook
-from osdiff.scenario_file import read_scenario, validate_artifact_paths
+from osdiff.scenario_file import (ACTIONS, FIGMA_PNG_HEADER, HEADERS, LOCATORS, PLATFORMS,
+                                  read_scenario, validate_artifact_paths)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKBOOK = ROOT / "scenarios/examples/mini_link_settings.xlsx"
+TEMPLATE = ROOT / "docs/templates/ui_review_scenario.xlsx"
 
 
 class ExcelScenarioTests(unittest.TestCase):
+    def test_dashboard_template_is_blank_and_has_the_supported_dropdowns(self):
+        url = "/templates/ui_review_scenario.xlsx"
+        self.assertIn(f'href="{url}" download>Download Excel template</a>', (ROOT / "dashboard.html").read_text())
+        self.assertEqual(ROOT / dashboard._ASSETS[url], TEMPLATE)
+        self.assertEqual(ROOT / dashboard._ASSETS["/templates/mini_link_settings.xlsx"], WORKBOOK)
+        book = load_workbook(TEMPLATE)
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ["Scenario", "Guide", "Examples"])
+        sheet = book.active
+        self.assertEqual(sheet.title, "Scenario")
+        self.assertIsNone(sheet["B2"].value)
+        self.assertIsNone(sheet["B3"].value)
+        self.assertEqual(tuple(c.value for c in sheet[6]), (*HEADERS, FIGMA_PNG_HEADER))
+        self.assertTrue(all(v is None for row in sheet.iter_rows(min_row=7, values_only=True) for v in row))
+        choices = {str(v.sqref): tuple(v.formula1.strip('"').split(","))
+                   for v in sheet.data_validations.dataValidation if v.type == "list" and not v.showDropDown}
+        self.assertEqual(choices, {"B3": PLATFORMS, "A7:A206": ACTIONS, "C7:C206": LOCATORS})
+        with self.assertRaisesRegex(ValueError, "Scenario name"):
+            read_scenario(TEMPLATE)
+
+    def test_generic_examples_import_after_copying_only_the_selected_rows(self):
+        for platform, start, end, expected in (
+            ("both", 6, 6, ["launch"]),
+            ("android", 10, 13, ["home", "settings"]),
+            ("ios", 17, 21, ["search_results"]),
+        ):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                book = load_workbook(TEMPLATE)
+                sheet = book["Scenario"]
+                sheet["B2"], sheet["B3"] = "sample", platform
+                for row in range(start, end + 1):
+                    for cell in book["Examples"][row]:
+                        sheet.cell(7 + row - start, cell.column).value = cell.value
+                book.save(folder / "sample.xlsx")
+                book.close()
+                spec = {"mode": "compare-installed", "platform": "ios" if platform == "both" else platform,
+                        "scenarios": ["sample.xlsx"]}
+                if platform == "android":
+                    spec["mode"] = "compare-design"
+                    for name in expected:
+                        Image.new("RGB", (80, 120)).save(folder / (name + ".png"))
+                result = dashboard.input_preview(spec, folder)
+                checks = result["files"][0]["checks"]
+                self.assertEqual([c["id"] for c in checks], expected)
+                if platform == "android":
+                    self.assertEqual([c["png"] for c in checks], ["home.png", "settings.png"])
+
     def test_checkpoint_id_can_be_shared_by_nonoverlapping_platforms(self):
         validate_artifact_paths([{"name": "journey", "steps": [
             {"type": "checkpoint", "id": "home", "platforms": ["android"]},
@@ -25,7 +75,7 @@ class ExcelScenarioTests(unittest.TestCase):
 
     def test_mapped_export_preserves_approval_and_extra_checks_in_a_multi_file_run(self):
         mapping = {"version": 1, "platform": "android", "appId": "example.baseline", "coverageStatus": "PARTIAL",
-                   "screens": [{"id": "screen_0001", "controls": [], "path": [], "title": "Home"}]}
+                   "screens": [{"id": "screen_0001", "match": {"fingerprint": "home"}, "controls": [], "path": [], "title": "Home"}]}
         draft = screen_map.draft_scenario("synthetic", mapping)
         approved = {**draft, "review": {"status": "approved", "digest": screen_map.scenario_digest(draft)}}
         with tempfile.TemporaryDirectory() as out:

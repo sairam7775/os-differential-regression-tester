@@ -121,13 +121,32 @@ def _footer(canvas, document):
     canvas.line(MARGIN, 29, PAGE[0] - MARGIN, 29)
     canvas.setFillColor(MUTED)
     canvas.setFont("Helvetica", 9)
-    canvas.drawString(MARGIN, 17, f"{DISPLAY_NAME} test details")
+    # Draw the UI Review mark in the footer, outside the comparison images.
+    canvas.saveState()
+    canvas.translate(MARGIN, 13)
+    canvas.scale(.35, .35)
+    canvas.setFillColor(colors.HexColor("#3269e5"))
+    canvas.roundRect(0, 0, 40, 40, 11, fill=1, stroke=0)
+    canvas.setStrokeColor(colors.white)
+    canvas.setLineWidth(2.7)
+    canvas.roundRect(8, 11, 15, 21, 3)
+    canvas.roundRect(17, 7, 15, 21, 3, fill=1)
+    canvas.lines([(21, 18, 24, 15), (24, 15, 29, 21)])
+    canvas.restoreState()
+    canvas.drawString(MARGIN + 19, 17, f"{DISPLAY_NAME} test details")
     canvas.drawRightString(PAGE[0] - MARGIN, 17, f"Page {document.page}")
 
 
 def design_capture_notes(design):
     if design.get("navigation") == "current":
         yield "Captured the operator-selected open screen."
+    elif design.get("navigation") == "manual":
+        yield "Compared the named screens captured manually at the prepared device sizes."
+        if scope := design.get("scope"):
+            yield (f"Loaded {scope['loaded']} designs. Selected {scope['selected']} screens from "
+                   f"{scope['captured']} available captures. Excluded {scope['excluded']} captures. "
+                   f"Compared {scope.get('compared', 0)} with {scope.get('invalid', 0)} invalid.")
+            yield "Capture times · " + ", ".join(design.get("captureTimes", []))
     elif design.get("navigation") == "approved-screen":
         yield "Opened the target by replaying its approved screen route."
     if design.get("folderBatch"):

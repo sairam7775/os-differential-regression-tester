@@ -33,6 +33,7 @@ TOOL_ROOT = HERE
 sys.path.insert(0, str(TOOL_ROOT))
 
 from osdiff import DISPLAY_NAME, devices, report_metadata
+from osdiff.evidence import known, os_identity, require_target
 from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.compare import compare_platform, prepare_report_dir, write_report
 from osdiff.fsutil import private_dir, redact_values, write_json, write_text
@@ -90,32 +91,30 @@ def appium_env():
 
 
 def appium_ready(url):
-    """Treat HTTP 200 from serverUrl/status as ready; payload validity is not checked yet."""
-    endpoint = url.rstrip("/") + "/status"
-    try:
-        with urllib.request.urlopen(endpoint, timeout=1.5) as response:
-            return response.status == 200
-    except Exception:
-        return False
+    from osdiff.readiness import _server_ready
+    return _server_ready(url)
 
 
-def _redact_file(path, env_names):
+def _redact_file(path, env_names, secrets=()):
     """Remove configured values from the retained server log."""
     path = Path(path)
     if not path.exists():
         return
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-        path.write_text(redact_values(text, [os.getenv(name) for name in env_names]), encoding="utf-8")
+        values = [*secrets, *(os.getenv(name) for name in env_names)]
+        clean = redact_values(text, values)
+        path.write_text(clean, encoding="utf-8")
+        if path.read_text(encoding="utf-8") != clean:
+            raise OSError("Log verification failed")
     except Exception:
-        pass
+        path.unlink(missing_ok=True)
 
 
 def start_appium(cfg, run_root=None):
     """Reuse a responding server or start a local server and return its ownership handle.
-    
-    An external server is never stopped by this tool. Base-path/TLS/address support
-    and startup-failure process cleanup need further validation."""
+
+    Only plain HTTP loopback endpoints can be started locally."""
     appium_cfg = cfg.get("appium", {})
     url = appium_cfg.get("serverUrl", "http://127.0.0.1:4723")
     if appium_ready(url):
@@ -129,9 +128,11 @@ def start_appium(cfg, run_root=None):
 
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise RuntimeError(f"Unsupported Appium serverUrl: {url}")
+        raise RuntimeError("Unsupported Appium server URL")
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if parsed.scheme != "http" or parsed.query or parsed.fragment or parsed.username:
+        raise RuntimeError("Local Appium startup requires an HTTP URL without credentials, query or fragment.")
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise RuntimeError(
             "Configured Appium server is not reachable. The tool only auto-starts a local server."
@@ -140,45 +141,46 @@ def start_appium(cfg, run_root=None):
     log_base = Path(run_root) if run_root else (TOOL_ROOT / "runs")
     private_dir(log_base)
     log = log_base / "appium.log"
-    log_handle = log.open("w", encoding="utf-8")
     try:
-        if os.name != "nt":
-            os.chmod(log, 0o600)
-    except Exception:
-        pass
+        with log.open("w", encoding="utf-8") as log_handle:
+            try:
+                if os.name != "nt":
+                    os.chmod(log, 0o600)
+            except Exception:
+                pass
 
-    log_level = str(appium_cfg.get("logLevel", "error"))
-    proc = subprocess.Popen(
-        [
-            exe,
-            "--address",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--log-level",
-            log_level,
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        env=appium_env(),
-    )
-    log_handle.close()
+            log_level = str(appium_cfg.get("logLevel", "error"))
+            proc = subprocess.Popen(
+                [
+                    exe,
+                    "--address",
+                    "::1" if host == "::1" else "127.0.0.1",
+                    "--base-path", parsed.path.rstrip("/") or "/",
+                    "--port",
+                    str(port),
+                    "--log-level",
+                    log_level,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                env=appium_env(),
+            )
+    except BaseException:
+        stop_appium({"log": str(log)}, cfg)
+        raise
 
-    deadline = time.time() + int(appium_cfg.get("startupTimeoutSeconds", 30))
-    while time.time() < deadline:
-        if appium_ready(url):
-            return {"process": proc, "external": False, "log": str(log)}
-        if proc.poll() is not None:
-            break
-        time.sleep(0.5)
-
+    handle = {"process": proc, "external": False, "log": str(log)}
     try:
-        proc.terminate()
-    except Exception:
-        pass
-    _redact_file(log, appium_cfg.get("sensitiveEnvNames", []))
-    raise RuntimeError(f"Appium did not start. See redacted log: {log}")
+        deadline = time.monotonic() + int(appium_cfg.get("startupTimeoutSeconds", 30))
+        while time.monotonic() < deadline and proc.poll() is None:
+            if appium_ready(url) and proc.poll() is None:
+                return handle
+            time.sleep(0.5)
+        raise RuntimeError("Appium did not start. Check its port and local driver setup.")
+    except BaseException:
+        stop_appium(handle, cfg)
+        raise
 
 
 def stop_appium(handle, cfg):
@@ -193,13 +195,15 @@ def stop_appium(handle, cfg):
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=8)
             except Exception:
                 pass
 
     log = handle.get("log")
     if log:
         appium_cfg = cfg.get("appium", {})
-        _redact_file(log, appium_cfg.get("sensitiveEnvNames", []))
+        _redact_file(log, appium_cfg.get("sensitiveEnvNames", []), [
+            *cfg.get("_privateIdentifiers", []), *cfg.get("crawler", {}).get("sensitiveValues", [])])
         if not bool(appium_cfg.get("saveServerLog", False)):
             try:
                 Path(log).unlink()
@@ -221,7 +225,7 @@ def _cleanup_old_runs(cfg, protected_paths=()):
     protected = [Path(path).resolve() for path in protected_paths]
     for child in runs.iterdir():
         try:
-            if (child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff
+            if (child.name != ".display-recovery" and child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff
                     and not (child / "mapping" / "approved-scenario.json").is_file()
                     and not any(path.is_relative_to(child.resolve()) for path in protected)):
                 shutil.rmtree(child)
@@ -285,13 +289,15 @@ def _invalid_run_result(platform_name, reason, checkpoint="__execution__"):
 @contextmanager
 def _test_run(cfg, suffix, details, *, input_paths=(), sensitive_values=(), needs_appium=True):
     """Own the Appium lifecycle and preserve a report for interrupted test runs."""
-    run_root = _new_run_root(suffix, cfg, protected_paths=input_paths)
+    cfg = {**cfg, "_privateIdentifiers": list(sensitive_values)}
+    protected = [*input_paths, *(row["capture"] for row in cfg.get("_manualCaptures", []))]
+    run_root = _new_run_root(suffix, cfg, protected_paths=protected)
     report_root = prepare_report_dir(run_root / "report")
     appium_handle = None
     input_bundle = None
     input_archive = run_root / ".test-inputs.zip"
     try:
-        if input_paths:
+        if input_paths and cfg.get("artifactPrivacy", {}).get("attachOriginalInputs", True):
             names = cfg.get("appium", {}).get("sensitiveEnvNames", ["TEST_USER_EMAIL", "TEST_USER_PASSWORD"])
             secrets = [*sensitive_values, *cfg.get("crawler", {}).get("sensitiveValues", []),
                        *(os.getenv(name) for name in names)]
@@ -383,6 +389,7 @@ def runtime_for(cfg, platform_name, target, info):
     }
     if platform_name == "android":
         out.update(
+            adbPath=info.get("adb") or devices.adb_path(),
             appPackage=platform_cfg.get("appPackage"),
             appActivity=platform_cfg.get("appActivity"),
             autoGrantPermissions=bool(platform_cfg.get("autoGrantPermissions", False)),
@@ -392,8 +399,42 @@ def runtime_for(cfg, platform_name, target, info):
     return out
 
 
+def _artifact_digest(path):
+    import hashlib
+    root = Path(path)
+    digest = hashlib.sha256()
+    for item in sorted(root.rglob("*")) if root.is_dir() else [root]:
+        if item.is_symlink() and not item.resolve().is_relative_to(root.resolve()):
+            raise ValueError("External symlink in the supplied application bundle.")
+        if item.is_file():
+            digest.update(item.relative_to(root).as_posix().encode() + b"\0")
+            with item.open("rb") as handle:
+                content = hashlib.sha256()
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    content.update(chunk)
+                digest.update(content.digest())
+    return digest.hexdigest()
+
+
+def _artifact_details(platform, path, config):
+    digest = _artifact_digest(path)
+    facts = report_metadata.binary_details(platform, path)
+    requested = config.get("appPackage" if platform == "android" else "bundleId")
+    if requested and requested != facts.get("appId"):
+        raise ValueError("Configured application ID does not match the verified binary ID.")
+    if not all(known(facts.get(key)) for key in ("appId", "appVersion", "appBuild")):
+        raise ValueError("Cannot verify the app ID, version and build. Check aapt or Info.plist.")
+    return {**facts, "artifactSha256": digest}
+
+
+def _verify_artifact(path, facts):
+    if _artifact_digest(path) != facts["artifactSha256"]:
+        raise ValueError("Application artifact changed during the comparison.")
+
+
 def _virtual_runtime(cfg, platform_name, role, info, report_targets, app_details):
     runtime = runtime_for(cfg, platform_name, role, info)
+    _verify_artifact(runtime["appPath"], app_details)
     target_key = "appPackage" if platform_name == "android" else "bundleId"
     if not runtime.get(target_key) and app_details.get("appId"):
         runtime[target_key] = app_details["appId"]
@@ -422,11 +463,9 @@ def _verify_virtual_os_difference(platform_name, baseline, candidate):
             for version in (old, new)
         )
         different = bool(old_version and new_version and old_version != new_version)
-    unknown = {"", "unknown", "unavailable", "n/a", "none", "null"}
-    for field in ("buildFingerprint", "securityPatch"):
-        previous, current = (str(info.get(field) or "").strip().lower() for info in (baseline, candidate))
-        if previous != current and not ({previous, current} & unknown):
-            return
+    old_facts, new_facts = (os_identity({**target, "platform": platform_name}) for target in (baseline, candidate))
+    if any(left and right and left != right for left, right in zip(old_facts[2:], new_facts[2:])):
+        return
     if not different:
         raise VirtualOSIdentityError(
             f"Distinct booted {platform_name} OS versions or builds are required "
@@ -459,7 +498,11 @@ def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=
     platform_cfg = cfg[platform_name]
     app_path = resolve_path(cfg, platform_cfg["appPath"])
     ensure_app(app_path, platform_name)
-    app_details = report_metadata.binary_details(platform_name, app_path) if report_targets is not None else {}
+    app_details = _artifact_details(platform_name, app_path, platform_cfg)
+    from osdiff.screen_map import validate_review
+    for scenario in scenarios:
+        if isinstance(scenario, dict) and platform_name in scenario.get("platforms", [platform_name]):
+            validate_review(scenario, platform=platform_name, app_id=app_details["appId"])
     execution = {"baseline": [], "candidate": []}
 
     if platform_name == "android":
@@ -519,6 +562,7 @@ def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=
                 print("[android] Candidate failed; final comparison will record the failure.")
         finally:
             devices.stop_android(candidate_info)
+        _verify_artifact(app_path, app_details)
 
     else:
         if platform.system() != "Darwin":
@@ -573,6 +617,7 @@ def run_one_platform(cfg, platform_name, run_root, scenarios, *, report_targets=
                 print("[ios] Candidate failed; final comparison will record the failure.")
         finally:
             devices.stop_ios(candidate_info)
+        _verify_artifact(app_path, app_details)
 
     return execution
 
@@ -622,9 +667,7 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
     crawler_cfg["sensitiveRegions"] = cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {})
     app_path = resolve_path(cfg, platform_cfg["appPath"])
     ensure_app(app_path, platform_name)
-    identity_key = "appPackage" if platform_name == "android" else "bundleId"
-    app_details = (report_metadata.binary_details(platform_name, app_path)
-                   if report_targets is not None or not platform_cfg.get(identity_key) else {})
+    app_details = _artifact_details(platform_name, app_path, platform_cfg)
 
     if platform_name == "android":
         baseline = platform_cfg["baseline"]
@@ -684,6 +727,7 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
             )
         finally:
             devices.stop_android(candidate_info)
+        _verify_artifact(app_path, app_details)
 
     else:
         if platform.system() != "Darwin":
@@ -739,6 +783,7 @@ def auto_crawl_one_platform(cfg, platform_name, run_root, *, report_targets=None
             )
         finally:
             devices.stop_ios(candidate_info)
+        _verify_artifact(app_path, app_details)
 
     return coverage_summary(baseline_graph, candidate_replay)
 
@@ -1109,6 +1154,67 @@ def compare_installed_cmd(args):
         return 0
 
 
+def _inspect_design_target(driver, server, system, device_id, app_id, target):
+    if not driver.is_app_installed(app_id):
+        raise ValueError("The selected app is missing from the device.")
+    device, apps = report_metadata.installed_details(driver, server, system, device_id, [app_id])
+    target.update(device, **apps.get(app_id, {}))
+    target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion") or target.get("osVersion")
+
+
+@contextmanager
+def manual_device_lock():
+    lock = _acquire_run_lock()
+    try:
+        yield
+    finally:
+        _release_run_lock(lock)
+
+
+def capture_design_screen(cfg, system, device_id, app_id, name):
+    """Dashboard capture. Use the CLI device lock without navigating the app."""
+    import hashlib
+    from PIL import Image
+    from osdiff import design
+
+    handle = None
+    try:
+        cfg = {**cfg, "_privateIdentifiers": [device_id]}
+        folder = _new_run_root("-manual", cfg)
+        handle = start_appium(cfg, folder)
+        server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+        runtime = {"udid": device_id, "preinstalled": True, "noReset": True,
+                   "sensitiveEnvNames": cfg["appium"].get("sensitiveEnvNames", []),
+                   "sensitiveRegions": cfg.get("artifactPrivacy", {}).get("sensitiveRegions", {}),
+                   "screenMapPolicy": cfg.get("crawler", {})}
+        target = {"platform": system, "role": "app", "appId": app_id}
+        def inspect_capture(driver):
+            observed = {}
+            _inspect_design_target(driver, server, system, device_id, app_id, observed)
+            require_target({**target, **observed})
+            for key in ("appVersion", "appBuild", "osVersion"):
+                if key in target and observed.get(key) != target[key]:
+                    raise ValueError("Cannot confirm the same app version, build and OS throughout the capture.")
+            target.update(observed)
+
+        cleanup = design.capture_open_screen(server, runtime, system, app_id, folder, inspect_capture)
+        run = json.loads((folder / "run-summary.json").read_text())[0]
+        if cleanup or run["status"] != "passed":
+            raise ValueError(cleanup or run.get("captureError") or "Could not verify the open screen.")
+        path = folder / "open-screen/current/screen.png"
+        # Keep the user label in metadata even when it contains path separators.
+        stem = re.sub(r'[^\w .-]', "_", name)[:55].strip(" .") or "screen"
+        path = path.rename(folder / f"capture-{stem}.png")
+        with Image.open(path) as image:
+            record = {"name": name, "file": path.name, "target": target, "size": list(image.size),
+                      "capturedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+                      "digest": hashlib.sha256(path.read_bytes()).hexdigest()}
+        write_json(folder / "capture.json", record)
+        return {**record, "capture": str(path)}
+    finally:
+        stop_appium(handle, cfg)
+
+
 def compare_design_cmd(args):
     """Compare one preinstalled app with approved Figma PNG exports."""
     from osdiff import design, installed
@@ -1119,9 +1225,17 @@ def compare_design_cmd(args):
     cfg = load_config(args.config)
     system = args.platform
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
-    density = design.viewport_density(args.viewport, args.density, system, server, current=args.current_screen)
+    manual = cfg.get("_manualCaptures") if getattr(args, "manual_batch", False) else None
+    if getattr(args, "manual_batch", False) and not manual:
+        raise ValueError("Start a manual capture batch from the dashboard.")
+    density = design.viewport_density(args.viewport, args.density, system, server, current=bool(manual) or args.current_screen)
     issues = None
-    if args.current_screen or args.approved_map:
+    if manual:
+        if args.scenario or args.design_manifest or args.design_folder or args.reference_png or args.screen_name:
+            raise ValueError("Manual capture batches cannot include other navigation inputs.")
+        revision, frames = design.manual_references(manual, args.design_revision, system, args.app_id,
+            budget=args.max_changed_ratio, ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom)
+    elif args.current_screen or args.approved_map:
         if (args.scenario or args.design_manifest or args.design_folder
                 or not all((args.reference_png, args.design_revision, args.screen_name))):
             raise ValueError("Choose a design PNG, revision, and screen name for the selected navigation mode.")
@@ -1156,18 +1270,25 @@ def compare_design_cmd(args):
                "designReference": {"revision": revision, "navigation": "current" if args.current_screen
                                    else "approved-screen" if args.approved_map else "procedure",
                                    "viewports": []}}
+    if manual:
+        target.update(manual[0]["target"])
+        details["designReference"]["navigation"] = "manual"
+        details["designReference"]["scope"] = cfg.get("_manualScope", {})
+        details["designReference"]["captureTimes"] = [row["capturedAt"] for row in manual]
+        details["designReference"]["viewports"] = [row["viewport"] for row in manual if row.get("viewport")]
     if issues is not None:
         details["designReference"]["folderBatch"] = True
     if args.approved_map:
         runtime["approvedDesignCheckpoint"] = next(iter(frames))[1]
 
     def inspect_session(driver):
-        if not driver.is_app_installed(args.app_id):
-            raise ValueError("The selected app is missing from the device.")
-        device, apps = report_metadata.installed_details(driver, server, system, args.device, [args.app_id])
-        target.update(device, **apps.get(args.app_id, {}))
-        target["osVersion"] = driver.capabilities.get("platformVersion") or driver.capabilities.get("appium:platformVersion")
+        _inspect_design_target(driver, server, system, args.device, args.app_id, target)
 
+    if args.viewport == "match" and not manual:
+        for scenario in scenarios:
+            sizes = {frame["screenshotSize"] for (name, _), frame in frames.items() if name == scenario["name"]}
+            if len(sizes) > 1 and any(step["type"] != "checkpoint" for step in scenario["steps"]):
+                raise ValueError("Split this procedure into one independent scenario per viewport to avoid repeating actions.")
     input_paths = [frame["png"] for frame in frames.values()]
     input_paths.extend(args.scenario or [])
     input_paths.extend(Path(path).expanduser() for path in (args.design_manifest, args.approved_map) if path)
@@ -1175,14 +1296,17 @@ def compare_design_cmd(args):
         folder = Path(args.design_folder).expanduser().resolve()
         input_paths.extend(folder / filename for filename, _ in issues)
     with _test_run(cfg, "-design", details, input_paths=input_paths, sensitive_values=(args.device,),
-                   needs_appium=bool(frames)) as (run_root, report_root, input_bundle):
+                   needs_appium=bool(frames) and not manual) as (run_root, report_root, input_bundle):
         references = design.stage_references(frames, report_root, issues=issues)
         output = run_root / system
-        print(f"Capturing {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
+        verb = "Comparing saved captures for" if manual else "Capturing"
+        print(f"{verb} {len(references)} mapped checkpoint(s) on {args.app_id}…", flush=True)
         failures = []
         capture_failures = []
         match_viewport = args.viewport == "match"
-        if args.current_screen:
+        if manual:
+            design.stage_manual(manual, output)
+        elif args.current_screen:
             cleanup = design.capture_open_screen(server, runtime, system, args.app_id, output, inspect_session)
             if cleanup:
                 failures.append(cleanup)
@@ -1201,7 +1325,11 @@ def compare_design_cmd(args):
                     with context:
                         cleanup = installed.run_preinstalled_target(
                             server, runtime, system, args.app_id,
-                            [scenario for scenario in scenarios if scenario["name"] in selected],
+                            [scenario if any(step["type"] != "checkpoint" for step in scenario["steps"]) else
+                             {**scenario, "steps": [step for step in scenario["steps"] if
+                                (scenario["name"], step["id"]) in references and
+                                (not size or references[scenario["name"], step["id"]]["screenshotSize"] == size)]}
+                             for scenario in scenarios if scenario["name"] in selected],
                             output / design.viewport_name(size) if size else output, inspect_session=inspect_session,
                         )
                 except (RuntimeError, ValueError, OSError, WebDriverException) as exc:
@@ -1219,6 +1347,10 @@ def compare_design_cmd(args):
                 if cleanup:
                     failures.append(cleanup)
         results = design.evaluate(output, report_root, system, references, cfg["comparison"], by_viewport=match_viewport)
+        if manual:
+            scope = details["designReference"]["scope"]
+            scope.update(compared=sum(r["comparisonStatus"] != "INVALID" for r in results),
+                         invalid=sum(r["comparisonStatus"] == "INVALID" for r in results))
         results.extend(capture_failures)
         for index, (filename, reason) in enumerate(issues or [], 1):
             row = _invalid_run_result(system, f"{filename}. {reason}", f"__design_png_{index:03d}__")
@@ -1241,16 +1373,23 @@ def list_real_devices_cmd(args):
     print("\nAndroid physical devices")
     if devices.adb_path():
         devices_found = []
-        for item in market.list_android_devices():
+        diagnostics = []
+        for item in market.list_android_devices(diagnostics):
             serial = item.get("serial", "")
-            if serial.startswith("emulator-"):
+            try:
+                if market._android_is_emulator(serial):
+                    continue
+            except (RuntimeError, ValueError, OSError):
+                diagnostics.append("Unable to verify an Android device. Check ADB and authorization.")
                 continue
             devices_found.append(item)
             print(
                 f"- serial={serial} model={item.get('model','?')} "
                 f"device={item.get('device','?')} product={item.get('product','?')}"
             )
-        if not devices_found:
+        for message in diagnostics:
+            print(message)
+        if not devices_found and not diagnostics:
             print("(none)")
     else:
         print("(adb not found)")
@@ -1259,36 +1398,15 @@ def list_real_devices_cmd(args):
     if platform.system() != "Darwin":
         print("(requires macOS + Xcode)")
         return 0
-    try:
-        proc = subprocess.run(
-            ["xcrun", "xctrace", "list", "devices"],
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        output = proc.stdout or proc.stderr
-        physical = []
-        in_simulators = False
-        for line in output.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("== Simulators"):
-                in_simulators = True
-                continue
-            if stripped.startswith("== Devices"):
-                in_simulators = False
-                continue
-            if in_simulators or not stripped:
-                continue
-            if re.search(r"\([0-9A-Fa-f-]{20,}\)\s*$", stripped) and (
-                "iPhone" in stripped or "iPad" in stripped or "iPod" in stripped
-            ):
-                physical.append(stripped)
-        for line in physical:
-            print(f"- {line}")
-        if not physical:
-            print("(none detected; confirm trust/Developer Mode in Xcode)")
-    except Exception as exc:
-        print(f"(unable to list: {exc})")
+    from osdiff.dashboard import _ios_inventory
+    inventory = _ios_inventory()
+    physical = [row for row in inventory["devices"] if not row["virtual"]]
+    for row in physical:
+        print(f"- {row['name']} {row['version']} ({row['id']})")
+    for issue in inventory.get("diagnostics", []):
+        print(issue)
+    if not physical and not inventory.get("diagnostics"):
+        print("(none detected)")
     return 0
 
 
@@ -1331,6 +1449,8 @@ def market_run_cmd(args):
             raise ValueError("--unsafe-full-crawl applies only to automatic market runs.")
         scenario_paths = scenario_files(args)
         scenarios = installed.load_scenarios(scenario_paths, platform_name)
+        for scenario in scenarios:
+            screen_map.validate_review(scenario, platform=platform_name, app_id=args.app_id)
     policy = cfg.get("marketMode", {})
     crawler_cfg = dict(cfg.get("crawler", {}))
     crawler_cfg["sensitiveValues"] = [
@@ -1394,9 +1514,9 @@ def market_run_cmd(args):
         )
 
         print("\nMarket provenance gate")
-        print(f"Baseline:  {baseline.get('deviceName')} | OS {baseline.get('osVersion')} | "
+        print(f"Baseline:  {baseline.get('model')} | OS {baseline.get('osVersion')} | "
               f"app {baseline.get('appVersion')} build {baseline.get('appBuild')}")
-        print(f"Candidate: {candidate.get('deviceName')} | OS {candidate.get('osVersion')} | "
+        print(f"Candidate: {candidate.get('model')} | OS {candidate.get('osVersion')} | "
               f"app {candidate.get('appVersion')} build {candidate.get('appBuild')}")
         print(f"Exact app version/build match: {validation.get('sameAppVersionAndBuild')}")
         print(f"Market provenance valid: {validation.get('valid')}")
@@ -1450,6 +1570,8 @@ def market_run_cmd(args):
                     server, runtime, platform_name, args.app_id, scenarios, run_root / platform_name / role,
                 )
                 verify_capture_identity(role, device)
+                if not validation["valid"]:
+                    break
                 if cleanup_error:
                     cleanup_results.append(_invalid_run_result(
                         platform_name, cleanup_error, f"__{role}_session_cleanup__",
@@ -1473,24 +1595,26 @@ def market_run_cmd(args):
                 crawler_cfg,
             )
             verify_capture_identity("baseline", baseline)
-            print(
-                f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
-                "on candidate physical device ..."
-            )
-            candidate_replay = replay_candidate_graph(
-                server,
-                market.market_runtime(
-                    candidate,
+            candidate_replay = {"reproducedScreens": 0, "failedPaths": [{"reason": "baseline_identity_changed"}]}
+            if validation["valid"]:
+                print(
+                    f"[market] Replaying {baseline_graph.get('discoveredScreens', 0)} baseline screens "
+                    "on candidate physical device ..."
+                )
+                candidate_replay = replay_candidate_graph(
+                    server,
+                    market.market_runtime(
+                        candidate,
+                        platform_name,
+                        reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
+                        reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
+                    ),
                     platform_name,
-                    reset_strategy=policy.get("androidResetStrategy") if platform_name == "android" else policy.get("iosResetStrategy"),
-                    reset_command=policy.get("iosResetCommand") if platform_name == "ios" else None,
-                ),
-                platform_name,
-                baseline_graph,
-                run_root / platform_name / "candidate",
-                crawler_cfg,
-            )
-            verify_capture_identity("candidate", candidate)
+                    baseline_graph,
+                    run_root / platform_name / "candidate",
+                    crawler_cfg,
+                )
+                verify_capture_identity("candidate", candidate)
             coverage_item = coverage_summary(baseline_graph, candidate_replay)
             coverage = {platform_name: coverage_item}
             write_json(report_root / "coverage.json", coverage)
@@ -1639,14 +1763,17 @@ def map_screens_cmd(args):
     if mapping.get("error"):
         print(mapping["error"])
         return 3
-    print(f"Ready for review. {len(mapping['screens'])} screen state(s) mapped.")
+    if mapping.get("stopReason"):
+        print(f"Partial draft saved. {len(mapping['screens'])} screen state(s) mapped. {mapping['stopReason']}")
+    else:
+        print(f"Ready for review. {len(mapping['screens'])} screen state(s) mapped.")
     return 0
 
 
 def dashboard_cmd(args):
     from osdiff.dashboard import serve
 
-    return serve(TOOL_ROOT, args.config, args.port, args.open)
+    return serve(TOOL_ROOT, args.config, args.port, args.open, capture=capture_design_screen, device_lock=manual_device_lock)
 
 
 def check_readiness_cmd(args):
@@ -1702,6 +1829,7 @@ def main():
     design_parser.add_argument("--design-folder", help="Compare every PNG in this local folder using procedure checkpoints")
     design_target = design_parser.add_mutually_exclusive_group()
     design_target.add_argument("--approved-map", help="Approved map containing the named screen")
+    design_target.add_argument("--manual-batch", action="store_true", help=argparse.SUPPRESS)
     design_target.add_argument("--current-screen", action="store_true", help="Capture the currently open app screen")
     design_parser.add_argument("--screen-name", help="Screen name or approved screen ID")
     design_parser.add_argument("--reference-png", help="PNG for a named or currently open screen")
@@ -1825,7 +1953,15 @@ def main():
         print("\nCancelled.")
         return 130
     except Exception as exc:
-        print(f"\nERROR: {exc}", file=sys.stderr)
+        ids = [value for key, value in vars(args).items() if "device" in key and isinstance(value, str)]
+        try:
+            config = load_config(args.config)
+            ids.extend(config.get("crawler", {}).get("sensitiveValues", []))
+            ids.extend(os.getenv(name) for name in config.get("appium", {}).get("sensitiveEnvNames", []))
+        except (OSError, TypeError, ValueError, AttributeError):
+            pass
+        message = redact_values(str(exc).split("Stacktrace:")[0], ids)[:600]
+        print(f"\nERROR: {message}", file=sys.stderr)
         return 1
     finally:
         _release_run_lock(lock)

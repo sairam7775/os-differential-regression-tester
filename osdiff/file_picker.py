@@ -8,6 +8,7 @@ import threading
 
 # Only these fixed choices reach a native dialog. File contents stay in place.
 _CHOICES = {
+    "scenario-folder": ("Choose a folder with Excel or JSON scenarios", ()),
     "scenarios": ("Choose Excel or JSON scenarios", (".xlsx", ".json")),
     "manifest": ("Choose a design manifest", (".json",)),
     "png": ("Choose a Figma export", (".png",)),
@@ -25,7 +26,7 @@ function run(args) {
     try {
         app.activate();
         let result;
-        if (args[1] === "folder") {
+        if (args[1] === "folder" || args[1] === "scenario-folder") {
             result = app.chooseFolder(options);
         } else {
             options.ofType = args.slice(2);
@@ -50,7 +51,7 @@ def _tk_picker(kind):
     window = tkinter.Tk()
     window.withdraw()
     try:
-        if kind in {"folder", "app"}:
+        if kind in {"folder", "scenario-folder", "app"}:
             folder = filedialog.askdirectory(parent=window, title=title, mustexist=True)
             return [folder] if folder else []
         selected = filedialog.askopenfilename(
@@ -89,7 +90,7 @@ def choose_paths(kind, root):
             raise ValueError("Choose a local path without line breaks.")
         if suffixes and path.suffix.lower() not in suffixes:
             raise ValueError("Choose a file ending in " + " or ".join(suffixes) + ".")
-        if not (path.is_dir() if kind in {"folder", "app"} else path.is_file()):
+        if not (path.is_dir() if kind in {"folder", "scenario-folder", "app"} else path.is_file()):
             raise ValueError("The selection is unavailable. Choose it again.")
         selected.append(path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path))
     return list(dict.fromkeys(selected))

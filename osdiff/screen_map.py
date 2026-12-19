@@ -16,26 +16,12 @@ from xml.etree import ElementTree
 from selenium.common.exceptions import TimeoutException
 
 from osdiff import crawler
+from osdiff.crawler import _navigation_label, _words
 from osdiff.fsutil import redact_values, write_json
 from osdiff.runner import _launch_installed, _save_verified_screenshot, _stop_installed
 
 _APP = "${APP_ID}"
 INPUT_PREFIX = "OSDIFF_MAPPING_INPUT "
-_NAVIGATION = re.compile(
-    r"(?:(?:open|show|view|go to) )?(?:home|settings|preferences|about(?: us)?|help(?: center)?|faq|"
-    r"information|info|news|notifications?|menu|navigation|back|navigate up|close|cancel|"
-    r"library|gallery|photos|images|history|profile|dashboard|search|browse|explore|favorites|"
-    r"details|overview|tutorial|accessibility|appearance|privacy policy|terms(?: of service| of use| and conditions)?|"
-    r"theme|language|notifications settings|account settings|other settings|others|support|"
-    r"region settings|language settings|display settings|theme settings|appearance settings|app mode settings|"
-    r"設定|メニュー|ヘルプ|外観|表示設定|その他|詳細|履歴|お知らせ|戻る|閉じる|"
-    r"(?:open source |oss )?licen[cs]es?|legal|advanced|display|general|options)"
-)
-_EXTRA_DENIES = (
-    r"\b(?:agree|accept|allow|confirm|save|apply|add|enable|disable|send|submit|subscribe|checkout|"
-    r"order|upgrade|install|sign\s*(?:in|out|up)|log\s*(?:in|out)|upload|share|sync|shutter|"
-    r"camera|capture|transfer|reprint|payment|disconnect|unpair|finish|done)\b",
-)
 _IOS_TAPS = {"XCUIElementTypeButton", "XCUIElementTypeCell", "XCUIElementTypeLink", "XCUIElementTypeTab"}
 _IOS_SCROLLS = {"XCUIElementTypeTable", "XCUIElementTypeScrollView", "XCUIElementTypeCollectionView"}
 _IOS_OTHER = {"XCUIElementTypeSwitch", "XCUIElementTypeSlider", "XCUIElementTypePickerWheel",
@@ -103,7 +89,7 @@ def scenario_digest(scenario):
     return _digest({key: value for key, value in scenario.items() if key != "review"})
 
 
-def validate_review(scenario):
+def validate_review(scenario, *, platform=None, app_id=None):
     """Fail before device actions if a generated scenario lacks matching approval."""
     mapped_step = any(step.get("type") in {"mapped_relaunch", "mapped_action"} or "mappedScreen" in step
                       for step in scenario.get("steps", []) if isinstance(step, dict))
@@ -117,6 +103,44 @@ def validate_review(scenario):
             or not isinstance(review, dict) or review.get("status") != "approved"
             or review.get("digest") != scenario_digest(scenario)):
         raise ValueError("Generated scenario needs a matching screen map approval in the dashboard.")
+    if ((platform and mapping.get("platform") != platform) or (app_id and mapping.get("appId") != app_id)
+            or mapping.get("platform") not in {"android", "ios"} or not mapping.get("appId")
+            or scenario.get("platforms") != [mapping["platform"]]):
+        raise ValueError("The approved map must match the baseline app and platform.")
+    try:
+        screens = mapping["screens"]
+        by_id = {row["id"]: row for row in screens}
+        if len(by_id) != len(screens) or screens[0]["path"]:
+            raise ValueError
+        fingerprints = [row["match"]["fingerprint"] for row in screens]
+        if (any(not isinstance(key, str) or not key for key in fingerprints)
+                or len(set(fingerprints)) != len(screens)):
+            raise ValueError
+        for row in screens:
+            if (not isinstance(row["controls"], list) or not isinstance(row["path"], list)
+                    or not isinstance(row["id"], str) or not row["id"]):
+                raise ValueError
+            current = screens[0]["id"]
+            for ref in row["path"]:
+                index = ref["control"]
+                if (set(ref) != {"control", "screen", "label"} or ref["screen"] != current
+                        or type(index) is not int or index < 0):
+                    raise ValueError
+                control = by_id[current]["controls"][index]
+                if control["label"] != ref["label"]:
+                    raise ValueError
+                current = control["destination"]
+            if current != row["id"]:
+                raise ValueError
+            for control in row["controls"]:
+                if control.get("destination") is not None and (
+                        control["destination"] not in by_id or control.get("status") not in {"mapped", "unchanged"}
+                        or control.get("kind") not in {"tap", *_GESTURES} or not control.get("identity")):
+                    raise ValueError
+        if scenario["steps"] != _steps(screens):
+            raise ValueError
+    except (IndexError, TypeError, KeyError, AttributeError, ValueError) as exc:
+        raise ValueError("Map approval requires valid routes and the original generated steps.") from exc
 
 
 def _portable(attrs, app_id):
@@ -126,21 +150,6 @@ def _portable(attrs, app_id):
     if attrs.get("resource-id", "").startswith(app_id + ":id/"):
         attrs["resource-id"] = _APP + attrs["resource-id"][len(app_id):]
     return attrs
-
-
-def _words(value):
-    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", value)
-    return " ".join(re.sub(r"[^\w]+|_", " ", value.lower()).split())
-
-
-def _navigation_label(value):
-    words = _words(value).split()
-    decorations = {"btn", "button", "icon", "tab", "row", "item", "link", "cell", "nav", "layout"}
-    while words and words[0] in decorations:
-        words.pop(0)
-    while words and words[-1] in decorations:
-        words.pop()
-    return bool(_NAVIGATION.fullmatch(" ".join(words)))
 
 
 class _RoutePriority(IntEnum):
@@ -225,9 +234,7 @@ def _exclude_external_routes(state, path, cfg):
 
 
 def _denied(labels, cfg):
-    return crawler._danger_reason(" ".join(map(_words, labels)), {
-        "denyKeywords": [*cfg.get("denyKeywords", []), *_EXTRA_DENIES],
-    }) or crawler._danger_reason(" ".join(labels), cfg)
+    return crawler.navigation_denial(labels, cfg)
 
 
 def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(), row_label=None):
@@ -377,6 +384,22 @@ def _choice_gate(nodes, platform):
     return None, None
 
 
+def _banner_nodes(nodes, app_id, activity, banner):
+    """Isolate a known rotating Home pager only during keep-open observation."""
+    if not banner or activity != banner["activity"]:
+        return set()
+    ids = [(node, role, _portable(node.attrib, app_id).get("resource-id"))
+           for node, _, role, surface in nodes if not surface]
+    pagers = [node for node, role, key in ids if role in _ANDROID_PAGERS and key == banner["pager"]]
+    if len(pagers) != 1 or not any(key == banner["anchor"] for _, _, key in ids):
+        return set()
+    banner_nodes = set(pagers[0].iter())
+    # The caption is a sibling of the pager and disappears on image-only slides.
+    banner_nodes.update(node for node, role, key in ids if key and key == banner.get("caption")
+                        and role == "android.widget.TextView" and not crawler._truthy(node.get("clickable")))
+    return banner_nodes
+
+
 def snapshot(driver, platform, app_id, cfg, secrets):
     activity = _foreground(driver, platform, app_id)
     root = crawler._xml_root(driver.page_source)
@@ -412,8 +435,15 @@ def snapshot(driver, platform, app_id, cfg, secrets):
     if activity:
         markers[_digest(("activity", activity))] = 3
 
+    banner_nodes = _banner_nodes(nodes, app_id, activity, cfg.get("rotatingBanner"))
     for node, depth, role, surface in nodes:
         attrs = _portable(node.attrib, app_id)
+        if node in banner_nodes:
+            # Inventory the changing controls but never navigate or match by slide.
+            if crawler._truthy(attrs.get("clickable")) or crawler._is_scrollable(platform, attrs):
+                controls.append(_control(platform, attrs, "surface", cfg, secrets,
+                                         blocked="Rotating banner excluded from automatic navigation"))
+            continue
         if platform == "ios" and role in {"AppiumAUT", "XCUIElementTypeApplication"}:
             continue
         input_field = crawler._is_input(platform, attrs) or role in {"XCUIElementTypeTextView", "XCUIElementTypeSearchField"}
@@ -492,6 +522,8 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         if control["status"] == "unexplored" and identities[(control["kind"], control["identity"])] > 1:
             control.update(status="blocked", reason="More than one control has the same identity")
     titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
+    if banner_nodes:
+        titles = ("Home",)
     splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
     return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash,
                     _pager_pages(activity, rows, pagers), _pager_buttons(controls, cfg.get("pagerNavigation", {})),
@@ -537,7 +569,9 @@ def _scroll(driver, bounds, kind):
         driver.swipe(start, y, end, y, 450)
         return
     x = (x0 + x1) // 2
-    driver.swipe(x, y0 + int((y1 - y0) * .78), x, y0 + int((y1 - y0) * .25), 450)
+    bottom, top = y0 + int((y1 - y0) * .78), y0 + int((y1 - y0) * .25)
+    start, end = (top, bottom) if kind == "scroll_up" else (bottom, top)
+    driver.swipe(x, start, x, end, 450)
 
 
 def _move(driver, platform, app_id, current, reviewed, cfg):
@@ -553,9 +587,8 @@ def _move(driver, platform, app_id, current, reviewed, cfg):
     control = controls[0]
     _foreground(driver, platform, app_id)
     if kind == "tap":
-        # Nested rows must use the selector derived from the current visible child.
-        locators = control["locators"] if control.get("parentIdentity") else reviewed["locators"]
-        _tap(driver, platform, app_id, {**control, "locators": locators}, cfg)
+        # Derive selectors from the verified live hierarchy, including variant namespaces.
+        _tap(driver, platform, app_id, control, cfg)
     elif kind in _GESTURES:
         _scroll(driver, control["bounds"], kind)
     else:
@@ -888,6 +921,7 @@ class Playback:
         self.platform = platform
         mapping = scenario["screenMap"]
         self.app_id = app_id or runtime.get("appPackage" if platform == "android" else "bundleId") or mapping["appId"]
+        validate_review(scenario, platform=platform, app_id=runtime.get("variantBaselineId") or self.app_id)
         self.cfg = _app_policy(runtime.get("screenMapPolicy", {}), mapping["appId"])
         self.activity = runtime.get("appActivity")
         self.secrets = [runtime["udid"], *(os.getenv(name) for name in runtime.get("sensitiveEnvNames", []))]
@@ -905,12 +939,7 @@ class Playback:
         if current.splash:
             raise MappingBlocked("App is still on its splash screen.")
         exact = self.by_fingerprint.get(current.fingerprint)
-        if exact is None:
-            matches = [screen["id"] for screen in self.screens.values()
-                       if screen["match"]["markers"] and current.markers.keys() >= set(screen["match"]["markers"])]
-        else:
-            matches = [exact]
-        if matches == [screen_id]:
+        if exact == screen_id:
             return current
         raise MappingBlocked(f"Could not verify arrival at {screen_id} from the reviewed map.")
 

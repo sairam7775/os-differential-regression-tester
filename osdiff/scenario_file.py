@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 from zipfile import BadZipFile
@@ -138,6 +139,66 @@ def _load_excel(path):
         workbook.close()
 
 
+def expanded_text(value):
+    if not isinstance(value, str):
+        raise ValueError("Enter text as a string.")
+    variables = re.findall(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)", value)
+    if any(not os.environ.get(a or b) for a, b in variables):
+        raise ValueError("A required scenario environment variable is missing or empty.")
+    return os.path.expandvars(value)
+
+
+def _platforms(values):
+    if not isinstance(values, (list, tuple)) or not values or any(x not in ("android", "ios") for x in values):
+        raise ValueError("Choose android or ios for each scenario platform.")
+    return set(values)
+
+
+def _validate_step(step, platforms):
+    kind = step["type"]
+    if kind not in (*ACTIONS, "swipe", "activate_app", "terminate_app", "mapped_relaunch", "mapped_action",
+                    "return_to_app", "system_alert", "system_tap"):
+        raise ValueError(f"Unsupported action {kind}")
+    scope = _platforms(step["platforms"]) if "platforms" in step else platforms
+    if not scope <= platforms:
+        raise ValueError("Step platform is outside its scenario.")
+    for key in ("continueOnFailure", "clear", "secure"):
+        if key in step and type(step[key]) is not bool:
+            raise ValueError(f"{key} must be true or false.")
+    if kind == "type_text":
+        expanded_text(step.get("text"))
+    if kind in ("activate_app", "terminate_app") and not step.get("appId"):
+        raise ValueError("An application ID is required.")
+    assertions = step.get("assertions", [])
+    if not isinstance(assertions, list) or (assertions and kind != "checkpoint"):
+        raise ValueError("Assertions must be a list on a checkpoint.")
+    for item in assertions:
+        if not isinstance(item, dict) or item.get("type") not in ("text_equals", "enabled", "displayed", "element_present"):
+            raise ValueError("Unsupported assertion.")
+        if item["type"] in ("enabled", "displayed") and type(item.get("value", True)) is not bool:
+            raise ValueError("Use a boolean assertion value.")
+        if item["type"] == "text_equals":
+            expanded_text(item.get("value"))
+    for item in [step, *assertions]:
+        for key in ("timeout", "seconds", "durationMs", "settleSeconds", "startX", "startY", "endX", "endY"):
+            if key not in item:
+                continue
+            v = item[key]
+            maximum = 1 if key.endswith(("X", "Y")) else 60000 if key == "durationMs" else 3600
+            if (type(v) not in (int, float) or not 0 <= v <= maximum or
+                    (key == "durationMs" and not v)):
+                raise ValueError(f"Invalid {key}.")
+        if item is step and kind not in ("tap", "type_text", "wait_for", "return_to_app", "system_tap"):
+            continue
+        locator = item.get("locator")
+        for system in scope:
+            spec = locator.get(system, locator) if isinstance(locator, dict) else {}
+            if (not isinstance(spec, dict) or spec.get("strategy") not in LOCATORS
+                    or not isinstance(spec.get("value"), str) or not spec["value"].strip()
+                    or spec["strategy"].startswith("ios_" if system == "android" else "android_")):
+                raise ValueError(f"Provide a valid {system} locator.")
+
+
 def read_scenario(path):
     path = Path(path)
     scenario = _load_excel(path) if path.suffix.lower() == ".xlsx" else json.loads(path.read_text(encoding="utf-8"))
@@ -156,10 +217,12 @@ def validate_artifact_paths(scenarios):
         if name.casefold() in names:
             raise ValueError(f"Duplicate scenario name: {name!r}")
         names.add(name.casefold())
-        platforms = set(scenario.get("platforms", ("android", "ios")))
+        platforms = _platforms(scenario.get("platforms", ("android", "ios")))
+        validate_scenario(scenario)
         for step in scenario["steps"]:
             if not isinstance(step, dict) or not isinstance(step.get("type"), str):
                 raise ValueError(f"Invalid step in scenario {name!r}")
+            _validate_step(step, platforms)
             if step["type"] != "checkpoint":
                 continue
             checkpoint = _identifier(step.get("id"), f"Checkpoint ID in {name!r}")

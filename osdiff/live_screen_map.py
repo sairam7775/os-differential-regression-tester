@@ -21,6 +21,7 @@ class OpenScreenMap:
     def __init__(self, driver, platform, app_id, out_root, cfg, secrets, regions, progress, request_input):
         self.driver, self.platform, self.app_id = driver, platform, app_id
         self.out_root, self.cfg = out_root, mapping._app_policy(cfg, app_id)
+        self.cfg["rotatingBanner"] = cfg.get("screenMapRotatingBanner", {}).get(app_id)
         self.secrets, self.regions = secrets, regions
         self.progress, self.request_input = progress, request_input
         self.limits = mapping._mapping_limits(cfg)
@@ -153,6 +154,23 @@ class OpenScreenMap:
                 return observed
             if current.fingerprint == self.states[destination].fingerprint:
                 mapping._exclude_external_routes(current, arrived["path"], self.cfg)
+                # Back can leave the entire activity after a vertical scroll.
+                # Only reverse within the same uniquely identified native container.
+                if incoming["kind"] == "scroll_down":
+                    containers = [c for c in current.controls if c["kind"] == "scroll_down"
+                                  and c["status"] == "unexplored" and c["identity"] == incoming["identity"]
+                                  and any(loc["strategy"] == "id" for loc in c["locators"])]
+                    if len(containers) == 1:
+                        self._verify_foreground()
+                        mapping._foreground(self.driver, self.platform, self.app_id)
+                        mapping._scroll(self.driver, containers[0]["bounds"], "scroll_up")
+                        time.sleep(float(self.cfg.get("settleSeconds", .6)))
+                        returned = self._snapshot(route, can_skip=False)
+                        observed = self.seen.get(returned.fingerprint)
+                        if observed in ancestors:
+                            self.transitions.append({"from": destination, "label": "Scroll up", "to": observed})
+                            return observed
+                        raise mapping.MappingBlocked("Scroll did not return to a verified screen.")
                 # Use an inverse pager action only inside the same identified container.
                 move = mapping._pager_direction(parent_state, incoming)
                 reverse = ({"swipe_left": "swipe_right", "swipe_right": "swipe_left"}[move[0]], move[1]) if move else None
@@ -186,11 +204,14 @@ class OpenScreenMap:
                 pass
         return None
 
-    def _explore(self, screen):
+    def _explore(self, screen, skipped_taps=()):
         path = screen["path"]
+        skipped_taps = set(skipped_taps)
         if len(path) >= self.limits["maxDepth"]:
             return
         candidates = mapping._ranked_controls(self.states[screen["id"]], path, self.screens)
+        static_titles = self.cfg.get("screenMapStaticDocuments", {}).get(self.app_id, [])
+        static_document = any(title in static_titles for title in self.states[screen["id"]].headings)
         # Visit read-only documents before settings that may need a decision.
         documents = {"licenses", "open source licenses", "terms of use"}
         candidates.sort(key=lambda entry: not (
@@ -199,6 +220,12 @@ class OpenScreenMap:
         has_back = any(_back_control(c) for _, _, c in candidates)
         attempted_here = 0
         for rank, index, control in candidates:
+            if control["kind"] == "tap" and control["identity"] in skipped_taps:
+                control.update(status="blocked", reason="Operator skipped this control earlier in the same menu")
+                continue
+            if static_document and control["kind"] == "scroll_down":
+                control["reason"] = "Read-only document captured without scrolling its text"
+                continue
             if _back_control(control):
                 continue
             if has_back and path and control["label"] == "Home":
@@ -234,7 +261,8 @@ class OpenScreenMap:
                     return destination
                 if destination == screen["id"]:
                     continue
-                resumed = self._explore(arrived) if new else None
+                carry = skipped_taps if control["kind"] == "scroll_down" else ()
+                resumed = self._explore(arrived, carry) if new else None
                 if self.stop_reason:
                     return
                 if not resumed:
@@ -259,6 +287,8 @@ class OpenScreenMap:
                     return
                 status = "blocked" if isinstance(exc, mapping.MappingBlocked) else "failed"
                 control.update(status=status, reason=reason)
+                if reason == "Operator skipped the device action." and control["kind"] == "tap":
+                    skipped_taps.add(control["identity"])
                 # A failed action can leave the known source intact. Other controls
                 # are safe to inspect only if that source is still verified.
                 try:

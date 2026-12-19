@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageCms
 
 from osdiff import compare
-from osdiff.fsutil import private_file, write_json
+from osdiff.evidence import require_target
+from osdiff.fsutil import private_dir, private_file, write_json
 from osdiff.scenario_file import read_scenario
 from osdiff.screen_map import validate_review
 from osdiff.system_ui import is_system_step
@@ -94,7 +95,7 @@ def load_manifest(path, scenarios, platform, *, issues=None):
         regions = []
         for mask in masks:
             x1, y1, x2, y2 = _crop(mask, size, "ignoreRegions rectangle")
-            regions.append({"x": x1, "y": y1, "width": x2 - x1 - 1, "height": y2 - y1 - 1})
+            regions.append({"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1})
         frames[key] = {"name": _text(entry["frame"], "frame name"), "png": png, "size": size,
                        "screenshotSize": source_size, "crop": crop, "ignoreRegions": regions, "budget": budget}
     return revision, frames
@@ -248,7 +249,7 @@ def direct_reference(png, revision, name, platform, app_id, *, screen_map=None, 
     if (any(type(value) is not int or value < 0 for value in (ignore_top, ignore_bottom))
             or ignore_top + ignore_bottom > size[1] / 4):
         raise ValueError("Top and bottom ignored strips must cover at most 25% of the frame height.")
-    regions = [{"x": 0, "y": y, "width": size[0] - 1, "height": height - 1}
+    regions = [{"x": 0, "y": y, "width": size[0], "height": height}
                for y, height in ((0, ignore_top), (size[1] - ignore_bottom, ignore_bottom)) if height]
     frame = _full_frame(png, name, budget, regions, size=size)
     return revision, {(scenario["name"], screen_id): frame}, scenario
@@ -283,62 +284,175 @@ def viewport_density(viewport, density, platform, server, *, current=False):
     return int(density)
 
 
+def manual_images(source):
+    """Read a local PNG or a directory of exports before any device changes."""
+    source = Path(source).resolve()
+    files = (sorted((p for p in source.iterdir() if p.suffix.lower() == ".png"), key=lambda p: p.name.casefold())
+             if source.is_dir() else [source])
+    if not 1 <= len(files) <= 50:
+        raise ValueError("Choose a PNG or a folder with 1–50 PNG files.")
+    result = []
+    for path in files:
+        if path.is_symlink() or path.suffix.lower() != ".png" or not path.is_file():
+            raise ValueError("Select local Figma PNG files.")
+        size = _reference_size(path)
+        with Image.open(path) as image:
+            dpi = image.info.get("dpi", (0, 0))
+            image.verify()
+        scale = re.search(r"@([1-6](?:\.\d+)?)x$", path.stem, re.I)
+        hint = None
+        if scale:
+            hint = round(float(scale[1]) * 160)
+        elif dpi and all(abs(axis - round(dpi[0] / 72) * 72) < .1 for axis in dpi) and 2 <= round(dpi[0] / 72) <= 4:
+            # Some Figma exports encode a multiple of 72 dpi. This is a hint, not Android DPI.
+            hint = round(dpi[0] / 72) * 160
+        result.append({"referenceDigest": hashlib.sha256(path.read_bytes()).hexdigest(), "png": str(path), "name": path.stem, "size": list(size), "densityHint": hint})
+    return result
+
+
+def manual_preview(path, expected_digest):
+    """Render only the selected PNG, without metadata or a persistent thumbnail."""
+    data = Path(path).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_digest:
+        raise ValueError("The Figma PNG changed. Reload the designs before capturing.")
+    _reference_size(BytesIO(data))
+    with Image.open(BytesIO(data)) as source:
+        image = source.convert("RGBA")
+        image.thumbnail((680, 880), Image.Resampling.LANCZOS)
+        image.info.clear()
+        output = BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+
+
+def _wm(serial, field, *values):
+    from osdiff import market
+
+    try:
+        return market._adb(serial, "shell", "wm", field, *values).strip()
+    except (RuntimeError, OSError) as exc:
+        raise RuntimeError(f"Could not query or set Android display {field}.") from exc
+
+
+def _display_value(serial, field):
+    pattern = r"[0-9]+x[0-9]+" if field == "size" else r"[0-9]+"
+    output = _wm(serial, field)
+    physical = re.search(rf"^Physical {field}: ({pattern})$", output, re.M)
+    override = re.search(rf"^Override {field}: ({pattern})$", output, re.M)
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    expected = [m[0] for m in (physical, override) if m]
+    if not physical or lines != expected:
+        raise RuntimeError(f"Could not verify the original Android display {field}.")
+    return physical[1], override[1] if override else None
+
+
+def current_display(serial):
+    return {field: override or physical for field in ("size", "density")
+            for physical, override in [_display_value(serial, field)]}
+
+
+def manual_density(serial, image, override):
+    display = current_display(serial)
+    width, height = map(int, display["size"].split("x"))
+    w, h = image["size"]
+    if (width > height) != (w > h):
+        raise ValueError("Use a PNG with the same orientation as the Android device's natural display.")
+    if override is not None:
+        density, source = override, "manual override"
+    elif image["densityHint"]:
+        density, source = image["densityHint"], "estimated from export scale"
+    else:
+        density, source = round(int(display["density"]) * w / width), "preserving the current logical width"
+    if not 72 <= density <= 1000 or min(w, h) * 160 / density < 200 or max(w, h) > 8192:
+        raise ValueError("The estimated viewport is outside the supported range. Check the PNG scale or set Android dpi.")
+    return density, source
+
+
+def _journal(serial):
+    key = hashlib.sha256(serial.encode()).hexdigest()
+    return Path(__file__).resolve().parents[1] / "runs" / ".display-recovery" / (key + ".json")
+
+
+def recover_display(serial):
+    journal = _journal(serial)
+    if not journal.exists():
+        return
+    try:
+        state = json.loads(journal.read_text())
+        original, requested, modified = state["original"], state["requested"], state["modified"]
+        patterns = {"size": r"[0-9]+x[0-9]+", "density": r"[0-9]+"}
+        if (not isinstance(original, dict) or original.keys() != patterns.keys()
+                or not isinstance(requested, dict) or not requested.keys() <= patterns.keys()
+                or not isinstance(modified, list) or not modified or len(set(modified)) != len(modified)
+                or not set(modified) <= requested.keys()):
+            raise ValueError
+        for field, pattern in patterns.items():
+            physical, override = original[field]
+            if (not re.fullmatch(pattern, physical) or
+                    override is not None and not re.fullmatch(pattern, override) or
+                    field in requested and not re.fullmatch(pattern, requested[field])):
+                raise ValueError
+            original[field] = physical, override
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise RuntimeError("Invalid display recovery record. Verify the saved overrides before preparing again.") from exc
+    for field, original in state["original"].items():
+        current = _display_value(serial, field)
+        if current != original and (field not in modified or current != (original[0], requested[field])):
+            raise RuntimeError("Display changed outside the interrupted run. Check the saved display recovery record.")
+    restore_display(serial, state)
+
+
+def restore_display(serial, evidence):
+    failures = []
+    for field in reversed(evidence["modified"]):
+        try:
+            _wm(serial, field, evidence["original"][field][1] or "reset")
+        except RuntimeError:
+            failures.append(field)
+    for field, before in evidence["original"].items():
+        try:
+            if _display_value(serial, field) != before:
+                failures.append(field)
+        except RuntimeError:
+            failures.append(field)
+    if failures:
+        raise RuntimeError("Android display restoration could not be verified for " + ", ".join(sorted(set(failures))))
+    evidence["restored"] = True
+    if evidence.get("modified"):
+        _journal(serial).unlink(missing_ok=True)
+
+
 @contextmanager
 def android_viewport(serial, size, density, evidence):
     """Change the selected Android display and resume with the previous overrides in place."""
-    from osdiff import market
-
-    def adb(field, *values):
-        try:
-            return market._adb(serial, "shell", "wm", field, *values).strip()
-        except (RuntimeError, OSError) as exc:
-            raise RuntimeError(f"Could not query or set Android display {field}.") from exc
-
-    def read(field):
-        pattern = r"[0-9]+x[0-9]+" if field == "size" else r"[0-9]+"
-        output = adb(field)
-        physical = re.search(rf"^Physical {field}: ({pattern})$", output, re.M)
-        override = re.search(rf"^Override {field}: ({pattern})$", output, re.M)
-        if not physical:
-            raise RuntimeError(f"Could not verify the original Android display {field}.")
-        return physical[1], override[1] if override else None
-
     if min(size) < 200:
         raise ValueError("Android display dimensions must be at least 200 pixels.")
-    before = {field: read(field) for field in ("size", "density")}
+    recover_display(serial)
+    before = {field: _display_value(serial, field) for field in ("size", "density")}
     desired = {"size": f"{size[0]}x{size[1]}"}
     if density is not None:
         desired["density"] = str(density)
     modified = []
-    evidence.update(requested=desired, original=before, restored=False)
+    evidence.update(requested=desired, original=before, modified=modified, restored=False)
     try:
         for field, value in desired.items():
             physical, override = before[field]
             if value != (override or physical):
                 modified.append(field)
-                adb(field, value)
-            observed = read(field)
+                journal = _journal(serial)
+                private_dir(journal.parent)
+                temporary = journal.with_suffix(".tmp")
+                write_json(temporary, evidence)
+                temporary.replace(journal)
+                _wm(serial, field, value)
+            observed = _display_value(serial, field)
             if (observed[1] or observed[0]) != value:
                 raise RuntimeError(f"Android did not apply the requested display {field}.")
         evidence["applied"] = {field: override or physical for field in before
-                               for physical, override in (read(field),)}
+                               for physical, override in (_display_value(serial, field),)}
         yield
     finally:
-        failures = []
-        for field in reversed(modified):
-            try:
-                adb(field, before[field][1] or "reset")
-            except RuntimeError:
-                failures.append(field)
-        for field in before:
-            try:
-                if read(field) != before[field]:
-                    failures.append(field)
-            except RuntimeError:
-                failures.append(field)
-        if failures:
-            raise RuntimeError("Android display restoration could not be verified for " + ", ".join(sorted(set(failures))))
-        evidence["restored"] = True
+        restore_display(serial, evidence)
 
 
 def _save_srgb(source, destination, *, crop=None):
@@ -365,7 +479,10 @@ def stage_references(frames, report_root, *, issues=None):
     for index, (key, frame) in enumerate(frames.items(), 1):
         path = report_root / compare.CAPTURES_DIR / f"{index:03d}-figma.png"
         try:
-            _save_srgb(frame["png"], path)
+            data = Path(frame["png"]).read_bytes()
+            if frame.get("referenceDigest") and hashlib.sha256(data).hexdigest() != frame["referenceDigest"]:
+                raise ValueError("Figma PNG changed after approval. Review the new reference.")
+            _save_srgb(BytesIO(data), path)
             with Image.open(path) as reference:
                 if reference.size != frame["size"]:
                     raise ValueError(f"The export for {key[1]} changed after validation.")
@@ -378,6 +495,59 @@ def stage_references(frames, report_root, *, issues=None):
             continue
         staged[key] = {**frame, "reference": path, "digest": hashlib.sha256(path.read_bytes()).hexdigest()}
     return staged
+
+
+def manual_references(rows, revision, platform, app_id, *, budget=.005, ignore_top=0, ignore_bottom=0):
+    """Validate a reviewed set of named, already captured screens before reporting."""
+    import unicodedata
+
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 50:
+        raise ValueError("Capture between 1 and 50 screens.")
+    frames, names, captures = {}, set(), set()
+    for index, row in enumerate(rows, 1):
+        name = _text(row["name"], "screen name")
+        key = unicodedata.normalize("NFC", name).casefold()
+        if key in names or row["capture"] in captures:
+            raise ValueError("Use a unique name and capture for each screen.")
+        names.add(key)
+        captures.add(row["capture"])
+        if row["target"] != rows[0]["target"] or row["target"].get("appId") != app_id or row["target"].get("platform") != platform:
+            raise ValueError("The app, build or device details changed. Recapture the affected screens.")
+        revision, single, _ = direct_reference(Path(row["png"]), revision, name, platform, app_id,
+                                              budget=budget, ignore_top=ignore_top, ignore_bottom=ignore_bottom)
+        require_target(row["target"])
+        frame = next(iter(single.values()))
+        digest = hashlib.sha256(Path(row["png"]).read_bytes()).hexdigest()
+        if digest != row.get("referenceDigest"):
+            raise ValueError("Figma PNG changed. Select and review it again before comparing.")
+        frame["referenceDigest"] = digest
+        if tuple(row["size"]) != frame["size"]:
+            w, h = row["size"]
+            raise ValueError(f"{name} was captured at {w} × {h}. Choose a Figma PNG of that size.")
+        frames["manual", f"screen_{index:03d}"] = frame
+    return revision, frames
+
+
+def stage_manual(rows, output):
+    """Copy only the reviewed, verified bytes. Never navigate or recapture here."""
+    captured = []
+    for index, row in enumerate(rows, 1):
+        checkpoint = f"screen_{index:03d}"
+        data = Path(row["capture"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != row["digest"]:
+            raise ValueError("Saved capture changed. Retake " + row["name"] + ".")
+        path = output / "manual" / checkpoint / "screen.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        private_file(path)
+        captured.append(checkpoint)
+    write_json(output / "run-summary.json", [{"scenario": "manual", "status": "passed",
+                                              "checkpointsCaptured": captured}])
+    write_json(output / "manual" / "screens.json", [
+        {"checkpoint": checkpoint, "name": row["name"], "reference": Path(row["png"]).name,
+         "capturedAt": row["capturedAt"], "sha256": row["digest"], "referenceSha256": row["referenceDigest"]}
+        for checkpoint, row in zip(captured, rows)
+    ])
 
 
 def capture_open_screen(server, runtime, platform, app_id, output, inspect_session):
@@ -405,6 +575,7 @@ def capture_open_screen(server, runtime, platform, app_id, output, inspect_sessi
 
         runner._save_verified_screenshot(driver, output / "open-screen/current/screen.png", masks,
                                          confirm=confirm, strict=True)
+        inspect_session(driver)
         run.update(status="passed", checkpointsCaptured=["current"])
     except screen_map.MappingBlocked as exc:
         run["captureError"] = str(exc)

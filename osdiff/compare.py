@@ -21,6 +21,10 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, 
 from osdiff import DISPLAY_NAME
 from osdiff.difference_types import classify
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
+from math import ceil
+from statistics import median
+
+from osdiff.evidence import INFRASTRUCTURE
 from osdiff.pdf_report import design_capture_notes, write_pdf_report
 from osdiff.report_inputs import export_input_links
 
@@ -97,6 +101,8 @@ def _signature_counts(path, cfg):
             walk(child, depth + 1, kind)
 
     walk(root)
+    if not counts and not semantics:
+        return Counter(), Counter(), "Hierarchy contains no usable control evidence"
     return counts, semantics, None
 
 
@@ -137,14 +143,18 @@ def _mask_regions(img, regions):
         if region.get("normalized"):
             x1 = int(region["x"] * width)
             y1 = int(region["y"] * height)
-            x2 = int((region["x"] + region["width"]) * width)
-            y2 = int((region["y"] + region["height"]) * height)
+            if region["width"] <= 0 or region["height"] <= 0:
+                raise ValueError("Empty ignore region")
+            x2 = ceil((region["x"] + region["width"]) * width)
+            y2 = ceil((region["y"] + region["height"]) * height)
         else:
             x1 = int(region["x"])
             y1 = int(region["y"])
             x2 = x1 + int(region["width"])
             y2 = y1 + int(region["height"])
-        draw.rectangle((x1, y1, x2, y2), fill="black")
+        if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+            raise ValueError("Ignored rectangles must have positive area inside the image.")
+        draw.rectangle((x1, y1, x2 - 1, y2 - 1), fill="black")
     return out
 
 
@@ -303,16 +313,19 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
     total = original_a.size[0] * original_a.size[1]
     r, g, blue = diff.split()
     max_channel = ImageChops.lighter(ImageChops.lighter(r, g), blue)
+    included = None
     if regions:
         included = _mask_regions(Image.new("L", a.size, 255), regions)
+        total = included.histogram()[255]
+        if not total:
+            raise ValueError("No comparable pixels remain.")
         if design_reference:
-            total = included.histogram()[255]
             if total < a.width * a.height * .75:
                 raise ValueError("Ignored regions cover more than 25% of the viewport.")
         max_channel = ImageChops.multiply(max_channel, included)
     histogram = max_channel.histogram()
     changed = sum(histogram[threshold + 1:])
-    means = ImageStat.Stat(diff).mean
+    means = ImageStat.Stat(diff, mask=included).mean
     delta = sum(means) / (3 * 255)
 
     changed_mask = max_channel.point(lambda value: 255 if value > threshold else 0)
@@ -335,7 +348,8 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
         )
 
     return {
-        "changedPixelRatio": changed / max(1, total),
+        "includedPixels": total, "ignoredPixels": a.width * a.height - total, "changedPixels": changed,
+        "changedPixelRatio": changed / total,
         "meanDifference": delta,
         "dimensionChanged": dimension_changed,
         "baselineSize": list(original_a.size),
@@ -383,8 +397,13 @@ def _behavior(baseline_state, candidate_state, cfg):
                 }
             )
         else:
-            baseline_duration = float(baseline.get("durationSeconds", 0) or 0)
-            candidate_duration = float(candidate.get("durationSeconds", 0) or 0)
+            if baseline.get("type") in {"sleep", "wait_for"}:
+                continue
+            timings = [action.get("durationSamples", [action.get("durationSeconds", 0)]) for action in (baseline, candidate)]
+            if any(not isinstance(row, list) or not row or any(type(v) not in (int, float) or not 0 <= v < float("inf")
+                                                               for v in row) for row in timings):
+                continue
+            baseline_duration, candidate_duration = map(median, timings)
             if (
                 baseline_duration > 0
                 and candidate_duration >= baseline_duration * factor
@@ -392,7 +411,8 @@ def _behavior(baseline_state, candidate_state, cfg):
             ):
                 out.append(
                     {
-                        "type": "duration_regression",
+                        "type": "duration_regression" if min(map(len, timings)) >= 3 else "timing_observation",
+                        "measurement": "Client-observed action duration, including driver overhead",
                         "index": index,
                         "baselineSeconds": baseline_duration,
                         "candidateSeconds": candidate_duration,
@@ -425,7 +445,7 @@ def _summary_map(path):
         if not isinstance(name, str) or not name or name in entries or entry.get("status") not in ("passed", "failed"):
             return None
         if (not _valid_actions(entry.get("actions", []))
-                or any(not isinstance(entry.get(key), (str, type(None))) for key in ("error", "captureFailedCheckpoint"))
+                or any(not isinstance(entry.get(key), (str, type(None))) for key in ("error", "captureFailedCheckpoint", "failureKind"))
                 or any(not isinstance(entry.get(key, False), bool) for key in ("setupFailed", "blockedSystemUI"))):
             return None
         failures = entry.get("checkpointFailures", {})
@@ -459,7 +479,7 @@ def _checkpoint_state(folder, platform, scenario, checkpoint):
             or not isinstance(state.get("assertions"), list)
             or any(not isinstance(item, dict) or not isinstance(item.get("passed"), bool)
                    for item in state["assertions"])
-            or any(state.get(key, value) != value for key, value in (
+            or any(state.get(key) != value for key, value in (
                 ("platform", platform), ("scenario", scenario), ("checkpoint", checkpoint)))):
         return None
     return state
@@ -590,7 +610,10 @@ def _execution_results(results_root, platform, *, summaries=None):
                 reason = "candidate_system_ui_blocked"
             if c.get("setupFailed"):
                 reason = "candidate_session_setup_failed"
-            invalid = bool(capture_failure or c.get("blockedSystemUI") or c.get("setupFailed"))
+            elif not capture_failure and not c.get("blockedSystemUI") and c.get("failureKind") in INFRASTRUCTURE:
+                reason = "candidate_" + c["failureKind"] + "_failed"
+            invalid = bool(capture_failure or c.get("blockedSystemUI") or c.get("setupFailed")
+                           or c.get("failureKind") in INFRASTRUCTURE)
             output.append(
                 {
                     "platform": platform,
@@ -634,6 +657,9 @@ def _score(item, cfg):
         if behavior["type"] in ("assertion_regression", "action_failure"):
             score = max(score, 92)
             reasons.append(behavior["type"])
+        elif behavior["type"] == "timing_observation":
+            score = max(score, 40)
+            reasons.append("timing_review_insufficient_samples")
         elif behavior["type"] == "duration_regression":
             score = max(score, 55)
             reasons.append("performance_regression")
@@ -967,10 +993,13 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
                 metrics += f"<p><b>Likely change types</b> · {_e(kinds)}</p>"
             execution = ""
         else:
+            def ratio_text(value):
+                return "Unavailable" if value is None else f"{value:.2%}"
+            hierarchy = result.get("hierarchyChangeRatio") if result.get("hierarchyValid") else None
             metrics = (
-                f"<p><b>Changed pixels:</b> {visual_result.get('changedPixelRatio',0):.2%} &nbsp; "
-                f"<b>Mean difference:</b> {visual_result.get('meanDifference',0):.3%} &nbsp; "
-                f"<b>UI hierarchy change:</b> {result.get('hierarchyChangeRatio',0):.2%}</p>"
+                f"<p><b>Changed pixels:</b> {ratio_text(visual_result.get('changedPixelRatio'))} &nbsp; "
+                f"<b>Mean difference:</b> {ratio_text(visual_result.get('meanDifference'))} &nbsp; "
+                f"<b>UI hierarchy change:</b> {ratio_text(hierarchy)}</p>"
             )
             behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
             execution = f"<h3>Behavior / execution differences</h3><pre>{behavior_json}</pre>"
@@ -1041,6 +1070,8 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
                 f"<b>OS:</b> {_e(item.get('osVersion',''))}"
                 + (f" / API {_e(item.get('apiLevel'))}" if item.get('apiLevel') else "")
                 + f"<br><b>App ID:</b> {_e(item.get('appId',''))}<br>"
+                f"<b>Build:</b> {_e(item.get('buildFingerprint') or 'Unavailable')}<br>"
+                f"<b>Patch:</b> {_e(item.get('securityPatch') or 'Unavailable')}<br>"
                 f"<b>Market app at preflight:</b> {_e(app_v)} (build {_e(app_b)})<br>"
                 f"<b>Market origin:</b> {_e(market)}<br>"
                 f"<b>Verification:</b> {_e(item.get('marketOriginMethod',''))}<br>"
@@ -1055,6 +1086,8 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
             "The tool does not sideload or replace the app under test.</p>"
             f"<p><b>Provenance gate:</b> {_e(validation_text)}"
             f" &nbsp; <b>Preflight version/build match:</b> {_e(validation.get('sameAppVersionAndBuild', False))}</p>"
+            f"<p>Post-capture identity · {_e(json.dumps(validation.get('postCaptureIdentity', {})))}</p>"
+            f"<p>Environment differences · {_e(json.dumps(validation.get('environmentDifferences', {})))}</p>"
             "<div class='coverage-grid'>" + "".join(cards) + "</div>"
         )
 
@@ -1097,8 +1130,15 @@ section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
                         for label, name, path in input_links)
         inputs_html = f"<details id='input-files' open><summary>Input files ({len(input_links)})</summary><ul>{files}</ul></details>"
     title = f"{DISPLAY_NAME} — {title}"
+    # Keep the logo self-contained when the report is moved away from the dashboard.
+    mark = Path(__file__).resolve().parents[1] / "dashboard" / "mark.svg"
+    try:
+        logo = mark.read_text(encoding="utf-8")
+    except OSError:
+        logo = ""
     body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
-<style>{css}</style></head><body><h1>{_e(project_name)} — {title}</h1>
+<style>{css} h1 svg {{ width: 1.12em; height: 1.12em; vertical-align: -.18em; }}</style></head>
+<body><h1><span aria-hidden="true">{logo}</span> {_e(project_name)} — {title}</h1>
 {banner}
 {provenance_html}
 {coverage_html}

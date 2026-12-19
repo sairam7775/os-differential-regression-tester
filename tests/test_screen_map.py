@@ -165,6 +165,147 @@ class ScreenMapTests(unittest.TestCase):
         self.assertIsNone(graph["error"])
         self.assertEqual({screen["title"] for screen in graph["screens"]}, {"Home", "Settings", "Help"})
 
+    def test_square_link_home_rotates_but_settings_and_external_routes_stay_guarded(self):
+        import json
+        cfg = json.loads((Path(__file__).parents[1] / "config/local-config.json").read_text())["crawler"]
+        cfg["settleSeconds"] = 0
+
+        class Square(AndroidApp):
+            page = 0
+            extra = ""
+
+            @property
+            def page_source(self):
+                self.page += 1
+                if self.screen == "home":
+                    content = (
+                        '<node class="android.widget.TextView" text="Home"/>'
+                        '<node resource-id="APP:id/btnSettings" clickable="true" bounds="[0,0][50,50]" text="Settings"/>'
+                        '<node resource-id="APP:id/btnNotification" clickable="true" bounds="[50,0][100,50]" text=""/>'
+                        '<node resource-id="APP:id/viewPager" class="androidx.viewpager.widget.ViewPager" scrollable="true" bounds="[0,0][100,100]">'
+                        f'<node text="Banner {self.page}" clickable="true" bounds="[0,0][50,50]"/></node>'
+                        f'<node class="android.widget.TextView" resource-id="APP:id/txtViewPagerTitle" text="Caption {self.page}"/>'
+                        + self.extra
+                    )
+                elif self.screen == "notifications":
+                    content = (
+                        '<node class="android.widget.TextView" text="Notifications"/>'
+                        '<node resource-id="APP:id/ivBack" clickable="true" bounds="[0,0][50,50]" text=""/>'
+                    )
+                else:
+                    content = (
+                        '<node class="android.widget.TextView" text="Settings"/>'
+                        '<node resource-id="APP:id/titleBackButton" clickable="true" bounds="[0,0][50,50]" text=""/>'
+                        '<node resource-id="APP:id/btnFaq" text="FAQ" clickable="true" bounds="[0,50][50,100]"/>'
+                    )
+                return ('<hierarchy><node package="APP">' + content + '</node></hierarchy>').replace("APP", self.app_id)
+
+            def find_elements(self, strategy, value):
+                matches = super().find_elements(strategy, value)
+                if value.endswith(("titleBackButton", "ivBack", "btnNotification")):
+                    target = "notifications" if value.endswith("btnNotification") else "home"
+                    for element in matches:
+                        element.click = lambda: setattr(self, "screen", target)
+                return matches
+
+        driver = Square("com.fujifilm.instaxSquareLink")
+        driver.current_activity = "com.fujifilm.instaxsquarelink.ui.topscreen.TopScreenActivity"
+        mapper = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, cfg,
+                                               (), (), lambda _: None, None)
+        graph = mapper.run()
+        self.assertIsNone(graph["error"])
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(driver.clicked, ["Settings"])
+        self.assertEqual(driver.screen, "home")
+        self.assertEqual([s["title"] for s in graph["screens"]], ["Home", "Settings", "Notifications"])
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+        self.assertFalse(graph["replayVerified"])
+        self.assertTrue(all(c["status"] == "blocked" for c in graph["screens"][0]["controls"][2:]))
+        self.assertIn("external", graph["screens"][1]["controls"][1]["reason"])
+        before = mapper._snapshot("Home")
+        driver.extra = '<node class="android.widget.TextView" text="Different screen"/>'
+        self.assertNotEqual(before.fingerprint, mapper._snapshot("Home").fingerprint)
+        driver.extra = ""
+        # A launch-based comparison must still see the changing banner.
+        policy = screen_map._app_policy(cfg, driver.app_id)
+        def replay_snapshot():
+            return screen_map.snapshot(driver, "android", driver.app_id, policy, ())
+        self.assertNotEqual(replay_snapshot().fingerprint, replay_snapshot().fingerprint)
+        driver.current_activity = ".GuideActivity"
+        self.assertNotEqual(mapper._snapshot("A").fingerprint, mapper._snapshot("B").fingerprint)
+
+    def test_keep_open_scroll_returns_to_settings_without_exiting_the_start_screen(self):
+        class Settings(AndroidApp):
+            scrolled = False
+
+            @property
+            def page_source(self):
+                root = ET.fromstring(super().page_source)
+                root[0].set("scrollable", "true")
+                root[0].set("resource-id", self.app_id + ":id/scrollView")
+                if self.scrolled:
+                    root[0][1].set("text", "Version")
+                return ET.tostring(root, encoding="unicode")
+
+            def swipe(self, x, y, end_x, end_y, duration):
+                self.scrolled = y > end_y
+                self.clicked.append("down" if self.scrolled else "up")
+
+        driver = Settings()
+        driver.screen = "settings"
+        mapper = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                               (), (), lambda _: None, None)
+        graph = mapper.run()
+        self.assertEqual(driver.clicked, ["down", "down", "up"])
+        self.assertEqual(graph["transitions"][-1]["to"], "screen_0001")
+        self.assertIsNone(graph["stopReason"])
+        driver.clicked.clear()
+        mapper = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                               {**self.cfg, "screenMapStaticDocuments": {driver.app_id: ["Settings"]}},
+                                               (), (), lambda _: None, None)
+        graph = mapper.run()
+        self.assertEqual(driver.clicked, [])
+        self.assertEqual(graph["screens"][0]["controls"][0]["status"], "unexplored")
+        self.assertIn("document", graph["screens"][0]["controls"][0]["reason"])
+
+    def test_keep_open_skip_survives_scroll_in_the_same_menu(self):
+        class Menu(AndroidApp):
+            scrolled = False
+
+            @property
+            def page_source(self):
+                doc = ET.fromstring(super().page_source)
+                row = doc[0]
+                if self.screen == "home":
+                    row.set("scrollable", "true")
+                    row.set("resource-id", self.app_id + ":id/menu")
+                    if self.scrolled:
+                        row[1].set("text", "Version")
+                elif self.screen == "settings":
+                    ET.SubElement(row, "node", {"class": "android.widget.TextView", "text": "Privacy policy"})
+                    ET.SubElement(row, "node", {"class": "android.widget.RadioButton", "text": "I agree",
+                                                "clickable": "true", "bounds": "[0,0][50,50]"})
+                return ET.tostring(doc, encoding="unicode")
+
+            def swipe(self, x, y, end_x, end_y, duration):
+                self.scrolled = y > end_y
+
+        driver = Menu()
+        prompts = []
+
+        def skip(message, route, can_skip):
+            prompts.append(route)
+            driver.screen = "home"
+            return False
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                               (), (), lambda _: None, skip).run()
+        self.assertEqual(prompts, ["Current screen → Settings"])
+        self.assertEqual(driver.clicked.count("Settings"), 1)
+        self.assertIn("Help", driver.clicked)
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+
     def test_keep_open_follows_back_controls_without_app_relaunch(self):
         driver = AndroidApp()
         with patch.object(driver, "terminate_app") as close, patch.object(driver, "activate_app") as launch:
@@ -436,7 +577,7 @@ class ScreenMapTests(unittest.TestCase):
             scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
             candidate = SlowLaunchApp("example.candidate")
             result = runner.run_scenario(
-                "unused", {"udid": "fixture", "screenMapPolicy": self.cfg}, "android", scenario, self.root,
+                "unused", {"udid": "fixture", "variantBaselineId": graph["appId"], "screenMapPolicy": self.cfg}, "android", scenario, self.root,
                 session=candidate, installed_app_id=candidate.app_id,
             )
         self.assertEqual(result["status"], "passed")
@@ -684,6 +825,7 @@ class ScreenMapTests(unittest.TestCase):
         scenario = screen_map.draft_scenario("test", self.map(AndroidApp()))
         scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
         runtime = {"udid": "fixture", "screenMapPolicy": self.cfg, "checkpointSettleSeconds": 0}
+        runtime["variantBaselineId"] = scenario["screenMap"]["appId"]
         candidate = AndroidApp("example.candidate", mismatched_destination=True)
         results = runner.run_scenario("unused", runtime, "android", scenario, self.root, session=candidate,
                                       installed_app_id=candidate.app_id)
@@ -703,7 +845,11 @@ class ScreenMapTests(unittest.TestCase):
         mapping = {"appId": "example.app", "screens": [
             {"id": "choice", "match": {"fingerprint": "fixture", "markers": []}},
         ]}
-        playback = screen_map.Playback(Mock(), "android", {"udid": "fixture"}, None, {"screenMap": mapping})
+        mapping.update(platform="android", version=1)
+        mapping["screens"][0].update(controls=[], path=[])
+        scenario = screen_map.draft_scenario("test", mapping)
+        scenario["review"] = {"status": "approved", "digest": screen_map.scenario_digest(scenario)}
+        playback = screen_map.Playback(Mock(), "android", {"udid": "fixture"}, None, scenario)
         observed = screen_map.Snapshot("fixture", {}, (), [], False, {}, {}, "Choose a test option.", "region")
         with patch.object(screen_map, "snapshot", return_value=observed):
             self.assertIs(playback.require_screen("choice"), observed)

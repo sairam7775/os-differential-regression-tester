@@ -94,11 +94,31 @@
   },
   "crawler": {
     "safeMode": true,
+    "screenMapStaticDocuments": {
+      "com.fujifilm.instaxSquareLink": ["OSS"]
+    },
+    "screenMapRotatingBanner": {
+      "com.fujifilm.instaxSquareLink": {
+        "activity": "com.fujifilm.instaxsquarelink.ui.topscreen.TopScreenActivity",
+        "pager": "${APP_ID}:id/viewPager",
+        "caption": "${APP_ID}:id/txtViewPagerTitle",
+        "anchor": "${APP_ID}:id/btnSettings"
+      }
+    },
     "screenMapExternalRoutes": {
+      "com.fujifilm.instaxSquareLink": [["FAQ"]],
       "com.fujifilm.instaxBo19": [["User manual"]],
       "com.fujifilm.instaxminiLink": [["FAQ", "FAQ"]]
     },
     "screenMapNavigation": {
+      "com.fujifilm.instaxSquareLink": [
+        {"strategy": "id", "value": "${APP_ID}:id/titleBackButton", "label": "Back"},
+        {"strategy": "id", "value": "${APP_ID}:id/ivBack", "label": "Back"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnSettings", "label": "Settings"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnNotification", "label": "Notifications"},
+        {"strategy": "id", "value": "${APP_ID}:id/btnOss", "label": "Open-source licenses"},
+        {"strategy": "id", "value": "${APP_ID}:id/collapse_button", "label": "Dismiss announcement"}
+      ],
       "com.fujifilm.instaxBo19": [
         {"strategy": "id", "value": "${APP_ID}:id/collapse_button", "label": "Dismiss announcement"},
         {"strategy": "id", "value": "${APP_ID}:id/settingsBtn", "label": "Settings"},

@@ -211,7 +211,7 @@ class InstalledComparisonTests(unittest.TestCase):
             return terminate(app_id)
 
         with patch.object(self.driver, "terminate_app", side_effect=stop):
-            self.assertEqual(self.run_cli()[0], 2)
+            self.assertEqual(self.run_cli()[0], 3)
         candidate, = json.loads(next(self.root.glob("runs/*/android/candidate/run-summary.json")).read_text())
         self.assertEqual([(row["type"], row["status"]) for row in candidate["actions"]], [("terminate_app", "failed")])
 

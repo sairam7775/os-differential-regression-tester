@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from xml.sax.saxutils import escape
+from xml.etree import ElementTree
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from osdiff.fsutil import private_dir, private_file
@@ -29,17 +30,46 @@ def _secret_tokens(values):
 
 
 def _contains_secret(path, data, tokens):
-    if not tokens:
-        return False
-    if any(token in data for token in tokens):
+    def matches(value):
+        return any(token in value for token in tokens)
+
+    if matches(data):
         return True
+    if path.suffix.lower() == ".json":
+        # Keep duplicate keys visible during inspection too.
+        document = json.loads(data, object_pairs_hook=list)
+        def contains(item):
+            if isinstance(item, (tuple, list)):
+                return any(contains(child) for child in item)
+            return matches(str(item).encode())
+        return contains(document)
     if path.suffix.lower() == ".xlsx":
         with ZipFile(BytesIO(data)) as workbook:
+            if sum(item.file_size for item in workbook.infolist()) > 64 * 1024 * 1024:
+                return True
             for item in workbook.infolist():
-                if item.filename.endswith((".xml", ".rels")):
-                    entry = workbook.read(item)
-                    if any(token in entry for token in tokens):
+                if item.is_dir():
+                    continue
+                if not item.filename.endswith((".xml", ".rels")) or matches(item.filename.encode()):
+                    return True
+                entry = workbook.read(item)
+                if matches(entry) or b"<!DOCTYPE" in entry.upper():
+                    return True
+                root = ElementTree.fromstring(entry)
+                if matches("".join(root.itertext()).encode()):
+                    return True
+                for node in root.iter():
+                    if any(matches(attr.encode()) for attr in node.attrib.values()):
                         return True
+                    if node.tag.rsplit("}", 1)[-1] in {"si", "is"} and matches("".join(
+                            part.text or "" for part in node.iter() if part.tag.rsplit("}", 1)[-1] == "t").encode()):
+                        return True
+    if path.suffix.lower() == ".png":
+        from PIL import Image
+        with Image.open(BytesIO(data)) as image:
+            image.load()
+            if image.format != "PNG" or any(matches(str(value).encode()) for value in image.info.values()):
+                return True
     return False
 
 
@@ -67,7 +97,7 @@ def snapshot_inputs(paths, output, *, sensitive_values=()):
                 if _contains_secret(path, data, tokens):
                     omitted += 1
                     continue
-            except (OSError, BadZipFile, RuntimeError):
+            except (OSError, BadZipFile, RuntimeError, ValueError, ElementTree.ParseError, LookupError):
                 omitted += 1
                 continue
             archive.writestr(name, data)

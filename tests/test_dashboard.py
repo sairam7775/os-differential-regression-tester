@@ -102,6 +102,155 @@ class DashboardTests(unittest.TestCase):
                 picker.choose_paths("other", self.root)
             self.assertEqual(dialog.call_count, 4)
 
+    def test_folder_picker_lists_candidates_without_auto_running_or_reading_subfolders(self):
+        for name in ("~$unsaved.xlsx", ".hidden.json", "Steps.XLSX", "home.PNG", "notes.pdf"):
+            (self.root / name).touch()
+        (self.root / "nested").mkdir()
+        (self.root / "nested" / "other.json").touch()
+        with patch.object(dashboard.file_picker.subprocess, "run") as dialog:
+            dialog.return_value.stdout = json.dumps([str(self.root)])
+            self.assertEqual(dashboard.choose_inputs("scenario-folder", self.root), {
+                "folder": ".", "paths": ["config.json", "flow.json", "Steps.XLSX"], "pngs": 1})
+            dialog.return_value.stdout = "[]"
+            self.assertEqual(dashboard.choose_inputs("scenario-folder", self.root), {"paths": []})
+
+    def test_input_preview_reports_ordered_checks_and_platform_without_actions(self):
+        spec = {"mode": "compare-installed", "platform": "android", "scenarios": ["flow.json", "more.json"]}
+        (self.root / "more.json").write_text(json.dumps({"name": "more", "platforms": ["android"], "steps": [
+            {"type": "tap", "locator": {"strategy": "id", "value": "private-id"}},
+            {"type": "checkpoint", "id": "settings"}]}))
+        with patch.object(dashboard, "inventory", side_effect=AssertionError("No device probes")):
+            preview = dashboard.input_preview(spec, self.root)
+        self.assertEqual([row["steps"] for row in preview["files"]], [1, 2])
+        self.assertEqual(preview["files"][1]["checks"], [{"id": "settings", "png": None}])
+        self.assertNotIn("private-id", json.dumps(preview))
+        with self.assertRaisesRegex(ValueError, "does not apply"):
+            dashboard.input_preview({**spec, "platform": "ios"}, self.root)
+        with self.assertRaisesRegex(ValueError, "unique"):
+            dashboard.input_preview({**spec, "scenarios": ["flow.json"] * 2}, self.root)
+
+    def test_design_input_preview_reports_mapped_and_unmatched_pngs(self):
+        for name in ("home.png", "unassigned.png"):
+            Image.new("RGB", (50, 80), "white").save(self.root / name)
+        spec = {"mode": "compare-design", "platform": "ios", "scenarios": ["flow.json"], "designFolder": "."}
+        preview = dashboard.input_preview(spec, self.root)
+        self.assertEqual(preview["files"][0]["checks"], [{"id": "home", "png": "home.png"}])
+        self.assertEqual(preview["issues"][0][0], "unassigned.png")
+        with self.assertRaisesRegex(ValueError, "Figma PNG"):
+            dashboard.input_preview({**spec, "designFolder": ""}, self.root)
+
+    def test_launch_shortcut_has_only_one_checkpoint_for_either_platform(self):
+        for system in ("android", "ios"):
+            spec = {"mode": "compare-installed", "platform": system,
+                    "scenarios": ["scenarios/examples/launch_screen.json"]}
+            row, = dashboard.input_preview(spec, ROOT)["files"]
+            self.assertEqual(row["steps"], 1)
+            self.assertEqual(row["checks"], [{"id": "launch", "png": None}])
+
+    def test_prepare_reference_first_restores_on_cancel_error_and_timeout(self):
+        from osdiff import market
+        from unittest.mock import Mock
+        reference = self.root / "Frame@2x.png"
+        Image.new("RGB", (720, 1280), "white").save(reference)
+        cfg = {"mode": "compare-design", "platform": "android", "device": "test-a",
+               "baselineAppId": "example.app", "name": "Home", "manualPng": str(reference)}
+        capture = Mock(side_effect=RuntimeError("App changed"))
+        board = dashboard.Dashboard(self.root, Path("config.json"), capture=capture)
+        physical = {"size": "1080x2424", "density": "420"}
+        original = {"size": None, "density": "390"}
+        overrides = original.copy()
+
+        def adb(serial, shell, wm, field, *values):
+            self.assertEqual(serial, "test-a")
+            if values:
+                overrides[field] = None if values[0] == "reset" else values[0]
+            result = f"Physical {field}: {physical[field]}"
+            if overrides[field]:
+                result += f"\nOverride {field}: {overrides[field]}"
+            return result
+
+        with patch.object(dashboard, "_android_devices", return_value=AVAILABLE["android"]["devices"]), \
+                patch.object(market, "_adb", side_effect=adb):
+            with self.assertRaisesRegex(ValueError, "Prepare"):
+                board.capture_screen(cfg)
+            plan = board.prepare_screen(cfg)
+            self.assertEqual(overrides, {"size": "720x1280", "density": "320"})
+            with self.assertRaises(ValueError):
+                board.capture_screen({**cfg, "device": "test-b", "preparation": plan["id"]})
+            capture.assert_not_called()
+            board.restore_screen(plan["id"])
+            self.assertEqual(overrides, original)
+            plan = board.prepare_screen(cfg)
+            with self.assertRaisesRegex(ValueError, "App changed"):
+                board.capture_screen({**cfg, "preparation": plan["id"]})
+            self.assertEqual(overrides, original)
+            plan = board.prepare_screen({**cfg, "manualDensity": "300"})
+            self.assertEqual(overrides["density"], "300")
+            with patch.object(market, "_adb", side_effect=RuntimeError("offline")):
+                board._expire(plan["id"])
+                self.assertTrue(board.prepared["failed"])
+                with self.assertRaisesRegex(ValueError, "restore"):
+                    board.prepare_screen(cfg)
+            board._expire(plan["id"])
+            self.assertIsNone(board.prepared)
+            with self.assertRaisesRegex(ValueError, "Prepare"):
+                board.capture_screen({**cfg, "preparation": plan["id"]})
+            self.assertEqual(overrides, original)
+
+    def test_ios_capture_reports_signing_failure_and_exact_dimensions(self):
+        from unittest.mock import Mock
+
+        png = self.root / "Settings.png"
+        Image.new("RGB", (1179, 2556)).save(png)
+        spec = {"mode": "compare-design", "platform": "ios", "device": "test-sim",
+                "baselineAppId": "example.app", "name": "Settings", "manualPng": str(png)}
+        capture = Mock(side_effect=[Exception("WebDriverAgent xcodebuild failed code 65 secret"),
+                                    {"size": [1178, 2556]}])
+        board = dashboard.Dashboard(self.root, Path("config.json"), capture=capture)
+        with patch.object(dashboard, "_ios_inventory", return_value=AVAILABLE["ios"]):
+            for message in ("WebDriverAgent.*signing", "1178 × 2556.*1179 × 2556"):
+                plan = board.prepare_screen(spec)
+                with self.assertRaisesRegex(ValueError, message) as error:
+                    board.capture_screen({**spec, "preparation": plan["id"]})
+                self.assertNotIn("secret", str(error.exception))
+                self.assertIsNone(board.prepared)
+                self.assertFalse(board.saved_captures(spec))
+
+    def test_manual_design_batch_binds_verified_captures_and_skips_readiness(self):
+        import hashlib
+
+        png = self.root / "Home.PNG"
+        Image.new("RGB", (720, 1280), "white").save(png)
+        record = {"name": "Home", "capture": str(png), "size": [720, 1280], "capturedAt": "test",
+                  "target": {"appId": "example.app", "platform": "android", "appVersion": "1.0", "appBuild": "1", "osVersion": "16"},
+                  "digest": hashlib.sha256(png.read_bytes()).hexdigest()}
+        board = dashboard.Dashboard(self.root, Path("config.json"), capture=lambda *_: record)
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "designNavigation": "manual", "designRevision": "v1",
+                "manualFolder": str(self.root), "name": "Home"}
+        with patch.object(dashboard, "_android_devices", return_value=AVAILABLE["android"]["devices"]):
+            from osdiff import market
+            with patch.object(market, "_adb", side_effect=lambda *a: "Physical size: 720x1280" if a[3] == "size" else "Physical density: 320"):
+                plan = board.prepare_screen({**spec, "manualPng": str(png)})
+                saved = board.capture_screen({**spec, "preparation": plan["id"]})
+        self.assertNotIn("capture", saved)
+        self.assertEqual(board.saved_captures(spec), [saved])
+        self.assertFalse(board.saved_captures({**spec, "device": "test-b"}))
+        spec["manualScreens"] = [{"id": saved["id"], "capture": "untrusted"}]
+        with patch.object(board, "_begin") as begin, patch.object(dashboard, "inventory") as inventory:
+            board.start(spec)
+            _, phase, _, _, (cfg, args, readiness, _) = begin.call_args.args
+            inventory.assert_not_called()
+            self.assertEqual(phase, "comparison")
+            self.assertIn("--manual-batch", args)
+            self.assertIsNone(readiness)
+            self.assertEqual(cfg["_manualCaptures"][0]["capture"], str(png))
+            for invalid in ({"device": "test-b"}, {"baselineAppId": "other.app"}, {"designViewport": "match"},
+                            {"manualScreens": [{"id": "fake"}]}, {"manualScreens": []}, {"manualFolder": ""}):
+                with self.assertRaises(ValueError):
+                    board.start({**spec, **invalid})
+            begin.assert_called_once()
+
     def test_current_screen_design_job_bypasses_launching_readiness(self):
         Image.new("RGB", (40, 80), "white").save(self.root / "home.png")
         spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
@@ -266,7 +415,7 @@ class DashboardTests(unittest.TestCase):
         map_id = "20261211-110000-000001-ad1fc000-screen-map"
         folder = self.root / "runs" / map_id / "mapping"
         mapping = {"version": 1, "platform": "android", "appId": spec["baselineAppId"], "screens": [
-            {"id": "screen_0001", "controls": [], "path": []},
+            {"id": "screen_0001", "match": {"fingerprint": "home"}, "controls": [], "path": []},
         ]}
         draft = screen_map.draft_scenario(map_id, mapping)
 

@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>UI Review — Dashboard</title>
+  <link rel="icon" type="image/svg+xml" href="dashboard/mark.svg">
   <link rel="stylesheet" href="dashboard/dashboard.css">
   <script src="dashboard/dashboard.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="top-content">
-      <a class="brand" href="#top" aria-label="UI Review home"><span class="mark" aria-hidden="true">⇄</span> UI Review</a>
+      <a class="brand" href="#top" aria-label="UI Review home"><img class="mark" src="dashboard/mark.svg" width="34" height="34" alt=""> UI Review</a>
       <nav aria-label="Dashboard"><button type="button" id="saved-results" hidden>Saved results</button></nav>
       <span class="connection"><i></i> Local workspace</span>
     </div>
@@ -40,16 +41,18 @@
         </ol>
       </nav>
       <div id="form-error" class="error" role="alert" hidden></div>
+      <div id="target-error" class="error field-error" role="status" hidden></div>
+      <div id="input-error" class="error field-error" role="status" hidden></div>
 
       <section class="panel wizard-panel" data-step-panel="1" aria-labelledby="test-type-title">
         <div class="section-head"><h2 id="test-type-title" tabindex="-1">Choose a comparison</h2></div>
         <fieldset id="workflow">
           <legend>Test type</legend>
           <div class="modes">
-            <label class="mode"><input type="radio" name="mode" value="compare-installed" checked><span><strong>Two apps on one device</strong><small>Compare two installed app variants on the same OS.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="market-run"><span><strong>One app on two phones</strong><small>Compare the same installed app build on different OS releases, builds, or patches.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="run"><span><strong>Two virtual OS versions</strong><small>Compare a local APK or Simulator app across installed runtimes.</small></span></label>
-            <label class="mode"><input type="radio" name="mode" value="compare-design"><span><strong>App against Figma</strong><small>Compare an installed app with approved Figma PNG exports.</small></span></label>
+            <label class="mode" data-icon="apps"><input type="radio" name="mode" value="compare-installed" checked><span><strong>Two apps on one device</strong><small>Compare two installed app variants on the same OS.</small></span></label>
+            <label class="mode" data-icon="phones"><input type="radio" name="mode" value="market-run"><span><strong>One app on two phones</strong><small>Compare the same installed app build on different OS releases, builds, or patches.</small></span></label>
+            <label class="mode" data-icon="virtual"><input type="radio" name="mode" value="run"><span><strong>Two virtual OS versions</strong><small>Compare a local APK or Simulator app across installed runtimes.</small></span></label>
+            <label class="mode" data-icon="design"><input type="radio" name="mode" value="compare-design"><span><strong>App against Figma</strong><small>Compare an installed app with approved Figma PNG exports.</small></span></label>
           </div>
         </fieldset>
         <div class="field compact-field"><label for="platform">Platform</label><select id="platform"><option value="android">Android</option><option value="ios">iOS</option></select></div>
@@ -85,49 +88,118 @@
         <fieldset id="scenario-source">
           <legend>How do you want to choose the screens?</legend>
           <div class="modes scenario-modes">
-            <label class="mode"><input type="radio" name="source" value="map" checked><span><strong>Map the baseline app</strong><small>Discover screens and review the resulting draft.</small></span></label>
-            <label class="mode"><input type="radio" name="source" value="file"><span><strong>Use scenario files</strong><small>Choose local Excel (.xlsx) or JSON files.</small></span></label>
+            <label class="mode" data-icon="map"><input type="radio" name="source" value="map" checked><span><strong>Map the baseline app</strong><small>Discover screens and review the resulting draft.</small></span></label>
+            <label class="mode" data-icon="file"><input type="radio" name="source" value="file"><span><strong>Use scenario files</strong><small>Choose Excel, JSON or a folder of procedures.</small></span></label>
+            <label class="mode" data-icon="camera"><input type="radio" name="source" value="launch"><span><strong>Launch screen only</strong><small>Compare the starting screen. No file required.</small></span></label>
           </div>
         </fieldset>
         <div class="field" id="design-method" hidden>
             <label for="design-navigation">How to reach the screen</label>
             <select id="design-navigation">
               <option value="procedure">Run a JSON or Excel procedure</option>
+              <option value="manual">Manually capture and compare multiple screens</option>
               <option value="screen">Choose a screen from an approved map</option>
               <option value="current">Capture the screen already open on the device</option>
             </select>
           </div>
+        <p id="launch-note" hidden>The built-in check captures each app two seconds after launch. It won’t tap controls or dismiss prompts. Make sure both apps start in the same state.</p>
         <div id="scenario-files" hidden>
           <div class="input-heading">
             <h3>Scenario files</h3>
-            <a href="/templates/mini_link_settings.xlsx" download>Download Excel template</a>
+            <a href="/templates/ui_review_scenario.xlsx" download>Download Excel template</a>
           </div>
           <div class="file-chooser">
-            <div><strong>Choose files from this computer</strong>
-              <small>Excel (.xlsx) or JSON (.json). Select one or more files.</small>
+            <div><strong>Add procedures from your computer</strong>
+              <small>Choose Excel (.xlsx) or JSON files. The blank Excel template includes a Guide and Examples.</small>
             </div>
-            <button type="button" class="secondary" id="browse-scenarios">Browse files…</button>
+            <div class="chooser-actions">
+              <button type="button" class="primary" id="browse-scenarios">Browse files…</button>
+              <button type="button" class="secondary" id="browse-folder">Choose folder…</button>
+            </div>
           </div>
           <div id="file-selection" hidden>
             <div class="input-heading"><strong id="file-count" role="status"></strong>
               <button type="button" class="text-button" id="remove-all">Clear all</button>
             </div>
             <ul id="selected-files"></ul>
+            <div class="preview-bar">
+              <span id="input-preview" role="status"></span>
+              <button type="button" class="text-button" id="recheck">Check again</button>
+            </div>
+            <ul id="preview-issues" hidden></ul>
           </div>
           <div class="input-options">
             <details id="project-files">
               <summary>Choose from project scenarios</summary>
+              <p class="small"><a href="/templates/mini_link_settings.xlsx" download>Download the mini Link example</a></p>
               <input type="search" id="file-search" aria-label="Search project scenarios" placeholder="Search by app or filename">
               <div id="scenario-picker"></div>
             </details>
             <details id="path-entry">
               <summary>Paste file paths</summary>
               <label for="scenarios" class="small">One local file path per line</label>
-              <textarea id="scenarios" rows="3" spellcheck="false" placeholder="scenarios/examples/mini_link_settings.xlsx"></textarea>
+              <textarea id="scenarios" rows="3" spellcheck="false" placeholder="scenarios/my_scenario.xlsx"></textarea>
             </details>
           </div>
         </div>
         <div id="design-field" hidden>
+          <div id="manual-design" hidden>
+            <h3>1. Load the Figma designs</h3>
+            <p>Choose a folder or one PNG. Check the preview, then prepare the device before opening the matching screen.</p>
+            <div class="field">
+              <label for="manual-folder">Figma folder or PNG</label>
+              <input id="manual-folder" placeholder="Choose a folder or paste a PNG path">
+            </div>
+            <div id="design-progress" hidden>
+              <div class="progress-line" role="status">
+                <strong id="design-progress-count"></strong>
+                <span id="design-progress-left"></span>
+              </div>
+              <progress id="design-progress-bar" aria-labelledby="design-progress-count" max="1" value="0"></progress>
+            </div>
+            <div id="capture-workspace">
+              <figure id="figma-panel" hidden>
+                <figcaption><span id="figma-position"></span><span id="figma-state"></span></figcaption>
+                <div class="figma-canvas">
+                  <img id="figma-preview" alt="" hidden>
+                  <span id="figma-preview-status" role="status"></span>
+                </div>
+                <strong id="figma-filename"></strong>
+              </figure>
+              <div class="capture-controls">
+                <div class="fields">
+                  <div class="field"><label for="manual-reference">Design to capture</label><select id="manual-reference"></select></div>
+                  <div class="field" id="manual-density-field"><label for="manual-density">Android density override (optional)</label>
+                    <input id="manual-density" type="number" min="72" max="1000" placeholder="Automatic"></div>
+                </div>
+                <div class="form-footer">
+                  <button type="button" id="manual-load" class="primary">Load designs and prepare device</button>
+                  <button type="button" id="manual-prepare" class="secondary">Prepare again</button>
+                  <button type="button" id="manual-restore" class="secondary">Restore device</button>
+                  <button type="button" id="manual-reload" class="text-button" hidden>Reload designs</button>
+                </div>
+                <p id="manual-preparation" role="status">Android may redraw the app. Size and density are restored after capture, cancellation or timeout.</p>
+                <h3>2. Open the matching screen on the device</h3>
+                <p>Wait for Ready, then check the screen name before capturing.</p>
+                <div class="field">
+                  <label for="manual-name">Screen name</label>
+                  <input id="manual-name" maxlength="200" placeholder="Settings" autocomplete="off">
+                </div>
+                <div class="form-footer">
+                  <button id="manual-capture" class="primary" type="button">Capture current screen</button>
+                  <button id="manual-next" class="secondary" type="button" hidden>Next uncaptured design</button>
+                </div>
+                <p id="manual-status" role="status"></p>
+              </div>
+            </div>
+            <h3 id="manual-count">No screens captured yet</h3>
+            <div id="manual-list"></div>
+            <details class="advanced" id="manual-saved">
+              <summary>Add a previous capture from this dashboard session</summary>
+              <div id="manual-previous"></div>
+            </details>
+            <small>Captures are saved locally. Removing a row only excludes it from this batch.</small>
+          </div>
           <div id="design-procedure">
             <div class="field">
               <label for="design-folder">Figma PNG folder</label>
@@ -152,7 +224,7 @@
             <small id="design-screen-status" role="status"></small>
           </div>
           <div class="fields" id="design-reference" hidden>
-            <div class="field wide"><label for="design-png">Reference PNG</label><input id="design-png" placeholder="Choose a PNG or paste its path" spellcheck="false"></div>
+            <div class="field wide" id="single-png"><label for="design-png">Reference PNG</label><input id="design-png" placeholder="Choose a PNG or paste its path" spellcheck="false"></div>
             <div class="field"><label for="design-revision">Design revision</label><input id="design-revision" placeholder="Approved design version"></div>
             <div class="field" id="design-current-field" hidden><label for="design-current-name">Name of the open screen</label><input id="design-current-name" placeholder="Settings"></div>
             <details class="wide advanced"><summary>Comparison tolerance and cropping</summary><div class="fields">
@@ -218,8 +290,10 @@
       </section>
 
       <section class="panel wizard-panel" data-step-panel="4" aria-labelledby="run-title" hidden>
-        <div class="section-head"><div><h2 id="run-title" tabindex="-1">Run the comparison</h2><p>The tool checks readiness before it runs the scenario.</p></div></div>
+        <div class="section-head"><div><h2 id="run-title" tabindex="-1">Run the comparison</h2><p id="run-description">The tool checks readiness before it runs the scenario.</p></div></div>
         <dl id="run-selection" class="run-selection"></dl>
+        <label class="checkbox"><input type="checkbox" id="attach-original-inputs" checked>
+          Include original input files in the HTML and PDF reports. Clear this for an attachment-free report.</label>
         <p id="run-hint" class="small" role="status"></p>
         <div class="form-footer">
           <button class="secondary" type="button" data-go-step="3">Back to inputs</button>
@@ -247,6 +321,25 @@
       </section>
     </div>
   </main>
+  <dialog id="error-dialog" aria-labelledby="error-title" aria-describedby="error-message">
+    <h2 id="error-title">Action required</h2>
+    <p id="error-message" class="error"></p>
+    <form method="dialog" class="form-footer">
+      <button class="primary" type="submit" autofocus>OK</button>
+    </form>
+  </dialog>
+  <dialog id="folder-dialog" aria-labelledby="folder-heading">
+    <h2 id="folder-heading">Choose procedures</h2>
+    <p id="folder-name" class="small"></p>
+    <p>Select the files to run. Leave configuration files and design manifests unchecked.</p>
+    <label class="checkbox"><input type="checkbox" id="folder-all">Select all files</label>
+    <div id="folder-files"></div>
+    <label class="checkbox" id="folder-png-option" hidden><input type="checkbox" id="folder-png"><span id="folder-png-label"></span></label>
+    <div class="form-footer">
+      <button type="button" class="secondary" id="folder-cancel">Cancel</button>
+      <button type="button" class="primary" id="folder-apply">Add selected</button>
+    </div>
+  </dialog>
   <dialog id="mapping-prompt" aria-labelledby="mapping-prompt-title" aria-describedby="mapping-prompt-message">
     <h2 id="mapping-prompt-title">User operation required</h2>
     <p id="mapping-prompt-message"></p>

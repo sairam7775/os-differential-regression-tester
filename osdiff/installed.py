@@ -94,6 +94,8 @@ def _close_session(driver):
 
 def run_preinstalled_target(server, runtime, platform, app_id, scenarios, output, *, inspect_session=None):
     """Run preinstalled scenarios and return any session cleanup error."""
+    for scenario in scenarios:
+        validate_review(scenario, platform=platform, app_id=app_id)
     driver = webdriver.Remote(server, options=_options(runtime, platform))
     try:
         if inspect_session:
@@ -107,6 +109,8 @@ def run_preinstalled_target(server, runtime, platform, app_id, scenarios, output
 def run_pair(server_url, runtime, platform, app_ids, scenarios, output):
     """Verify both installs, compare them sequentially, and retain one summary per phase."""
     baseline_id, candidate_id = app_ids
+    for scenario in scenarios:
+        validate_review(scenario, platform=platform, app_id=baseline_id)
     driver = webdriver.Remote(server_url, options=_options(runtime, platform))
     try:
         for role, app_id in zip(("baseline", "candidate"), app_ids):
@@ -128,7 +132,8 @@ def run_pair(server_url, runtime, platform, app_ids, scenarios, output):
         }
         for role, app_id in zip(("baseline", "candidate"), app_ids):
             print(f"[installed] Running {role} scenarios on {app_id} ...")
-            _run_target(driver, server_url, runtime, platform, app_id, scenarios, output / role)
+            _run_target(driver, server_url, {**runtime, "variantBaselineId": baseline_id},
+                        platform, app_id, scenarios, output / role)
     finally:
         cleanup_error = _close_session(driver)
     if cleanup_error:

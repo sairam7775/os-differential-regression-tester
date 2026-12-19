@@ -1,0 +1,8 @@
+{
+  "name": "launch_screen",
+  "description": "Capture the first screen two seconds after launch. This checks only the visible starting state.",
+  "platforms": ["android", "ios"],
+  "steps": [
+    {"type": "checkpoint", "id": "launch", "settleSeconds": 2}
+  ]
+}
