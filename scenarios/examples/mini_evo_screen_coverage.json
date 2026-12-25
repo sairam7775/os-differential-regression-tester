@@ -1,0 +1,326 @@
+{
+  "name": "mini_evo_screen_coverage",
+  "description": "Android screen coverage for INSTAX mini Evo 3.0.0 (build 271). Start on Direct Print with the camera off and disconnected, an empty test image library, and the first-visit tab tips dismissed. The scenario captures app screens and closes settings dialogs without saving changes. Camera setup, connected-camera operations, system pickers, browser pages, and first-visit tips require separate cases.",
+  "platforms": [
+    "android"
+  ],
+  "steps": [
+    {
+      "type": "sleep",
+      "seconds": 5
+    },
+    {
+      "type": "checkpoint",
+      "id": "direct_print",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/btnSelectImage"
+          }
+        },
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/btnDeviceInfoUnConnected"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/tabMenu2"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "remote_shooting",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/remoteViewCardBackground"
+          }
+        },
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/btnDeviceInfoUnConnected"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/tabMenu3"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "transferred_images",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/placeHolder"
+          }
+        },
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/btnDeviceInfoUnConnected"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/tabMenu1"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/notification_Btn"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "news",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "xpath",
+            "value": "//*[@resource-id='com.fujifilm.instaxBo19:id/txtTitle' and @text='NEWS']"
+          }
+        }
+      ]
+    },
+    {
+      "type": "back"
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/settingsBtn"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "settings",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/usermanualButton"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btn3DLutSettings"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "print_mode_options",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/optionsRadioGroup"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnCancel"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnChangeRegion"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "location_options",
+      "settleSeconds": 0.7,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/dialogRadioGroup"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnCancel"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/licenceButton"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "oss_licenses",
+      "settleSeconds": 1,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/webView"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnCancel"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/privacyPolicyButton"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "terms_of_use",
+      "settleSeconds": 1,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/termsWebView"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnCancel"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnAnalyticsSettings"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "privacy_policy",
+      "settleSeconds": 1,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 12,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/privacyPolicyWebView"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnCancel"
+      }
+    },
+    {
+      "type": "tap",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/tabMenu1"
+      }
+    },
+    {
+      "type": "wait_for",
+      "timeout": 12,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/btnSelectImage"
+      }
+    }
+  ]
+}

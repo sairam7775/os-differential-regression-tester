@@ -18,6 +18,9 @@ from reportlab.platypus import Image, LongTable, PageBreak, Paragraph, SimpleDoc
 
 from osdiff import DISPLAY_NAME
 from osdiff.fsutil import private_file
+from osdiff import layout_review, viewport
+from osdiff.difference_types import (COMPONENT_HEADERS, COMPONENT_NOTE, component_rows, PIXEL_HEADERS,
+                                     pixel_note, pixel_rows, pixel_summary)
 
 
 INK = colors.HexColor("#17314c")
@@ -303,6 +306,21 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
         story.append(_InputFileLink(f"Download all inputs ({INPUT_ATTACHMENT})", INPUT_ATTACHMENT, input_references))
 
     for row in results:
+        layout = row.get("visual", {}).get("layoutReview")
+        if layout:
+            for page in layout["pages"]:
+                path = (root / page).resolve()
+                if not path.is_relative_to(root) or not path.is_file():
+                    continue
+                heading = "Layout review" if "-layout-" in path.name else "Component close-ups"
+                picture = Image(str(path), lazy=2, hAlign="CENTER")
+                scale = min(BODY_WIDTH / picture.imageWidth, 425 / picture.imageHeight)
+                picture.drawWidth, picture.drawHeight = picture.imageWidth*scale, picture.imageHeight*scale
+                story.extend([PageBreak(), _paragraph(f"{heading}  /  {row['scenario']}  /  {row['checkpoint']}  /  "
+                                                      f"{row['comparisonStatus']}", "heading"),
+                              _paragraph(layout_review.summary(layout)), Spacer(1, 6), picture])
+            if not row["images"].get("comparison"):
+                continue
         for label, path in _comparison_images(root, row, design=bool(design)):
             picture = Image(str(path), lazy=2, hAlign="CENTER")
             factor = min(BODY_WIDTH / picture.imageWidth, 413 / picture.imageHeight)
@@ -313,10 +331,29 @@ def write_pdf_report(root, title, project_name, results, summary, *, run_details
                 _paragraph(f"{row['comparisonStatus']} | {label}", "heading"),
                 _paragraph(", ".join(row.get("reasons", [])) or "No material regression"),
             ])
-            if annotations := row.get("visual", {}).get("differenceRegions"):
+            visual = row.get("visual", {})
+            if visual.get("pixelAnalysis"):
+                story.append(_paragraph(pixel_summary(visual)))
+                if area_text := viewport.describe(visual):
+                    story.append(_paragraph(area_text))
+            elif annotations := visual.get("differenceRegions"):
                 kinds = ", ".join(f"{item['number']}. {item['kind']}" for item in annotations)
                 story.append(_paragraph(f"Likely change types | {kinds}"))
             story.extend([Spacer(1, 8), picture])
+        visual = row.get("visual", {})
+        if blocks := visual.get("designComponents"):
+            story.extend([
+                PageBreak(), _paragraph(f"{row['platform']} / {row['scenario']} / {row['checkpoint']}"),
+                _paragraph("Design component comparison", "heading"), _paragraph(COMPONENT_NOTE), Spacer(1, 10),
+                _table(COMPONENT_HEADERS, component_rows(blocks), (.07, .19, .19, .13, .13, .29)),
+            ])
+        if (analysis := visual.get("pixelAnalysis")) and analysis["regions"]:
+            story.extend([
+                PageBreak(), _paragraph(f"{row['platform']} / {row['scenario']} / {row['checkpoint']}"),
+                _paragraph("Pixel analysis", "heading"), _paragraph(pixel_summary(visual)), Spacer(1, 10),
+                _table(PIXEL_HEADERS, pixel_rows(analysis), (.17, .11, .19, .26, .27)),
+                Spacer(1, 10), _paragraph(pixel_note(visual)),
+            ])
 
     output = root / "test-details.pdf"
 

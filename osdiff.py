@@ -5,7 +5,7 @@ Market mode inspects two preinstalled physical-device builds. Virtual modes
 provision emulators/simulators and use an operator-supplied binary.
 Installed-app mode compares two apps on a shared device. This module
 owns Appium process handles, run directories, report generation, and exit codes.
-See docs/DEVELOPER_GUIDE.md for the call graph and docs/BASELINE_ASSESSMENT.md
+See docs/UI-Review-Guide.pdf for usage and docs/BASELINE_ASSESSMENT.md
 for unresolved validity, locking, and privacy issues in the imported baseline.
 """
 
@@ -1207,6 +1207,7 @@ def capture_design_screen(cfg, system, device_id, app_id, name):
         path = path.rename(folder / f"capture-{stem}.png")
         with Image.open(path) as image:
             record = {"name": name, "file": path.name, "target": target, "size": list(image.size),
+                      "systemInsets": run.get("systemInsets"),
                       "capturedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
                       "digest": hashlib.sha256(path.read_bytes()).hexdigest()}
         write_json(folder / "capture.json", record)
@@ -1225,6 +1226,10 @@ def compare_design_cmd(args):
     cfg = load_config(args.config)
     system = args.platform
     server = cfg["appium"].get("serverUrl", "http://127.0.0.1:4723")
+    review_layout = getattr(args, "review_layout", False) is True
+    if review_layout and args.viewport == "match":
+        raise ValueError("Choose native layout review or Match Figma.")
+    cfg["comparison"]["reviewLayout"] = review_layout
     manual = cfg.get("_manualCaptures") if getattr(args, "manual_batch", False) else None
     if getattr(args, "manual_batch", False) and not manual:
         raise ValueError("Start a manual capture batch from the dashboard.")
@@ -1234,7 +1239,8 @@ def compare_design_cmd(args):
         if args.scenario or args.design_manifest or args.design_folder or args.reference_png or args.screen_name:
             raise ValueError("Manual capture batches cannot include other navigation inputs.")
         revision, frames = design.manual_references(manual, args.design_revision, system, args.app_id,
-            budget=args.max_changed_ratio, ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom)
+            budget=args.max_changed_ratio, ignore_top=args.ignore_top, ignore_bottom=args.ignore_bottom,
+            review_layout=review_layout)
     elif args.current_screen or args.approved_map:
         if (args.scenario or args.design_manifest or args.design_folder
                 or not all((args.reference_png, args.design_revision, args.screen_name))):
@@ -1258,6 +1264,7 @@ def compare_design_cmd(args):
         else:
             revision, frames = design.procedure_references(args.scenario, scenarios, system,
                                                            manifest=manifest, revision=args.design_revision)
+    design.apply_comparison_options(frames, cfg["comparison"])
     runtime = {
         "udid": args.device, "preinstalled": True, "noReset": True,
         "checkpointSettleSeconds": cfg["comparison"].get("checkpointSettleSeconds", 0.25),
@@ -1363,7 +1370,7 @@ def compare_design_cmd(args):
         _print_run_summary(summary)
         print(f"Report: {report_root / 'index.html'}")
         print(f"PDF: {summary['pdfReport']}")
-        return 3 if summary["invalid"] else 2 if summary["highRisk"] else 0
+        return 3 if summary["invalid"] else 2 if summary["highRisk"] or summary["review"] else 0
 
 
 def list_real_devices_cmd(args):
@@ -1837,6 +1844,8 @@ def main():
     design_parser.add_argument("--max-changed-ratio", type=float, default=.005)
     design_parser.add_argument("--ignore-top", type=int, default=0, help="Ignore this many pixels at the top of a single PNG")
     design_parser.add_argument("--ignore-bottom", type=int, default=0, help="Ignore this many pixels at the bottom of a single PNG")
+    design_parser.add_argument("--review-layout", action="store_true",
+                               help="Review different full-screen sizes at equal width without a pixel verdict")
     design_parser.add_argument("--viewport", choices=["native", "match"], default="native")
     design_parser.add_argument("--density", help="Optional Android density in dpi when matching the viewport")
     design_parser.set_defaults(func=compare_design_cmd)

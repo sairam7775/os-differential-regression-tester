@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
+from osdiff import viewport
 from osdiff.scenario_file import read_scenario, validate_artifact_paths
 from osdiff.system_ui import SystemUI, SystemUIBlocked, is_system_step, validate_scenario
 
@@ -319,6 +320,7 @@ def _checkpoint(driver, platform, scenario_name, step, actions, out_root, settle
             "windowSize": driver.get_window_size(),
             "capturedEpoch": time.time(),
         }
+        state["systemInsets"] = viewport.capture(driver, platform, device_id, screenshot)
         if system_checkpoint:
             state["verifiedSystemKind"] = step["system"]["kind"]
         write_json(folder / "state.json", redact_data(state, secrets))

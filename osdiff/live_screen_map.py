@@ -4,7 +4,11 @@ import time
 
 from selenium.common.exceptions import NoAlertPresentException
 
-from osdiff import screen_map as mapping
+from osdiff import mini_link, screen_map as mapping
+
+
+_CAPTURE_NOTICE = ("Continue saves the visible in-app screen. Use only test content, "
+                   "including in the camera preview.")
 
 
 def _back_control(control):
@@ -17,10 +21,21 @@ def _back_control(control):
                for label in labels)
 
 
+def _assisted_route(control):
+    """Identify navigation candidates for an operator. Never authorize a tap."""
+    if control["kind"] != "tap" or control["status"] != "blocked" or control.get("reason") not in {
+        "Action is excluded by the navigation policy", "Navigation intent could not be verified",
+        "This route opens an external app",
+    }:
+        return None
+    return mapping._assisted_topic(control["label"])
+
+
 class OpenScreenMap:
     def __init__(self, driver, platform, app_id, out_root, cfg, secrets, regions, progress, request_input):
         self.driver, self.platform, self.app_id = driver, platform, app_id
         self.out_root, self.cfg = out_root, mapping._app_policy(cfg, app_id)
+        self.cfg["_linkPlusMenus"] = platform == "android" and app_id == mini_link.PACKAGE
         self.cfg["rotatingBanner"] = cfg.get("screenMapRotatingBanner", {}).get(app_id)
         self.secrets, self.regions = secrets, regions
         self.progress, self.request_input = progress, request_input
@@ -30,6 +45,7 @@ class OpenScreenMap:
         self.stop_reason = None
         self.ios_scope = False
         self.transitions = []
+        self.assisted_attempts = set()
 
     def _record(self, source, control, destination):
         control.update(status="unchanged" if destination == source["id"] else "mapped",
@@ -54,7 +70,7 @@ class OpenScreenMap:
                 return
             raise mapping._UserActionRequired("A dialog needs your input on the baseline device.")
 
-    def _snapshot(self, route, *, expected=None, can_skip=None):
+    def _snapshot(self, route, *, expected=None, can_skip=None, assisted_capture=False):
         attempts = {}
         if can_skip is None:
             can_skip = bool(self.screens)
@@ -83,6 +99,8 @@ class OpenScreenMap:
                 message = str(issue)
                 if attempts[key] > 1:
                     message = f"The device still needs attention (check {attempts[key]} of 3). " + message
+                if assisted_capture:
+                    message += " " + _CAPTURE_NOTICE
                 if can_skip:
                     message += " To skip this route, return to the previous screen on the device first."
                 if not self.request_input(message, route, can_skip):
@@ -90,7 +108,7 @@ class OpenScreenMap:
                         raise mapping.MappingStopped("Mapping stopped by the operator.")
                     raise mapping.MappingBlocked("Operator skipped the device action.") from issue
 
-    def _observe(self, current, path):
+    def _observe(self, current, path, *, assisted_capture=False, expected_activity=None):
         checkpoint = f"screen_{len(self.screens) + 1:04d}"
         capture = f"screens/{checkpoint}.png"
 
@@ -99,16 +117,20 @@ class OpenScreenMap:
                 current = mapping._capture_destination(
                     self.driver, self.platform, self.app_id, self.cfg, self.secrets, self.regions,
                     self.out_root / capture, current, self.seen, after_navigation=True, interactive=True,
-                    verify_foreground=self._verify_foreground,
+                    verify_foreground=self._verify_foreground, expected_activity=expected_activity,
                 )
                 break
             except mapping._UserActionRequired:
                 if attempt or not self.request_input:
                     raise
                 route = " → ".join(["Current screen", *(ref["label"] for ref in path)])
-                current = self._snapshot(route)
+                current = self._snapshot(route, can_skip=False if assisted_capture else None,
+                                         assisted_capture=assisted_capture)
         if destination := self.seen.get(current.fingerprint):
             return self.screens[destination], False
+        if not path and self.cfg["_linkPlusMenus"] and current.activity == mini_link.HOME:
+            self.cfg["externalRoutes"] = [*self.cfg["externalRoutes"], ["Settings", "Others", "FAQ"],
+                                          ["News", "Details"]]
         mapping._exclude_external_routes(current, path, self.cfg)
         screen = {"id": checkpoint, "path": path, "capture": capture, "controls": current.controls}
         self.screens[checkpoint] = screen
@@ -125,12 +147,12 @@ class OpenScreenMap:
         """Re-enter a skipped menu via its observed route, verifying each hop."""
         path = screen["path"]
         start = next(i for i, ref in enumerate(path) if ref["screen"] == ancestor)
-        if self.attempted + len(path) - start >= self.limits["maxTotalPaths"]:
+        if screen.get("assisted") or self.attempted + len(path) - start >= self.limits["maxTotalPaths"]:
             return False
         for ref, target in zip(path[start:], [r["screen"] for r in path[start + 1:]] + [screen["id"]]):
             source = self.screens[ref["screen"]]
             control = source["controls"][ref["control"]]
-            if control.get("destination") != target:
+            if control.get("assisted") or control.get("destination") != target:
                 return False
             route = "Return via " + control["label"]
             current = self._snapshot(route, expected=source, can_skip=False)
@@ -152,8 +174,21 @@ class OpenScreenMap:
             observed = self.seen.get(current.fingerprint)
             if observed in ancestors:
                 return observed
-            if current.fingerprint == self.states[destination].fingerprint:
+            if not arrived.get("assisted") and current.fingerprint == self.states[destination].fingerprint:
                 mapping._exclude_external_routes(current, arrived["path"], self.cfg)
+                # The Link+ toolbar's Home icon can skip the entire parent menu.
+                # Use Android Back only on the exact observed child activity.
+                if incoming.get("menuDestination") and incoming["menuDestination"] == current.activity:
+                    self._verify_foreground()
+                    if mapping._foreground(self.driver, self.platform, self.app_id) != current.activity:
+                        raise mapping.MappingBlocked("The menu changed before returning.")
+                    self.driver.back()
+                    time.sleep(float(self.cfg.get("settleSeconds", .6)))
+                    observed = self.seen.get(self._snapshot(route, can_skip=False).fingerprint)
+                    if observed in ancestors:
+                        self.transitions.append({"from": destination, "label": "Android Back", "to": observed})
+                        return observed
+                    raise mapping.MappingBlocked("Back did not return to a verified menu.")
                 # Back can leave the entire activity after a vertical scroll.
                 # Only reverse within the same uniquely identified native container.
                 if incoming["kind"] == "scroll_down":
@@ -199,15 +234,80 @@ class OpenScreenMap:
             try:
                 observed = self.seen.get(self._snapshot(route, can_skip=False).fingerprint)
                 if observed in ancestors:
+                    self.transitions.append({"from": destination, "label": "Manual return", "to": observed})
                     return observed
             except mapping.MappingBlocked:
                 pass
         return None
 
+    def _assist(self, source, control, path, route):
+        """Record operator-opened states. Resume automatic taps only on the original source."""
+        title = self.states[source["id"]].headings[0][:70]
+        topic = _assisted_route(control)
+        label = control["label"][:80]
+        if ":id/" in label:
+            label = mapping._words(label.rsplit(":id/", 1)[-1]).removeprefix("btn ").title()
+        message = (f"Open the {topic} screen on the device using {label}. "
+                   "Handle permissions yourself. Do not pair, print or take a photo. "
+                   f"{_CAPTURE_NOTICE} To skip, stay on this screen and choose Skip this route.")
+        previous = source
+        while True:
+            if not self.request_input(message, route, previous is source):
+                if previous is not source:
+                    raise mapping.MappingStopped("Mapping stopped by the operator.")
+                self._snapshot(route, expected=source, can_skip=False)
+                control["reason"] = "Operator skipped assisted navigation"
+                return
+            current = self._snapshot(route, can_skip=False, assisted_capture=True)
+            if previous is not source and current.fingerprint != self.states[source["id"]].fingerprint:
+                self.attempted += 1
+                path = [*path, {"screen": previous["id"], "control": len(previous["controls"]),
+                                "label": "Manual navigation"}]
+            arrived, new = self._observe(current, path, assisted_capture=True)
+            if arrived is source:
+                if previous is not source:
+                    self.transitions.append({"from": previous["id"], "label": "Manual return", "to": source["id"]})
+                else:
+                    control["reason"] = "No distinct in-app screen observed during assisted navigation"
+                return
+            if previous is source and not new:
+                # Back or a detour to a known screen does not establish the requested route.
+                control["reason"] = "An existing screen was observed. The requested destination was not verified."
+                previous = arrived
+                break
+            if arrived is previous:
+                break
+            if previous is source:
+                control["assisted"] = True
+                self._record(source, control, arrived["id"])
+                self.transitions[-1]["label"] = "Manual · " + control["label"]
+            else:
+                previous["controls"].append({"kind": "manual", "label": "Manual navigation",
+                                             "status": "mapped", "assisted": True, "destination": arrived["id"]})
+                self.transitions.append({"from": previous["id"], "label": "Manual navigation", "to": arrived["id"]})
+            previous = arrived
+            if not new:
+                break
+            arrived["assisted"] = True
+            if (len(path) >= self.limits["maxDepth"] or len(self.screens) >= self.limits["maxScreens"]
+                    or self.attempted >= self.limits["maxTotalPaths"]):
+                break
+            message = (f"Screen saved. Return to {title} and continue to resume automatic mapping. "
+                       f"Or open another in-app screen. {_CAPTURE_NOTICE}")
+        if not self.request_input(f"Return to {title} in the baseline app, then continue.", route, False):
+            raise mapping.MappingStopped("Mapping stopped by the operator.")
+        self._snapshot(route, expected=source, can_skip=False)
+        self.transitions.append({"from": previous["id"], "label": "Manual return", "to": source["id"]})
+
     def _explore(self, screen, skipped_taps=()):
         path = screen["path"]
         skipped_taps = set(skipped_taps)
-        if len(path) >= self.limits["maxDepth"]:
+        if screen.get("assisted") or len(path) >= self.limits["maxDepth"]:
+            return
+        if self.cfg["_linkPlusMenus"] and self.states[screen["id"]].activity in mini_link.OBSERVE_ONLY:
+            for item in screen["controls"]:
+                if item["status"] == "unexplored":
+                    item["reason"] = "Observed introduction or selection screen without starting the workflow"
             return
         candidates = mapping._ranked_controls(self.states[screen["id"]], path, self.screens)
         static_titles = self.cfg.get("screenMapStaticDocuments", {}).get(self.app_id, [])
@@ -217,6 +317,13 @@ class OpenScreenMap:
         candidates.sort(key=lambda entry: not (
             entry[0] == mapping._RoutePriority.NEW_TAP and mapping._words(entry[2]["label"]) in documents
         ))
+        if self.request_input and self.cfg.get("assistMapping") is True:
+            for index, item in enumerate(screen["controls"]):
+                if _assisted_route(item):
+                    candidates.append((mapping._RoutePriority.NEW_TAP, index, item))
+            candidates.sort(key=lambda entry: entry[0] >= mapping._RoutePriority.SCROLL)
+        if self.cfg["_linkPlusMenus"]:
+            candidates.sort(key=lambda entry: not entry[2].get("menuDestination"))
         has_back = any(_back_control(c) for _, _, c in candidates)
         attempted_here = 0
         for rank, index, control in candidates:
@@ -231,7 +338,12 @@ class OpenScreenMap:
             if has_back and path and control["label"] == "Home":
                 control["reason"] = "Prefer the screen's Back control to return to its parent"
                 continue
-            if control["status"] != "unexplored" or mapping._already_navigated(self.states[screen["id"]], control):
+            assisted = _assisted_route(control)
+            if assisted and control["identity"] in self.assisted_attempts:
+                control["reason"] = "Assisted route already offered in this session"
+                continue
+            if not assisted and (control["status"] != "unexplored" or
+                                 mapping._already_navigated(self.states[screen["id"]], control)):
                 continue
             if rank == mapping._RoutePriority.REPEATED:
                 control["reason"] = "Already present on an earlier screen in this route"
@@ -248,13 +360,17 @@ class OpenScreenMap:
             self.progress(f"Checking path {self.attempted} · {route}")
             try:
                 state = self._snapshot(route, expected=screen, can_skip=False)
+                if assisted:
+                    self.assisted_attempts.add(control["identity"])
+                    self._assist(screen, control, child_path, route)
+                    continue
                 self._move(state, control)
                 current = self._snapshot(route)
                 if current.fingerprint == state.fingerprint and self.cfg.get("settleSeconds", .6):
                     # A delayed activity can leave the source visible on the first read.
                     time.sleep(float(self.cfg.get("settleSeconds", .6)))
                     current = self._snapshot(route)
-                arrived, new = self._observe(current, child_path)
+                arrived, new = self._observe(current, child_path, expected_activity=control.get("menuDestination"))
                 destination = arrived["id"]
                 self._record(screen, control, destination)
                 if any(ref["screen"] == destination for ref in path):
@@ -271,8 +387,11 @@ class OpenScreenMap:
                         self.stop_reason = "Mapping stopped because the previous screen could not be verified."
                         return
                 if resumed != screen["id"]:
-                    remaining = any(other["status"] == "unexplored" and other_rank < mapping._RoutePriority.REPEATED
-                                    for other_rank, _, other in candidates)
+                    remaining = any(
+                        (other["status"] == "unexplored" and other_rank < mapping._RoutePriority.REPEATED)
+                        or (_assisted_route(other) and other["identity"] not in self.assisted_attempts)
+                        for other_rank, _, other in candidates
+                    )
                     if not remaining or not self._resume(screen, resumed):
                         return resumed
             except mapping.MappingStopped:
@@ -296,7 +415,8 @@ class OpenScreenMap:
                     current = mapping.snapshot(self.driver, self.platform, self.app_id, self.cfg, self.secrets)
                     if not current.user_action and current.fingerprint == self.states[screen["id"]].fingerprint:
                         continue
-                    if self.request_input and reason == "Operator skipped the device action.":
+                    if self.request_input and (reason == "Operator skipped the device action."
+                                               or control.get("menuDestination")):
                         self._snapshot(route, expected=screen, can_skip=False)
                         continue
                 except mapping.MappingStopped:
@@ -324,4 +444,5 @@ class OpenScreenMap:
             "coverageNote": "Observed in the open app. Routes were not verified from launch.",
             "attemptedPaths": self.attempted, "limits": self.limits, "resetIsolationStatus": "NO_RESET",
             "stopReason": self.stop_reason, "transitions": self.transitions,
+            "assistedScreens": sum(bool(s.get("assisted")) for s in self.screens.values()),
         }

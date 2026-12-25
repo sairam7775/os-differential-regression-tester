@@ -1,5 +1,5 @@
 # Install project-local Python/Appium tools; this does not install the app under test.
-# Read docs/QUICKSTART.md first. Java/ADB and real-device authorization are external prerequisites.
+# Read docs/UI-Review-Guide.pdf first. Java/ADB and real-device authorization are external prerequisites.
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 

@@ -3,7 +3,7 @@
 Each queued path starts with the configured app-state reset. One Appium session
 is reused per phase and discarded after a replay error. Safe-mode actions verify
 the live control identity before interacting with it.
-See docs/AUTO_DISCOVERY.md and docs/BASELINE_ASSESSMENT.md before changing it.
+See docs/UI-Review-Guide.pdf and docs/BASELINE_ASSESSMENT.md before changing it.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from appium.webdriver.common.appiumby import AppiumBy
 
 from osdiff.fsutil import private_dir, redact_data, redact_xml, write_json, write_text
 from osdiff.evidence import ReplayEvidence
+from osdiff import viewport
 from osdiff.runner import _options, _save_verified_screenshot
 
 DEFAULT_ANDROID_SYSTEM_PACKAGES = {
@@ -633,7 +634,7 @@ def _redact_source(source, cfg):
 
 
 def _save_checkpoint(driver, platform, checkpoint, state_id, path_actions, out_root, cfg,
-                     metadata=None, recent_actions=None, *, source=None, confirm=None):
+                     metadata=None, recent_actions=None, *, source=None, confirm=None, device_id=None):
     """Persist verified screenshot, hierarchy and trace evidence."""
     folder = private_dir(Path(out_root) / "auto_crawl" / checkpoint)
     screenshot = folder / "screen.png"
@@ -654,6 +655,7 @@ def _save_checkpoint(driver, platform, checkpoint, state_id, path_actions, out_r
     secrets = _sensitive_values(cfg)
     state = {
         "scenario": "auto_crawl", "checkpoint": checkpoint, "platform": platform,
+        "systemInsets": viewport.capture(driver, platform, device_id, screenshot),
         "crawler": True, "stateFingerprint": state_id, "path": redact_data(path_actions, secrets),
         "assertions": [], "recentActions": redact_data(recent_actions or [], secrets),
         "windowSize": driver.get_window_size(), "capturedEpoch": time.time(),
@@ -959,7 +961,7 @@ def crawl_baseline(server_url, runtime, platform, out_root, cfg):
                         "inputsFilled": filled, "blockedInputs": blocked_inputs,
                         "foreground": context,
                     },
-                    recent_actions=trace, source=source, confirm=confirm,
+                    recent_actions=trace, source=source, confirm=confirm, device_id=runtime.get("udid"),
                 )
             except Exception as exc:
                 graph["replayFailures"].append({"path": path_actions, "error": f"{type(exc).__name__}: {exc}", "trace": trace})
@@ -1073,7 +1075,7 @@ def replay_candidate_graph(server_url, runtime, platform, baseline_graph, out_ro
                         "inputsFilled": filled, "blockedInputs": blocked_inputs,
                         "foreground": context,
                     },
-                    recent_actions=trace, source=source, confirm=confirm,
+                    recent_actions=trace, source=source, confirm=confirm, device_id=runtime.get("udid"),
                 )
                 captured.append(checkpoint)
                 if not verified:

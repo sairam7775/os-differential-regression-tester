@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 from selenium.common.exceptions import TimeoutException
 
-from osdiff import crawler
+from osdiff import crawler, mini_link
 from osdiff.crawler import _navigation_label, _words
 from osdiff.fsutil import redact_values, write_json
 from osdiff.runner import _launch_installed, _save_verified_screenshot, _stop_installed
@@ -79,6 +79,7 @@ class Snapshot:
     pager_buttons: dict[tuple[str, str], str]
     user_action: str | None = None
     user_gate: str | None = None
+    activity: str = ""
 
 
 def _digest(value):
@@ -237,7 +238,33 @@ def _denied(labels, cfg):
     return crawler.navigation_denial(labels, cfg)
 
 
-def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(), row_label=None):
+def _assisted_topic(label):
+    # A matching word in a destructive action or an unrelated resource ID is insufficient.
+    name = _words(label.rsplit(":id/", 1)[-1])
+    name = re.sub(r"^(?:btn|button|cv|image view|layout) ", "", name)
+    name = re.sub(r"^(?:open|show|view|go to) ", "", name)
+    name = re.sub(r" (?:btn|button|icon|row|menu|screen)$", "", name)
+    if re.fullmatch(r"bluetooth(?: settings| devices)?|pairing settings|print(?:er)? settings|connection settings|"
+                    r"ペアリング設定|接続設定|プリンター設定|プリント設定|bluetooth設定", name):
+        return "Bluetooth or printer settings"
+    if re.fullmatch(r"(?:instax |virtual )?(?:camera|photo ?booth|qr scanner)|カメラ|撮影画面", name):
+        return "camera or photo booth"
+    if re.fullmatch(r"photo picker|file picker|choose file|files?|select photos?|choose photos?|"
+                    r"gallery|album|(?:simple|frame|collage|ar) print|instax tune|写真選択|アルバム|ファイル選択", name):
+        return "media selection or layout"
+    return None
+
+
+def _conflicting_action(value, cfg):
+    # Check nested action labels even when the container has a known navigation ID.
+    if _assisted_topic(value):
+        return False
+    return bool(_denied([value], cfg) or re.search(
+        r"\b(?:unpair|disconnect|delet|forget|purchas|upload|shutter|buy|sav|send|order)\w*\b|"
+        r"シャッター|撮影|送信|保存|切断|解除|注文", _words(value)))
+
+
+def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(), row_label=None, menu=None):
     label = crawler._label(platform, attrs) or "Unnamed control"
     locators = [locator for locator in crawler._locators(platform, attrs)
                 if locator["strategy"] != "class_name"]
@@ -252,13 +279,22 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
         xpath = f'//*[@{key}={crawler._xpath_literal(label)}]/ancestor::*[@clickable="true"][1]'
         locators = [{"strategy": "xpath", "value": xpath}]
         identity = _digest((identity, row_label))
+    if not blocked and (not bounds or attrs.get("enabled") == "false"):
+        blocked = "Control is disabled or outside the visible area"
+    if not menu and cfg.get("assistMapping") and kind == "tap" and not blocked and _assisted_topic(label):
+        # An innocuous title can hide an action in its ID, secondary label or child.
+        extra = (value for value in (*labels, *descendants) if value and value != label)
+        if any(_conflicting_action(value, cfg) for value in extra):
+            blocked = "Control contains an excluded action"
     if kind == "tap" and not blocked:
         visible_labels = labels[:2] if platform == "android" else labels[:1]
         navigation_labels = [value for value in visible_labels if value] or labels
         reviewed = next((entry for entry in cfg.get("reviewedNavigation", [])
                          if entry.get("strategy") in {"id", "accessibility_id"}
                          and {"strategy": entry["strategy"], "value": entry.get("value")} in locators), None)
-        if _denied([*labels, *descendants], cfg):
+        if menu:
+            label = menu[0]
+        elif _denied([*labels, *descendants], cfg):
             blocked = "Action is excluded by the navigation policy"
         elif (reviewed is None and row_label != ("text", "Light mode / Dark mode")
               and not any(_navigation_label(value) for value in navigation_labels)):
@@ -267,8 +303,6 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
             blocked = "No stable locator"
         elif reviewed and reviewed.get("label"):
             label = reviewed["label"]
-    if not blocked and (not bounds or attrs.get("enabled") == "false"):
-        blocked = "Control is disabled or outside the visible area"
     safe_locators = [loc for loc in locators if redact_values(loc["value"], secrets) == loc["value"]]
     if not blocked and kind == "tap" and not safe_locators:
         blocked = "Locator contains a configured private value"
@@ -278,6 +312,7 @@ def _control(platform, attrs, kind, cfg, secrets, *, blocked=None, descendants=(
         "label": redact_values(label, secrets)[:200], "kind": kind, "bounds": bounds,
         "role": attrs.get("class") or attrs.get("type"),
         "locators": safe_locators, "identity": identity,
+        **({"menuDestination": menu[1]} if menu and not blocked else {}),
         **({"parentIdentity": parent_identity} if row_label else {}),
         "status": "blocked" if blocked else "unexplored", "reason": blocked,
     }
@@ -409,6 +444,7 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         raise _HierarchyPending("App screen changed while the hierarchy was read.")
     nodes, overlay = _nodes(root, platform, app_id)
     nodes = list(nodes)
+    link_plus = platform == "android" and app_id == mini_link.PACKAGE and cfg.get("_linkPlusMenus")
     visible_nodes = {node for node, _, _, surface in nodes if not surface}
     user_action = None
     user_gate = None
@@ -496,8 +532,11 @@ def snapshot(driver, platform, app_id, cfg, secrets):
                             entry.get("strategy") == "id" and entry.get("value") == attrs["resource-id"]
                             for entry in cfg["reviewedNavigation"])):
                     row_label = None
+            menu = None
+            if link_plus and not blocked:
+                menu = mini_link.menu_route(node, activity, cfg.get("denyKeywords", ()))
             controls.append(_control(platform, attrs, "tap", cfg, secrets, blocked=blocked,
-                                     descendants=descriptors, row_label=row_label))
+                                     descendants=descriptors, row_label=None if menu else row_label, menu=menu))
 
         scrollable = crawler._is_scrollable(platform, attrs) if platform == "android" else role in _IOS_SCROLLS
         if scrollable:
@@ -522,12 +561,14 @@ def snapshot(driver, platform, app_id, cfg, secrets):
         if control["status"] == "unexplored" and identities[(control["kind"], control["identity"])] > 1:
             control.update(status="blocked", reason="More than one control has the same identity")
     titles = tuple(dict.fromkeys(title for _, title in sorted(headings, key=lambda entry: entry[0])))
+    if link_plus and activity in mini_link.TITLES:
+        titles = (mini_link.TITLES[activity],)
     if banner_nodes:
         titles = ("Home",)
     splash = bool(re.search(r"splash(?:screen)?(?:activity)?$", activity, re.I))
     return Snapshot(_digest((activity, rows)), markers, titles or (activity or "Native screen",), controls, splash,
                     _pager_pages(activity, rows, pagers), _pager_buttons(controls, cfg.get("pagerNavigation", {})),
-                    user_action, user_gate)
+                    user_action, user_gate, activity)
 
 
 def _tap(driver, platform, app_id, control, cfg):
@@ -546,7 +587,17 @@ def _tap(driver, platform, app_id, control, cfg):
             break
         if matches:
             element, attrs = matches[0]
-            if (not element.is_displayed() or not element.is_enabled() or _denied(_labels(platform, attrs), cfg)
+            if control.get("menuDestination"):
+                # A live ID alone cannot distinguish a menu from a changed action.
+                fresh = snapshot(driver, platform, app_id, cfg, ())
+                matches_menu = [item for item in fresh.controls if item["status"] == "unexplored"
+                                and item.get("identity") == control["identity"]
+                                and item.get("menuDestination") == control["menuDestination"]]
+                if fresh.user_action or len(matches_menu) != 1 or _foreground(driver, platform, app_id) != fresh.activity:
+                    break
+            elif _denied(_labels(platform, attrs), cfg):
+                break
+            if (not element.is_displayed() or not element.is_enabled()
                     or (platform == "android" and not crawler._truthy(element.get_attribute("clickable")))):
                 break
             _foreground(driver, platform, app_id)
@@ -645,12 +696,14 @@ def _read_after_transition(driver, platform, app_id, cfg, secrets):
 
 
 def _capture_destination(driver, platform, app_id, cfg, secrets, regions, screenshot, current, seen, *,
-                         after_navigation, interactive=False, verify_foreground=None):
+                         after_navigation, interactive=False, verify_foreground=None, expected_activity=None):
     """Discard an unstable capture and read the destination again without another tap."""
     attempts = 3 if after_navigation else 1
     for attempt in range(attempts):
         if interactive and current.user_action:
             raise _UserActionRequired(current.user_action, current.user_gate)
+        if expected_activity and current.activity != expected_activity:
+            raise MappingBlocked("The expected mini Link menu did not open.")
         if current.fingerprint in seen:
             return current
 

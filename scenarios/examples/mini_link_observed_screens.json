@@ -1,0 +1,473 @@
+{
+  "name": "mini_link_android_observed_screens",
+  "description": "Installed Android mini Link 7.1.1 (411), Link 3 home and observed navigation screens. Starts each branch with an app relaunch that preserves data. Covers Home, News, Settings, legal pages and observed help and feature intro pages. The pager gestures use the portrait phone viewport. Coverage depends on device state, language and completed permissions. Camera, onboarding beyond the observed pages, unverified controls, printer connection and hardware-dependent workflows are outside this scenario.",
+  "platforms": [
+    "android"
+  ],
+  "steps": [
+    {
+      "type": "checkpoint",
+      "id": "home",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/settings_top"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/notification"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "news",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnBack"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/settings_top"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "settings",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnOSS"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/settings_top"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnOSS"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "open_source_licenses",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnOk"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/settings_top"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnPrivacySettings"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "privacy_policy",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnCancel"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/settings_top"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnTermsOfUse"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "terms_of_use",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnOk"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/buttonHelp"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "walkthrough_welcome",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "xpath",
+            "value": "//*[@text=\"What can you do with Link 3?\"]"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.76,
+      "endX": 0.24,
+      "startY": 0.54,
+      "endY": 0.54,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "walkthrough_printing",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "xpath",
+            "value": "//*[@text=\"Printing\"]"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.76,
+      "endX": 0.24,
+      "startY": 0.54,
+      "endY": 0.54,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "walkthrough_reprint",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "xpath",
+            "value": "//*[@text=\"Reprint\"]"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.76,
+      "endX": 0.24,
+      "startY": 0.54,
+      "endY": 0.54,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "walkthrough_image_quality",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "xpath",
+            "value": "//*[@text=\"Selectable Image Quality\"]"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnPhotoBooth"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "air_studio_intro",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink.photoBooth:id/viewPager"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnKomadori"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "click_to_collage_intro_1",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink.komaDori:id/viewPager"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.76,
+      "endX": 0.24,
+      "startY": 0.59,
+      "endY": 0.59,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "click_to_collage_intro_2",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink.komaDori:id/viewPager"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.76,
+      "endX": 0.24,
+      "startY": 0.59,
+      "endY": 0.59,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "click_to_collage_intro_3",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink.komaDori:id/viewPager"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "terminate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "activate_app",
+      "appId": "${APP_ID}"
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/btnMatchTest"
+      },
+      "timeout": 12
+    },
+    {
+      "type": "checkpoint",
+      "id": "match_test_intro_1",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/intro_view_pager"
+          },
+          "timeout": 12
+        }
+      ]
+    },
+    {
+      "type": "swipe",
+      "startX": 0.72,
+      "endX": 0.28,
+      "startY": 0.52,
+      "endY": 0.52,
+      "durationMs": 450
+    },
+    {
+      "type": "sleep",
+      "seconds": 0.7
+    },
+    {
+      "type": "checkpoint",
+      "id": "match_test_intro_2",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/intro_view_pager"
+          },
+          "timeout": 12
+        }
+      ]
+    }
+  ]
+}

@@ -30,6 +30,8 @@ button .icon:last-child { margin-left: .55em; }
 nav { display: flex; gap: 20px; }
 nav a { color: #c9d5ed; text-decoration: none; font-size: .87rem; }
 nav a:hover { color: #fff; }
+.topbar nav { align-items: center; flex-wrap: wrap; gap: 4px 16px; }
+.topbar .brand { flex-shrink: 0; }
 .topbar nav button { padding: 5px 0; color: #dbe7ff; border: 0; background: transparent; font-size: .87rem; }
 .topbar nav button:hover { color: #fff; text-decoration: underline; }
 .connection { margin-left: auto; white-space: nowrap; color: #dae4f5; font-size: .8rem; }

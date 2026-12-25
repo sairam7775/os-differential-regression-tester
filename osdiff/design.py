@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageCms
 
-from osdiff import compare
+from osdiff import compare, layout_review, viewport
 from osdiff.evidence import require_target
 from osdiff.fsutil import private_dir, private_file, write_json
 from osdiff.scenario_file import read_scenario
@@ -503,7 +503,8 @@ def stage_references(frames, report_root, *, issues=None):
     return staged
 
 
-def manual_references(rows, revision, platform, app_id, *, budget=.005, ignore_top=0, ignore_bottom=0):
+def manual_references(rows, revision, platform, app_id, *, budget=.005, ignore_top=0, ignore_bottom=0,
+                      review_layout=False):
     """Validate a reviewed set of named, already captured screens before reporting."""
     import unicodedata
 
@@ -527,11 +528,44 @@ def manual_references(rows, revision, platform, app_id, *, budget=.005, ignore_t
         if digest != row.get("referenceDigest"):
             raise ValueError("Figma PNG changed. Select and review it again before comparing.")
         frame["referenceDigest"] = digest
-        if tuple(row["size"]) != frame["size"]:
+        if tuple(row["size"]) != frame["size"] and not review_layout:
             w, h = row["size"]
             raise ValueError(f"{name} was captured at {w} × {h}. Choose a Figma PNG of that size.")
         frames["manual", f"screen_{index:03d}"] = frame
     return revision, frames
+
+
+def apply_comparison_options(frames, cfg):
+    """Validate dashboard exclusions against each actual reference before any device actions."""
+    import unicodedata
+
+    if cfg.get("systemBars", "auto") not in ("auto", "include", "manual"):
+        raise ValueError("Choose a valid system bar setting.")
+    known = cfg.get("knownDifferences", [])
+    if not isinstance(known, list) or any(item not in ("language", "theme", "printer", "media") for item in known):
+        raise ValueError("Choose known setup differences from the checklist.")
+    exclusions = cfg.get("dynamicRegions", [])
+    if not isinstance(exclusions, list) or len(exclusions) > 20:
+        raise ValueError("Enter at most 20 dynamic areas.")
+    for item in exclusions:
+        if not isinstance(item, dict) or not isinstance(item.get("file", ""), str):
+            raise ValueError("Specify a PNG filename or leave it blank for all screens.")
+        name = unicodedata.normalize("NFC", item.get("file", "").strip())
+        matches = [frame for frame in frames.values()
+                   if not name or unicodedata.normalize("NFC", frame["png"].name) == name]
+        if not matches:
+            raise ValueError("No selected design matches the dynamic area for " + name)
+        x, y, width, height = _integers(item.get("box"), 4, "Dynamic area")
+        for frame in matches:
+            _crop([x, y, x+width, y+height], frame["size"], "Dynamic area on " + frame["png"].name)
+            box = dict(x=x, y=y, width=width, height=height)
+            if box not in frame["ignoreRegions"]:
+                frame["ignoreRegions"].append(box)
+    for frame in frames.values():
+        if frame.get("ignoreRegions"):
+            canvas = Image.new("L", frame["size"], 255)
+            if compare._mask_regions(canvas, frame["ignoreRegions"]).histogram()[0] > canvas.width*canvas.height*.25:
+                raise ValueError("Ignored areas cover more than 25% of " + frame["png"].name)
 
 
 def stage_manual(rows, output):
@@ -546,6 +580,7 @@ def stage_manual(rows, output):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         private_file(path)
+        write_json(path.parent / "state.json", {"systemInsets": row.get("systemInsets")})
         captured.append(checkpoint)
     write_json(output / "run-summary.json", [{"scenario": "manual", "status": "passed",
                                               "checkpointsCaptured": captured}])
@@ -581,6 +616,9 @@ def capture_open_screen(server, runtime, platform, app_id, output, inspect_sessi
 
         runner._save_verified_screenshot(driver, output / "open-screen/current/screen.png", masks,
                                          confirm=confirm, strict=True)
+        screen = output / "open-screen/current/screen.png"
+        run["systemInsets"] = viewport.capture(driver, platform, runtime["udid"], screen)
+        write_json(screen.parent / "state.json", {"systemInsets": run["systemInsets"]})
         inspect_session(driver)
         run.update(status="passed", checkpointsCaptured=["current"])
     except screen_map.MappingBlocked as exc:
@@ -589,6 +627,20 @@ def capture_open_screen(server, runtime, platform, app_id, output, inspect_sessi
         cleanup = installed._close_session(driver)
     write_json(output / "run-summary.json", [run])
     return cleanup
+
+
+def _layout_pages(reference, candidate, report_root, index, metrics):
+    area = metrics["comparisonArea"]
+    with Image.open(reference) as design, Image.open(candidate) as capture:
+        a, b = design.convert("RGB"), capture.convert("RGB")
+    mask = None
+    if area["regions"]:
+        mask = compare._mask_regions(Image.new("L", b.size, 255), area["regions"])
+    layout = layout_review.analyze(a, b, mask if a.size == b.size else None, mask)
+    layout_review.add_pixel_fallback(layout, metrics.get("pixelAnalysis", {}).get("regions"))
+    pages = layout_review.render(a, b, layout, report_root / compare.COMPARISONS_DIR, f"{index:03d}")
+    layout["pages"] = [page.relative_to(report_root).as_posix() for page in pages]
+    return layout
 
 
 def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewport=False):
@@ -618,15 +670,34 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
         diff = report_root / compare.COMPARISONS_DIR / f"{index:03d}-diff.png"
         try:
             with Image.open(capture) as image:
-                if image.size != frame["screenshotSize"]:
-                    row["reasons"] = [context, f"Expected screenshot size {frame['screenshotSize']}. Captured {image.size}."]
-                    continue
-            _save_srgb(capture, candidate, crop=frame["crop"])
+                size = image.size
+            mismatch = size != frame["screenshotSize"]
+            full = frame["size"] == frame["screenshotSize"] and tuple(frame["crop"]) == (0, 0, *frame["size"])
+            if mismatch and (not comparison_cfg.get("reviewLayout") or not full or by_viewport):
+                row["reasons"] = [context, f"Expected screenshot size {frame['screenshotSize']}. Captured {size}."]
+                continue
+            if mismatch and frame["ignoreRegions"]:
+                raise ValueError("Unequal sizes cannot map explicit exclusions. Use matching sizes or remove the exclusions.")
+            _save_srgb(capture, candidate, crop=None if mismatch else frame["crop"])
             row["images"]["candidate"] = candidate.relative_to(report_root).as_posix()
             cfg = {**comparison_cfg, "ignoreRegions": {platform: frame["ignoreRegions"]}}
-            metrics = compare.visual(reference, candidate, diff, cfg, platform,
-                                     comparison_out=combined, design_reference=True)
-            private_file(diff)
+            insets = [viewport.saved(capture.parent)]
+            if mismatch:
+                _, area = viewport.comparison_masks(cfg, platform, [size], insets, design=True)
+                area["review"] = ["Different screen sizes. Layout review only. No pixel score."]
+                area["review"].extend("Reported setup difference · " + name for name in cfg.get("knownDifferences", []))
+                metrics = {"baselineSize": list(frame["size"]), "candidateSize": list(size),
+                           "dimensionChanged": True, "comparisonArea": area}
+            else:
+                metrics = compare.visual(reference, candidate, diff, cfg, platform,
+                                         comparison_out=combined, design_reference=True,
+                                         capture_insets=insets, crop=frame["crop"], capture_size=size)
+                private_file(diff)
+            metrics["layoutReview"] = _layout_pages(reference, candidate, report_root, index, metrics)
+            if mismatch:
+                row.update(visual=metrics, comparisonStatus="REVIEW", riskScore=50, severity="Medium",
+                           reasons=[f"Figma frame {frame['name']} ({frame['png'].name})", *area["review"], *area["notes"]])
+                continue
         except ValueError as exc:
             row["reasons"] = [context, str(exc)]
             continue
@@ -636,9 +707,12 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
         row["images"].update(diff=diff.relative_to(report_root).as_posix(),
                              comparison=combined.relative_to(report_root).as_posix())
         failed = metrics["changedPixelRatio"] > frame["budget"]
-        row.update(visual=metrics, comparisonStatus="FAIL" if failed else "PASS", riskScore=70 if failed else 0,
-                   severity="High" if failed else "Low",
-                   reasons=[context, "Visual difference exceeds the limit." if failed else "Within visual tolerance."])
+        review = metrics["comparisonArea"]["review"]
+        verdict = "FAIL" if failed else "PASS"
+        row.update(visual=metrics, pixelVerdict=verdict, comparisonStatus="REVIEW" if review else verdict,
+                   riskScore=50 if review else (70 if failed else 0),
+                   severity="Medium" if review else ("High" if failed else "Low"),
+                   reasons=[context, "Pixel comparison " + verdict, *review])
     return results
 
 

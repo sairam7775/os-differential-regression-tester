@@ -1,5 +1,80 @@
 # Mini Link connected-device test examples
 
+## December 23 Android keep-open screen mapping
+
+On a Pixel 10 running Android 17, mini Link 7.1.1 (411) was open on
+Collection with the instax mini Link+ profile and English labels. The
+operator left assisted mapping off. The mapper opened these menus and
+returned to the parent screen after each visit.
+
+The run recorded 20 unique screenshots across 34 attempted paths, up from
+12 screenshots before the update. All 43 entries in the Excel navigation
+history matched the recorded transitions. The operator canceled the privacy
+dialog and skipped that route. Coverage remains partial.
+
+```mermaid
+flowchart LR
+    Home["Collection"] --> Edit["Editable Print"]
+    Edit --> Layout["Collage Print layouts"]
+    Edit --> Frame["Frame Print templates"]
+    Home --> Sim["Simulation"]
+    Home --> Camera["Camera options"]
+    Camera --> Booth["Photo Booth introduction"]
+    Camera --> Click["Click to Collage introduction"]
+    Camera --> Match["Match Test introduction"]
+    Home --> History["Print History introduction"]
+```
+
+The original run recorded History under the control ID `layoutHistory`.
+The other three Home tiles were blocked. The updated mapper checks their
+menu structure and verifies the destination before capturing it. It leaves
+the separate Print button, live camera preview, media selection and
+printer connection untouched. To capture a live preview with operator
+assistance, follow [the screen mapping procedure](UI-Review-Guide.pdf#page=10).
+
+## December 18 manual Figma check
+
+The local dashboard used mini Link 7.1.1 (411) on the Pixel 10 running Android
+17. Five PNGs loaded from the supplied folder. The operator selected the
+Settings menu export `B_一覧_メニュー.png` and named the capture `Settings menu`.
+The design revision was unspecified. Only this screen was compared.
+
+```mermaid
+flowchart LR
+    A["5 exports loaded"] --> B["1 Settings frame selected"]
+    B --> C["720 × 1452 at 320 dpi"]
+    C --> D["Capture and verify restoration"]
+    D --> E["98.19% changed · FAIL"]
+```
+
+| Check | Reference | Pixel 10 |
+| --- | --- | --- |
+| Dimensions | 720 × 1452 | 720 × 1452 |
+| Appearance and language | Dark, Japanese | Light, English |
+| Displayed app version | 5.4.0 | 7.1.1 |
+| Printer indicator | Connected | Disconnected |
+
+The changed-pixel ratio exceeded the 0.50% limit. The overlay grouped almost
+the entire frame into one region. The menu entries also differed. Match the
+theme, language, version and printer state before diagnosing individual layout
+issues. The phone returned to 1080 × 2424 at 420 dpi. The other four exports
+remain untested in this run. [Manual Figma capture](UI-Review-Guide.pdf#page=13).
+
+## December 18 iOS manual capture checks
+
+| Target | Reference and observation | Outcome |
+| --- | --- | --- |
+| Physical iPhone, iOS 27.0, mini Link 7.1.0 | The updated app picker found the regular edition. Xcode reported a 750 × 1334 display. The supplied Settings PNG was 720 × 1452. | **Blocked** before capture. Xcode required a development team for WebDriverAgentRunner (exit 65). No phone screenshot or comparison score was produced. |
+| iOS 26.4.1 Simulator, smoke test app | An Apple Simulator screenshot measured 1179 × 2556. Appium returned 1178 × 2556. | **Blocked** by the size check. The tool rejected the one-pixel mismatch. |
+| Same Simulator, same smoke test app | A second Appium capture was compared with the first at 1178 × 2556, excluding the top 130 pixels for the status bar. | **PASS** with 0% changed in the compared area. HTML and PDF reports were generated. |
+
+The simulator control checks repeatability only. To complete the physical test,
+configure WebDriverAgent signing, verify the Appium capture dimensions, and
+export the matching iOS Settings frame from Figma. Keep the original design
+proportions and use the same language, appearance and printer state.
+
+## December 15 connected-device checks
+
 The December 15, 2026 run used the reviewed UI review code at `8976d85`.
 The Pixel 10 Pro Fold and Pixel 10 both had the Play Store build of mini Link
 7.1.1 (411). Both reported Android 17, API 37, patch 2026-10-05, and OS build
@@ -30,11 +105,7 @@ measured views. Compare version, language, content, and printer state before
 using the results for design acceptance. The repeatability control verifies
 that the same test state can reproduce its captured pixels.
 
-## User guides
-
-- [User Guide PDF](OSDiff%20User%20Guide.pdf)
-- [User Guide PowerPoint](OSDiff%20User%20Guide.pptx)
-- [Walkthrough PowerPoint](OSDiff%20User%20Walkthrough.pptx)
+[UI Review guide](UI-Review-Guide.pdf)
 
 ## Screenshots from the run
 
