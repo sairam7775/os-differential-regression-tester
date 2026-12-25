@@ -15,9 +15,9 @@ ALLOWLIST: tuple[str, ...] = (
     *(f"osdiff/{m}.py" for m in (
         "__init__", "app_catalog", "compare", "crawler", "dashboard", "design",
         "devices", "difference_types", "evidence", "file_picker", "fsutil",
-        "installed", "live_screen_map", "mapped_workbook", "market",
+        "installed", "layout_review", "live_screen_map", "mapped_workbook", "market", "mini_link",
         "pdf_report", "readiness", "report_inputs", "report_metadata",
-        "runner", "scenario_file", "screen_map", "system_ui",
+        "runner", "scenario_file", "screen_map", "system_ui", "viewport",
     )),
     "dashboard.html",
     "dashboard/dashboard.css",
@@ -33,6 +33,7 @@ ALLOWLIST: tuple[str, ...] = (
     "scenarios/core_navigation.json",
     "scenarios/examples/launch_screen.json",
     "scenarios/examples/mini_link_settings.xlsx",
+    "docs/UI-Review-Guide.pdf",
     "docs/templates/ui_review_scenario.xlsx",
     "docs/examples/figma-manifest.json",
     "apps/.gitkeep",
@@ -42,7 +43,9 @@ ALLOWLIST: tuple[str, ...] = (
 START_HERE = """UI Review {version} release candidate
 Source commit {commit}
 
-Extract the ZIP into a writable folder. Run these commands from that folder.
+Extract the ZIP into a writable folder. Open docs/UI-Review-Guide.pdf for
+setup, test procedures, limitations and the feature tree. Run commands from
+the extracted folder.
 Setup downloads dependencies and needs Python 3.10+, Node.js 22.12+ (22.x)
 or 24+, and npm 10+. Use Android SDK platform tools and a JDK for Android.
 iOS requires macOS, Xcode and WebDriverAgent signing for a physical phone.

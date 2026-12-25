@@ -85,6 +85,22 @@ const waitUntil = predicate => new Promise(resolve => {
   await waitUntil(() => el('input-preview').dataset.state === 'ok');
   if (!el('selected-files').textContent.includes('home → home.png') || el('review-run').disabled) return;
   if (document.documentElement.scrollWidth > window.innerWidth) return;
+  if (el('design-bars').value !== 'auto') return;
+  el('design-layout-review').click();
+  if (!el('design-viewport-field').hidden) return;
+  el('design-layout-review').click();
+  if (el('design-viewport-field').hidden) return;
+  el('design-conditions').open = true;
+  el('design-add-area').click();
+  const area = el('design-areas');
+  const coordinates = area.querySelectorAll('input[type="number"]');
+  if (coordinates.length !== 4 || coordinates[0].value !== '0') return;
+  coordinates[2].value = '8';
+  coordinates[3].value = '12';
+  coordinates[3].dispatchEvent(new Event('input', { bubbles: true }));
+  if (document.documentElement.scrollWidth > window.innerWidth) return;
+  area.querySelector('button').click();
+  if (area.children.length !== 0) return;
   // Exercise real loopback preview, preparation and storage with a simulated iPhone.
   el('platform').value = 'ios';
   el('platform').dispatchEvent(new Event('change'));

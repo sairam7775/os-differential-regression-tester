@@ -9,6 +9,17 @@ flowchart LR
 
 ## Unreleased
 
+- Fixed physical iPhone app selection and readiness checks that omitted
+  store apps under Xcode’s developer-only default filter. Manual capture
+  now reports WebDriverAgent setup failures and both sizes on a mismatch.
+
+- Added design-first manual capture for installed apps. Load PNGs, prepare
+  Android size and density, capture named screens, then compare the selected
+  images in one HTML and PDF report. iOS uses the native viewport.
+- Added a five-minute preparation timeout, Android display restoration checks,
+  retakes and recovery of earlier captures within a dashboard session.
+- Updated the user presentations and [mini Link evidence](docs/MINI_LINK_VALIDATION.md).
+
 - Renamed the dashboard, reports, and documentation to **UI review**.
 - Added local Figma visual comparison from an approved screen, a JSON or Excel
   procedure, or an already-open screen. Excel checkpoints can point to PNGs in

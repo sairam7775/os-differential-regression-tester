@@ -52,7 +52,8 @@ def export_workbook(scenario):
         overview["B4"] = "Observed in the open app. This workbook is for review."
         overview["B6"] = "Use regular mapping to verify routes from launch before creating a runnable workbook."
         for number, screen in enumerate(screens.values(), 1):
-            route.append((number, "Observed only", screen["id"], screen.get("title"),
+            action = "Opened manually" if screen.get("assisted") else "Observed only"
+            route.append((number, action, screen["id"], screen.get("title"),
                           " → ".join(ref["label"] for ref in screen["path"])))
 
     checks = workbook.create_sheet(CHECK_SHEET)

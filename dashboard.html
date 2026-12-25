@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="top-content">
       <a class="brand" href="#top" aria-label="UI Review home"><img class="mark" src="dashboard/mark.svg" width="34" height="34" alt=""> UI Review</a>
-      <nav aria-label="Dashboard"><button type="button" id="saved-results" hidden>Saved results</button></nav>
+      <nav aria-label="Dashboard"><button type="button" id="saved-results" hidden>Saved results</button><a href="docs/UI-Review-Guide.pdf" target="_blank" rel="noopener">User guide</a></nav>
       <span class="connection"><i></i> Local workspace</span>
     </div>
   </header>
@@ -143,6 +143,12 @@
           </div>
         </div>
         <div id="design-field" hidden>
+          <div class="field">
+            <strong>Detailed design review</strong>
+            <small>Reports include numbered layout and color differences, measurements and paired close-ups.</small>
+            <label class="checkbox"><input id="design-layout-review" type="checkbox"> Keep the device size and review different screen sizes</label>
+            <small>Full screens of different sizes are compared at equal width and marked REVIEW without a pixel score. Use matching sizes for custom crops or exclusions. Equal sizes still receive pixel scores.</small>
+          </div>
           <div id="manual-design" hidden>
             <h3>1. Load the Figma designs</h3>
             <p>Choose a folder or one PNG. Check the preview, then prepare the device before opening the matching screen.</p>
@@ -227,12 +233,33 @@
             <div class="field wide" id="single-png"><label for="design-png">Reference PNG</label><input id="design-png" placeholder="Choose a PNG or paste its path" spellcheck="false"></div>
             <div class="field"><label for="design-revision">Design revision</label><input id="design-revision" placeholder="Approved design version"></div>
             <div class="field" id="design-current-field" hidden><label for="design-current-name">Name of the open screen</label><input id="design-current-name" placeholder="Settings"></div>
-            <details class="wide advanced"><summary>Comparison tolerance and cropping</summary><div class="fields">
+            <details class="wide advanced"><summary>Pixel tolerance and extra edge exclusions</summary><div class="fields">
             <div class="field"><label for="design-budget">Maximum changed pixels (%)</label><input id="design-budget" type="number" min="0" max="10" step="0.01" value="0.50"></div>
             <div class="field"><label for="design-ignore-top">Ignore top edge (pixels)</label><input id="design-ignore-top" type="number" min="0" step="1" value="0"></div>
             <div class="field"><label for="design-ignore-bottom">Ignore bottom edge (pixels)</label><input id="design-ignore-bottom" type="number" min="0" step="1" value="0"></div>
             </div></details>
           </div>
+          <div class="field">
+            <label for="design-bars">System bars</label>
+            <select id="design-bars">
+              <option value="auto">Exclude measured bars automatically</option>
+              <option value="include">Include system bars</option>
+            </select>
+            <small>Android measures the status and navigation bars. iOS reports the status bar only. If measurement fails, only explicit exclusions apply. The report also shows the unmasked score.</small>
+          </div>
+          <details class="advanced" id="design-conditions">
+            <summary>Check test conditions and ignore changing content</summary>
+            <p class="small">Before comparing, match the app version, language, theme, printer connection, photos and scroll position. Mark any known differences below to send this batch for review with its pixel scores.</p>
+            <div class="fields">
+              <label class="checkbox"><input type="checkbox" name="setup-difference" value="language"> Different language</label>
+              <label class="checkbox"><input type="checkbox" name="setup-difference" value="theme"> Different theme</label>
+              <label class="checkbox"><input type="checkbox" name="setup-difference" value="printer"> Different printer state</label>
+              <label class="checkbox"><input type="checkbox" name="setup-difference" value="media"> Different test photos</label>
+            </div>
+            <p class="small">For a changing thumbnail or banner, enter its bounds in Figma PNG pixels from the top left. All excluded areas together may cover up to 25% of a frame.</p>
+            <div id="design-areas"></div>
+            <button type="button" id="design-add-area" class="secondary">Add ignored area</button>
+          </details>
           <div id="design-viewport-field" hidden>
             <label class="checkbox"><input id="design-match-viewport" type="checkbox"> Match the Android viewport to the Figma reference</label>
             <small>The app relaunches at the test size. The tool restores the original display settings when capture ends.</small>
@@ -246,6 +273,8 @@
         </div>
         <div id="scenario-map">
           <label id="keep-open-field" class="checkbox" hidden><input type="checkbox" id="keep-app-open" checked> Keep the baseline app open during mapping</label>
+          <label id="assist-field" class="checkbox" hidden><input type="checkbox" id="assist-mapping"> Ask me to open Bluetooth, camera and media screens</label>
+          <p id="assist-note" class="small" hidden>Open each requested screen yourself. Continue saves the visible app screen, including any camera preview. Use test content only. External apps and system dialogs stay outside the map.</p>
           <p id="keep-open-note" class="small" hidden>Open the starting screen on the device. Follow the recorded routes and return links in Review screen map. Clear this option to verify routes from launch for comparison.</p>
           <div class="form-footer">
             <label class="checkbox"><input type="checkbox" id="mapping-sound" checked> Play a sound when mapping needs attention</label>

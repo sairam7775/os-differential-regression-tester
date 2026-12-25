@@ -1,0 +1,49 @@
+{
+  "name": "mini_evo_ui",
+  "description": "Capture Direct Print home and the Settings menu in INSTAX mini Evo on Android.",
+  "platforms": ["android"],
+  "steps": [
+    {
+      "type": "sleep",
+      "seconds": 5
+    },
+    {
+      "type": "checkpoint",
+      "id": "direct_print_home",
+      "settleSeconds": 0.5,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 15,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/btnSelectImage"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "timeout": 10,
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxBo19:id/settingsBtn"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "settings_menu",
+      "settleSeconds": 0.5,
+      "assertions": [
+        {
+          "type": "displayed",
+          "timeout": 10,
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxBo19:id/usermanualButton"
+          }
+        }
+      ]
+    }
+  ]
+}

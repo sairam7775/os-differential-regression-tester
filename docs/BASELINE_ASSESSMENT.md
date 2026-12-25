@@ -1,5 +1,8 @@
 # v0.5.0 baseline assessment
 
+The [December 18 verification record](REVIEW_FIXES_2026-12-18.md) covers
+the latest local fixes. Earlier test counts below describe their respective revisions.
+
 Reviewed on 2026-10-14. Source baseline: commit
 `3e33cb26e2690305b2b6c4f6498fb0d93fedd65e` in
 `sairam7775/os-differential-regression-tester`.
@@ -19,15 +22,13 @@ No functional code changes have been made in this assessment.
 
 Developer comment/documentation follow-up: module/helper docstrings, the README,
 configuration/scenario explanations, artifact contracts, and developer handoff guidance
-now describe these limitations directly. Read `DEVELOPER_GUIDE.md`,
-`CONFIGURATION.md`, and `ARTIFACTS.md` alongside this historical assessment.
+now describe these limitations directly.
 Executable behavior remains the imported baseline; no issue below is marked fixed.
 
 The paragraph above describes the historical documentation pass. Later
 versions added screen mapping, the local dashboard, and Figma comparison.
-Use the [developer guide](DEVELOPER_GUIDE.md#testing-and-evidence) for current
-test evidence and the [architecture](ARCHITECTURE.md) for current execution
-paths. The original findings and test failure counts below retain their
+See the [verification record](REVIEW_FIXES_2026-12-18.md) for subsequent
+checks and the [UI Review guide](UI-Review-Guide.pdf) for current workflows. The original findings and test failure counts below retain their
 baseline context.
 
 ### Actual automated test results
@@ -41,7 +42,7 @@ baseline context.
 
 For example, Pillow was unavailable when two test modules imported it. Those
 two entries are discovery errors, so the 14 passing methods represent only
-part of the original suite. [Current test evidence](DEVELOPER_GUIDE.md#testing-and-evidence)
+part of the original suite. [Later test evidence](REVIEW_FIXES_2026-12-18.md)
 
 Environment: Windows, Python 3.14.7, project-local virtual environment.
 
@@ -299,7 +300,7 @@ cd os-differential-regression-tester
 .\scripts\osdiff.ps1 list-real-devices
 ```
 
-Use `docs/QUICKSTART.md` and `docs/REAL_DEVICE_MARKET_MODE.md` for physical-device
-preparation and market-run arguments. Android automatic discovery clears app
+Use the [UI Review guide](UI-Review-Guide.pdf#page=7) for physical-device
+preparation and run `market-run --help` for arguments. Android automatic discovery clears app
 data between paths. Use dedicated test devices and accounts. Physical-device
 and hardware safety validation remains pending.

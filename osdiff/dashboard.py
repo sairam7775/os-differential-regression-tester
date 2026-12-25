@@ -37,6 +37,7 @@ _ASSETS = {"/": "dashboard.html", "/dashboard.html": "dashboard.html",
            "/dashboard/mark.svg": "dashboard/mark.svg",
            "/dashboard/icons.svg": "dashboard/icons.svg",
            "/dashboard/dashboard.js": "dashboard/dashboard.js",
+           "/docs/UI-Review-Guide.pdf": "docs/UI-Review-Guide.pdf",
            "/templates/figma-manifest.json": "docs/examples/figma-manifest.json",
            "/templates/ui_review_scenario.xlsx": "docs/templates/ui_review_scenario.xlsx",
            "/templates/mini_link_settings.xlsx": "scenarios/examples/mini_link_settings.xlsx"}
@@ -424,13 +425,18 @@ def _build_design_job(spec, devices_available, cfg, root, args):
     device = (_required(spec, "device", "the capture device") if navigation == "manual"
               else _target(spec, "device", devices_available))
     viewport = spec.get("designViewport", "native")
+    review_layout = spec.get("reviewLayout") is True
+    if review_layout:
+        if viewport == "match":
+            raise ValueError("Choose native layout review or Match Figma.")
+        args.append("--review-layout")
     if not isinstance(viewport, str):
         raise ValueError("Choose the device viewport or Match Figma.")
     density = design.viewport_density(viewport, spec.get("designDensity"), system,
                                      cfg.get("appium", {}).get("serverUrl", "http://127.0.0.1:4723"),
                                      current=navigation in ("current", "manual"))
     if navigation == "procedure":
-        paths, _, manifest, revision, folder, _, _ = _design_inputs(spec, root)
+        paths, _, manifest, revision, folder, frames, _ = _design_inputs(spec, root)
         if folder:
             args.extend(["--design-folder", str(folder)])
         for path in paths:
@@ -444,8 +450,8 @@ def _build_design_job(spec, devices_available, cfg, root, args):
         revision = _required(spec, "designRevision", "a design revision")
         budget = spec.get("designBudget", .005)
         top, bottom = spec.get("designIgnoreTop", 0), spec.get("designIgnoreBottom", 0)
-        design.manual_references(cfg.get("_manualCaptures"), revision, system, app, budget=budget,
-                                 ignore_top=top, ignore_bottom=bottom)
+        _, frames = design.manual_references(cfg.get("_manualCaptures"), revision, system, app, budget=budget,
+                                 ignore_top=top, ignore_bottom=bottom, review_layout=review_layout)
         args.extend(["--device", device, "--app-id", app, "--manual-batch", "--design-revision", revision,
                      "--max-changed-ratio", str(budget), "--ignore-top", str(top), "--ignore-bottom", str(bottom)])
     elif navigation in ("screen", "current"):
@@ -455,7 +461,7 @@ def _build_design_job(spec, devices_available, cfg, root, args):
         budget = spec.get("designBudget", .005)
         top, bottom = spec.get("designIgnoreTop", 0), spec.get("designIgnoreBottom", 0)
         map_path = design.approved_map_path(root, spec.get("designMap")) if navigation == "screen" else None
-        design.direct_reference(Path(png), revision, name, system, app, screen_map=map_path, budget=budget,
+        _, frames, _ = design.direct_reference(Path(png), revision, name, system, app, screen_map=map_path, budget=budget,
                                 ignore_top=top, ignore_bottom=bottom)
         args.extend(["--device", device, "--app-id", app, "--reference-png", png, "--design-revision", revision,
                      "--screen-name", name, "--max-changed-ratio", str(budget)])
@@ -464,6 +470,11 @@ def _build_design_job(spec, devices_available, cfg, root, args):
             args.extend(["--ignore-top", str(top), "--ignore-bottom", str(bottom)])
     else:
         raise ValueError("Choose a way to reach the design screen.")
+    comparison = cfg.setdefault("comparison", {})
+    for option in ("systemBars", "dynamicRegions", "knownDifferences"):
+        if option in spec:
+            comparison[option] = spec[option]
+    design.apply_comparison_options(frames, comparison)
     if viewport == "match":
         args.extend(["--viewport", viewport])
     if density is not None:
@@ -484,6 +495,9 @@ def build_mapping_job(spec, available, base, root):
         if mode == "run":
             raise ValueError("Keep-open mapping needs an installed baseline app on a connected device.")
         args.append("--keep-open")
+        cfg.setdefault("crawler", {})["assistMapping"] = spec.get("assistMapping") is True
+    elif spec.get("assistMapping") is True:
+        raise ValueError("Assisted mapping requires Keep the baseline app open.")
     binding = {"mode": mode, "platform": system}
     if mode == "run":
         _configure_virtual(spec, system, choices, cfg, root, baseline_only=True)
@@ -717,10 +731,11 @@ class Dashboard:
             stack = ExitStack()
             evidence = {}
             self.prepared = {"id": key, "binding": (system, device, app), "timer": timer, "lock": stack,
-                             "image": image, "viewport": None, "evidence": evidence, "failed": False}
+                             "image": image, "viewport": None, "evidence": evidence, "failed": False,
+                             "reviewLayout": spec.get("reviewLayout") is True}
             try:
                 stack.enter_context(self.device_lock())
-                if system == "android":
+                if system == "android" and not self.prepared["reviewLayout"]:
                     override = design.viewport_density("match", spec.get("manualDensity"), system,
                         self.config["appium"].get("serverUrl", "http://127.0.0.1:4723"))
                     design.recover_display(device)
@@ -751,7 +766,7 @@ class Dashboard:
                 if evidence and design.current_display(binding[1]) != evidence["applied"]:
                     raise ValueError("The viewport changed. Prepare the device again.")
                 record = self.capture(copy.deepcopy(self.config), *binding, name)
-                if record["size"] != plan["image"]["size"]:
+                if record["size"] != plan["image"]["size"] and not plan["reviewLayout"]:
                     width, height = record["size"]
                     expected_width, expected_height = plan["image"]["size"]
                     raise ValueError(f"Capture size {width} × {height} differs from the reference "
@@ -1066,10 +1081,12 @@ class Dashboard:
                         status = "BLOCKED"
                     else:
                         status = "CHECKED" if any(check["status"] == "DEFERRED" for check in self.job["checks"]) else "READY"
-                if code == 0 and self.job["report"]:
+                if code in (0, 2) and self.job["report"]:
                     summary = self.root / "runs" / self.job["report"] / "report" / "summary.json"
                     try:
-                        status = _read_json(summary.read_text(encoding="utf-8"), {}).get("overallStatus", status)
+                        overall = _read_json(summary.read_text(encoding="utf-8"), {}).get("overallStatus", status)
+                        if code == 0 or overall == "REVIEW":
+                            status = overall
                     except OSError:
                         pass
                 self.job["status"] = status

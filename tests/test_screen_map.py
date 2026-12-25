@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 from selenium.common.exceptions import NoAlertPresentException
 
-from osdiff import live_screen_map, runner, screen_map
+from osdiff import live_screen_map, mini_link, runner, screen_map
 
 
 class AndroidApp:
@@ -305,6 +305,335 @@ class ScreenMapTests(unittest.TestCase):
         self.assertIn("Help", driver.clicked)
         self.assertIsNone(graph["stopReason"])
         self.assertEqual(graph["coverageStatus"], "PARTIAL")
+
+    def test_mini_link_menu_scope_and_live_recheck(self):
+        driver = AndroidApp(mini_link.PACKAGE)
+        driver.current_activity = mini_link.HOME
+        app = driver.app_id
+        source = f"""<hierarchy>
+          <node package="{app}" class="android.view.ViewGroup" clickable="true" enabled="true"
+                resource-id="{app}:id/layoutEditablePrint" bounds="[0,0][50,50]">
+            <node package="{app}" class="android.widget.ImageView" resource-id="{app}:id/buttonEditablePrint"/>
+            <node package="{app}" class="android.widget.TextView" resource-id="{app}:id/textEditablePrint"
+                  text="Editable Print"/>
+          </node>
+          <node package="{app}" class="android.widget.ImageView" resource-id="{app}:id/buttonPrint"
+                clickable="true" enabled="true" bounds="[50,0][100,50]"/>
+        </hierarchy>"""
+        mapper = live_screen_map.OpenScreenMap(driver, "android", app, self.root, self.cfg, (), (), print, None)
+        with patch.object(AndroidApp, "page_source", new_callable=PropertyMock, return_value=source) as xml:
+            state = screen_map.snapshot(driver, "android", app, mapper.cfg, ())
+            tile, send = state.controls
+            self.assertEqual(tile["menuDestination"], mini_link.PRINT_MENU)
+            self.assertEqual(send["status"], "blocked")
+            normal = screen_map.snapshot(driver, "android", app, self.cfg, ())
+            self.assertTrue(all(c["status"] == "blocked" for c in normal.controls))
+            restricted = {**mapper.cfg, "denyKeywords": ["editable"]}
+            self.assertEqual(screen_map.snapshot(driver, "android", app, restricted, ()).controls[0]["status"], "blocked")
+            with self.assertRaises(screen_map.MappingBlocked):
+                screen_map._capture_destination(driver, "android", app, mapper.cfg, (), (), self.root / "wrong.png",
+                                                state, {}, after_navigation=True, expected_activity=mini_link.PRINT_MENU)
+            self.assertFalse((self.root / "wrong.png").exists())
+            driver.current_activity = ".AnotherActivity"
+            self.assertEqual(screen_map.snapshot(driver, "android", app, mapper.cfg, ()).controls[0]["status"], "blocked")
+            driver.current_activity = mini_link.HOME
+            for unsafe in (source.replace("Editable Print", "Print now"),
+                           source.replace("textEditablePrint", "textDelete"),
+                           source.replace('class="android.widget.TextView"', 'class="android.widget.TextView" clickable="true"'),
+                           source.replace('enabled="true"', 'enabled="false"')):
+                xml.return_value = unsafe
+                self.assertEqual(screen_map.snapshot(driver, "android", app, mapper.cfg, ()).controls[0]["status"], "blocked")
+                with self.assertRaises(screen_map.MappingBlocked):
+                    screen_map._move(driver, "android", app, state, tile, mapper.cfg)
+            self.assertFalse(driver.clicked)
+
+    def test_mini_link_menu_backtracks_and_does_not_start_workflow(self):
+        class Link(AndroidApp):
+            def __init__(self):
+                super().__init__(mini_link.PACKAGE)
+                self.current_activity = mini_link.HOME
+                self.stack = []
+
+            @property
+            def page_source(self):
+                root = ET.Element("hierarchy")
+                app = self.app_id
+                def tile(name, role, caption, ids):
+                    node = ET.SubElement(root, "node", {
+                        "package": app, "class": role, "resource-id": f"{app}:id/{name}",
+                        "clickable": "true", "enabled": "true", "bounds": "[0,0][100,50]"})
+                    for rid in ids:
+                        ET.SubElement(node, "node", {"package": app, "class": "android.widget.ImageView",
+                                                     "resource-id": f"{app}:id/{rid}"})
+                    if ids:
+                        node[-1].set("text", caption)
+                        node[-1].set("class", "android.widget.TextView")
+                if self.current_activity == mini_link.HOME:
+                    for name in ("Camera", "Simulation"):
+                        tile("layout" + name, "android.view.ViewGroup", name, ["button" + name, "text" + name])
+                elif self.current_activity == mini_link.CAMERA_MENU:
+                    tile("cvMatchTest", "android.widget.FrameLayout", "Match Test", ["imageViewMatchTest", "hi"])
+                    tile("cvInstaxCamera", "android.widget.FrameLayout", "instax Camera", ["imageViewInstaxCamera"])
+                else:
+                    tile("settings", "android.widget.Button", "", [])
+                return ET.tostring(root, encoding="unicode")
+
+            def find_elements(self, strategy, value):
+                elements = super().find_elements(strategy, value)
+                def click():
+                    name = value.split("/")[-1]
+                    self.clicked.append(name)
+                    self.stack.append(self.current_activity)
+                    self.current_activity = {"layoutCamera": mini_link.CAMERA_MENU, "cvMatchTest": mini_link.MATCH,
+                                             "layoutSimulation": mini_link.SIMULATION}[name]
+                for element in elements:
+                    element.click = click
+                return elements
+
+            def back(self):
+                self.current_activity = self.stack.pop()
+
+        driver = Link()
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                             (), (), lambda _: None, None).run()
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(driver.clicked, ["layoutCamera", "cvMatchTest", "layoutSimulation"])
+        self.assertEqual(driver.current_activity, mini_link.HOME)
+        self.assertEqual([s["title"] for s in graph["screens"][1:]], ["Camera", "Match Test", "Simulation"])
+        self.assertEqual([t["to"] for t in graph["transitions"] if t["label"] == "Android Back"],
+                         ["screen_0002", "screen_0001", "screen_0001"])
+        self.assertEqual(live_screen_map._assisted_route(graph["screens"][1]["controls"][1]), "camera or photo booth")
+
+    def test_assistance_does_not_suggest_actions_or_unavailable_controls(self):
+        self.assertEqual(screen_map._assisted_topic("Print settings"), "Bluetooth or printer settings")
+        self.assertIsNone(screen_map._assisted_topic("buttonPrint"))
+        for attrs in [
+            {"text": "Pair Bluetooth device"}, {"text": "Enable Bluetooth"}, {"text": "Print via Bluetooth"},
+            {"text": "Take a photo with camera"}, {"text": "Camera", "enabled": "false"},
+            {"text": "Camera", "bounds": ""}, {"text": "Camera", "resource-id": "btnDelete"},
+            {"text": "Bluetooth settings", "content-desc": "Connect Bluetooth device"},
+            {"text": "購入", "resource-id": "btnCamera"},
+        ]:
+            with self.subTest(attrs=attrs):
+                control = screen_map._control("android", {"bounds": "[0,0][40,40]", **attrs}, "tap", {"assistMapping": True}, [])
+                self.assertIsNone(live_screen_map._assisted_route(control))
+        for child in ("Delete", "Bluetooth unpairing", "写真を撮影", "Disconnect", "シャッター"):
+            parent = screen_map._control("android", {"text": "Camera", "bounds": "[0,0][40,40]"},
+                                         "tap", {"assistMapping": True}, [], descendants=[child])
+            self.assertIsNone(live_screen_map._assisted_route(parent))
+
+    def test_assisted_revisit_records_actual_return_path(self):
+        class Camera(AndroidApp):
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "home":
+                    return xml.replace("Print", "Camera").replace("Settings", "Delete").replace("Help", "Delete")
+                return xml
+
+        driver = Camera()
+        states = iter(["settings", "help", "settings", "home"])
+
+        def navigate(*args):
+            driver.screen = next(states)
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, navigate).run()
+        self.assertEqual(driver.clicked, [])
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(graph["assistedScreens"], 2)
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from osdiff.mapped_workbook import export_workbook
+        workbook = load_workbook(BytesIO(export_workbook(screen_map.draft_scenario("review", graph))))
+        self.assertEqual(workbook["Mapped steps"]["B3"].value, "Opened manually")
+        self.assertEqual(workbook["Navigation history"]["C5"].value, "Manual return")
+        self.assertEqual(workbook["Navigation history"]["B5"].value, "screen_0002")
+        workbook.close()
+        self.assertEqual([(edge["from"], edge["to"]) for edge in graph["transitions"]],
+                         [("screen_0001", "screen_0002"), ("screen_0002", "screen_0003"),
+                          ("screen_0003", "screen_0002"), ("screen_0002", "screen_0001")])
+
+    def test_automatic_route_revisiting_manual_screen_requests_a_manual_return(self):
+        class SharedTarget(AndroidApp):
+            @property
+            def page_source(self):
+                return super().page_source.replace('text="Print"', 'text="Camera"').replace(
+                    'text="Settings" resource-id="example.baseline:id/navigation"', 'text="Delete"')
+
+        driver = SharedTarget()
+        prompts = []
+
+        def respond(message, route, can_skip):
+            prompts.append(message)
+            driver.screen = "help" if len(prompts) == 1 else "home"
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, respond).run()
+        self.assertEqual(driver.clicked, ["Help"])
+        self.assertEqual(len(prompts), 3)
+        self.assertEqual(graph["transitions"][-1]["label"], "Manual return")
+        self.assertIsNone(graph["stopReason"])
+
+    def test_assisted_capture_rechecks_late_permission_without_a_skip(self):
+        class LatePrompt(AndroidApp):
+            pending = False
+
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.pending:
+                    return xml.replace("</hierarchy>", '<node package="com.android.permissioncontroller"/></hierarchy>')
+                if self.screen == "home":
+                    return xml.replace("Print", "Camera").replace("Settings", "Delete").replace("Help", "Delete")
+                return xml
+
+            def save_screenshot(self, path):
+                if self.screen == "help" and not prompts[-1][0].startswith("A permission"):
+                    self.pending = True
+                return super().save_screenshot(path)
+
+        driver = LatePrompt()
+        prompts = []
+
+        def respond(message, route, can_skip):
+            prompts.append((message, can_skip))
+            driver.pending = False
+            driver.screen = ["settings", "help", "help", "home"][len(prompts)-1]
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, respond).run()
+        self.assertEqual([skip for _, skip in prompts], [True, False, False, False])
+        self.assertIn("test content", prompts[2][0])
+        self.assertIn("Skip this route", prompts[0][0])
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(graph["assistedScreens"], 2)
+
+    def test_assisted_back_to_home_does_not_map_bluetooth_to_home(self):
+        class Settings(AndroidApp):
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "settings":
+                    return xml.replace('text="Back"', 'text="Bluetooth settings"').replace(":id/back", ":id/bluetooth")
+                return xml
+
+        driver = Settings()
+        states = iter(["home", "settings", "home"])
+
+        def respond(*args):
+            driver.screen = next(states)
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, respond).run()
+        control = graph["screens"][1]["controls"][0]
+        self.assertEqual(control["status"], "blocked")
+        self.assertNotIn("destination", control)
+        self.assertFalse(any("Bluetooth" in edge["label"] for edge in graph["transitions"]))
+        self.assertIsNone(graph["stopReason"])
+        self.assertIn("Help", driver.clicked)
+
+    def test_remaining_assisted_control_resumes_menu_after_automatic_jump(self):
+        class Menu(AndroidApp):
+            @property
+            def page_source(self):
+                xml = super().page_source
+                if self.screen == "settings":
+                    return xml.replace('text="Back"', 'text="About"').replace(":id/back", ":id/details").replace(
+                        "</hierarchy>", '<node package="example.baseline" class="android.widget.Button" '
+                        'text="Bluetooth settings" clickable="true" bounds="[0,60][100,80]"/></hierarchy>')
+                if self.screen == "home":
+                    return xml.replace('text="Help"', 'text="Delete"')
+                return xml
+
+            def find_elements(self, strategy, value):
+                elements = super().find_elements(strategy, value)
+                if self.screen == "settings":
+                    for element in elements:
+                        element.click = self.about
+                return elements
+
+            def about(self):
+                self.clicked.append("About")
+                self.screen = "help"
+
+        driver = Menu()
+        prompt = Mock(return_value=False)
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, prompt).run()
+        self.assertEqual(driver.clicked, ["Settings", "About", "Back", "Settings"])
+        self.assertIn("Bluetooth settings", prompt.call_args_list[0].args[0])
+        self.assertEqual(graph["screens"][1]["controls"][1]["reason"], "Operator skipped assisted navigation")
+
+    def test_assisted_camera_records_two_app_screens_without_automatic_taps(self):
+        class Camera(AndroidApp):
+            @property
+            def page_source(self):
+                return super().page_source.replace('text="Print"', 'text="INSTAX Camera"').replace(
+                    'text="Settings" resource-id="example.baseline:id/navigation"', 'text="Delete"').replace(
+                    'text="Help" resource-id="example.baseline:id/help"', 'text="Delete"')
+
+        driver = Camera()
+        prompts = []
+
+        def respond(message, route, can_skip):
+            prompts.append((message, can_skip))
+            driver.screen = ["settings", "help", "home"][len(prompts)-1]
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, respond).run()
+        self.assertEqual(driver.clicked, [])
+        self.assertEqual(graph["assistedScreens"], 2)
+        self.assertEqual([skip for _, skip in prompts], [True, False, False])
+        self.assertEqual(graph["transitions"][-1]["to"], "screen_0001")
+        self.assertIsNone(graph["stopReason"])
+        self.assertEqual(graph["coverageStatus"], "PARTIAL")
+        self.assertEqual(screen_map.draft_scenario("assisted", graph)["steps"], [])
+        self.assertTrue(all((self.root / s["capture"]).exists() for s in graph["screens"]))
+
+    def test_assisted_bluetooth_skips_external_ui_and_verifies_source(self):
+        class Settings(AndroidApp):
+            @property
+            def page_source(self):
+                return super().page_source.replace('text="Print"', 'text="Bluetooth settings"')
+
+        driver = Settings()
+        prompts = []
+
+        def respond(message, route, can_skip):
+            prompts.append(message)
+            driver.current_package = "com.android.settings" if len(prompts) == 1 else driver.app_id
+            return True
+
+        graph = live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root,
+                                             {**self.cfg, "assistMapping": True}, (), (), lambda _: None, respond).run()
+        self.assertEqual(driver.clicked, ["Settings", "Back", "Help", "Back"])
+        self.assertIn("Bluetooth settings", prompts[0])
+        self.assertIn("foreground", prompts[1])
+        self.assertEqual(len(graph["screens"]), 3)
+        self.assertEqual(graph["assistedScreens"], 0)
+        self.assertEqual(graph["screens"][0]["controls"][0]["status"], "blocked")
+        self.assertIsNone(graph["stopReason"])
+
+    def test_assisted_routes_are_optional_and_do_not_prompt_for_destructive_controls(self):
+        control = {"kind": "tap", "status": "blocked", "reason": "Action is excluded by the navigation policy"}
+        for label in ("Bluetooth settings", "${APP_ID}:id/btnInstaxCamera", "Select photos", "カメラ"):
+            self.assertTrue(live_screen_map._assisted_route(dict(control, label=label)))
+        for label in ("Delete camera photos", "Buy", "Unpair Bluetooth", "Shutter", "Print",
+                      "Buy instax camera", "Save to album", "Bluetooth unpairing", "写真を撮影", "カメラで印刷"):
+            self.assertIsNone(live_screen_map._assisted_route(dict(control, label=label)))
+        driver = AndroidApp()
+        prompt = Mock()
+        with patch.object(type(driver), "page_source", new_callable=PropertyMock,
+                          return_value=driver.page_source.replace("Print", "Camera").replace("Settings", "Delete").replace("Help", "Delete")):
+            live_screen_map.OpenScreenMap(driver, "android", driver.app_id, self.root, self.cfg,
+                                          (), (), lambda _: None, prompt).run()
+        prompt.assert_not_called()
 
     def test_keep_open_follows_back_controls_without_app_relaunch(self):
         driver = AndroidApp()

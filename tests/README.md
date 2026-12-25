@@ -20,8 +20,8 @@ directories, and fake/mocked drivers/processes; they do not operate real devices
 | `test_regressions.py` | Empty checkpoints, baseline/candidate execution failure, duplicate hierarchy nodes, HTML escaping, readiness order, path resolution |
 | `test_screen_map.py` | Approval, checkpoint identity, device-input gates, stable capture and keep-open navigation |
 | `test_scenario_file.py` | Excel template, legacy compatibility, approved exports, and workbook PNG references |
-| `test_dashboard.py` | Local request validation, job binding, screen maps, and design navigation |
-| `test_design.py` | Visual outcomes, named and workbook references, viewport grouping, and restoration on failure |
+| `test_dashboard.py` | Local requests, job binding, screen maps, manual preparation, cancellation, expiry, restoration retry and device binding |
+| `test_design.py` | Visual outcomes, named and workbook references, mixed PNG sizes, density hints, screenshot integrity and restoration on failure |
 
 ```mermaid
 flowchart LR
@@ -40,11 +40,16 @@ Pillow (`PIL`) was missing for two modules; the iOS metadata test's partial
 Appium mock failed to supply options imports. Installation was attempted but
 unavailable in this environment. This is not a passing full-suite baseline.
 
-The current suite passed **138 tests**, with zero failures, errors, or skips.
+An earlier revision passed **138 tests**, with zero failures, errors, or skips.
 The tests use installed Appium and Selenium clients, with scoped mocks for
 driver and process calls. Separate Android emulator runs exercised navigation,
 viewport matching and restoration, and Excel-selected Figma references.
 
-See [baseline assessment](../docs/BASELINE_ASSESSMENT.md) for actual evidence and
-[developer guide](../docs/DEVELOPER_GUIDE.md) for compilation/AST/documentation
-checks. Passing synthetic tests cannot establish real-device or printer safety.
+See the [December 18 verification record](../docs/REVIEW_FIXES_2026-12-18.md)
+for current local results. The optional browser check runs with
+`.venv/bin/python tests/browser_dashboard.py`. Set `CHROME_BIN` if Chrome or
+Chromium is installed outside its usual location. It uses an isolated profile
+and synthetic inventory on loopback.
+
+See the [baseline assessment](../docs/BASELINE_ASSESSMENT.md) for historical evidence
+and the [UI Review guide](../docs/UI-Review-Guide.pdf) for operating limits. Passing synthetic tests cannot establish real-device or printer safety.

@@ -216,6 +216,27 @@ class DashboardTests(unittest.TestCase):
                 self.assertIsNone(board.prepared)
                 self.assertFalse(board.saved_captures(spec))
 
+    def test_manual_layout_review_leaves_android_size_unchanged(self):
+        from osdiff import design
+        png = self.root / "Design.png"
+        Image.new("RGB", (300, 700), "white").save(png)
+        record = {"name": "Editor", "capture": str(png), "size": [600, 1500], "capturedAt": "test",
+                  "target": {"appId": "example.app", "platform": "android", "appVersion": "1.0",
+                             "appBuild": "1", "osVersion": "16"}}
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a", "reviewLayout": True,
+                "baselineAppId": "example.app", "designNavigation": "manual", "designRevision": "v1",
+                "manualPng": str(png), "name": "Editor"}
+        board = dashboard.Dashboard(self.root, Path("config.json"), capture=lambda *_: record)
+        with patch.object(dashboard, "_android_devices", return_value=AVAILABLE["android"]["devices"]), \
+                patch.object(design, "android_viewport") as viewport:
+            plan = board.prepare_screen(spec)
+            saved = board.capture_screen({**spec, "preparation": plan["id"]})
+            viewport.assert_not_called()
+        spec["manualScreens"] = [{"id": saved["id"], "png": str(png)}]
+        with patch.object(board, "_begin") as begin:
+            board.start(spec)
+            self.assertIn("--review-layout", begin.call_args.args[-1][1])
+
     def test_manual_design_batch_binds_verified_captures_and_skips_readiness(self):
         import hashlib
 
@@ -305,6 +326,21 @@ class DashboardTests(unittest.TestCase):
                 "baselineAppId": "example.app", "scenarios": ["flow.json"], "designFolder": "exports"}
         _, args, _ = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
         self.assertEqual(args[args.index("--design-folder") + 1], str(directory.resolve()))
+
+    def test_design_masks_and_setup_are_checked_before_start(self):
+        Image.new("RGB", (100, 200), "white").save(self.root / "home.png")
+        spec = {"mode": "compare-design", "platform": "android", "device": "test-a",
+                "baselineAppId": "example.app", "designNavigation": "current",
+                "designScreenName": "Home", "designPng": "home.png", "designRevision": "Mock v1",
+                "systemBars": "include", "dynamicRegions": [{"file": "home.png", "box": [0, 10, 7, 5]}],
+                "knownDifferences": ["theme"]}
+        cfg, _, _ = dashboard.build_job(spec, AVAILABLE, self.cfg, self.root)
+        for option in ("systemBars", "knownDifferences", "dynamicRegions"):
+            self.assertEqual(cfg["comparison"][option], spec[option])
+        for bad in ({"systemBars": "guess"}, {"knownDifferences": ["other"]},
+                    {"dynamicRegions": [{"box": [0, 0, 150, 10]}]}):
+            with self.assertRaises(ValueError):
+                dashboard.build_job({**spec, **bad}, AVAILABLE, self.cfg, self.root)
 
     def test_virtual_run_is_bound_to_installed_os_images(self):
         base = {
@@ -435,6 +471,10 @@ class DashboardTests(unittest.TestCase):
                 "baselineAppId": "example.baseline", "keepOpen": True}
         _, args, _, _ = dashboard.build_mapping_job(spec, AVAILABLE, self.cfg, self.root)
         self.assertIn("--keep-open", args)
+        cfg, _, _, _ = dashboard.build_mapping_job({**spec, "assistMapping": True}, AVAILABLE, self.cfg, self.root)
+        self.assertTrue(cfg["crawler"]["assistMapping"])
+        with self.assertRaisesRegex(ValueError, "Assisted mapping"):
+            dashboard.build_mapping_job({**spec, "keepOpen": False, "assistMapping": True}, AVAILABLE, self.cfg, self.root)
         with self.assertRaisesRegex(ValueError, "installed baseline"):
             dashboard.build_mapping_job({**spec, "mode": "run"}, AVAILABLE, self.cfg, self.root)
 

@@ -2,7 +2,7 @@
 
 Inputs are per-device run summaries plus screenshot, hierarchy, and state files.
 INVALID means comparison evidence is insufficient. FAIL means a candidate
-regression. See docs/ARTIFACTS.md for persisted field meanings.
+regression. See docs/UI-Review-Guide.pdf for report interpretation.
 """
 
 from __future__ import annotations
@@ -18,8 +18,10 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
-from osdiff import DISPLAY_NAME
-from osdiff.difference_types import classify
+from osdiff import DISPLAY_NAME, layout_review, viewport
+from osdiff.difference_types import (COMPONENT_HEADERS, COMPONENT_NOTE, component_analysis, component_rows,
+                                     PIXEL_HEADERS, classify, geometry_text, measure_region, pixel_note,
+                                     pixel_rows, pixel_summary)
 from osdiff.fsutil import private_dir, private_file, write_json, write_text
 from math import ceil
 from statistics import median
@@ -159,6 +161,10 @@ def _mask_regions(img, regions):
 
 
 def _change_regions(mask, limit=6):
+    return [bounds for _, bounds, _ in _change_groups(mask, limit)]
+
+
+def _change_groups(mask, limit=6, raw_delta=None):
     """Group nearby changed pixels and return the largest regions in reading order."""
     if not mask.getbbox():
         return []
@@ -177,6 +183,7 @@ def _change_regions(mask, limit=6):
     while tiles:
         origin = next(iter(tiles))
         left, top, right, bottom, count = tiles.pop(origin)
+        members = [origin]
         pending = [origin]
         while pending:
             x, y = pending.pop()
@@ -185,11 +192,29 @@ def _change_regions(mask, limit=6):
                     x1, y1, x2, y2, pixels = tiles.pop(neighbor)
                     left, top, right, bottom = min(left, x1), min(top, y1), max(right, x2), max(bottom, y2)
                     count += pixels
+                    members.append(neighbor)
                     pending.append(neighbor)
-        regions.append((count, (left, top, right, bottom)))
+        regions.append((count, (left, top, right, bottom), members))
 
     largest = sorted(regions, key=lambda region: (-region[0], region[1]))[:limit]
-    return sorted((bounds for _, bounds in largest), key=lambda bounds: (bounds[1], bounds[0]))
+    groups = []
+    for count, bounds, members in sorted(largest, key=lambda group: (group[1][1], group[1][0])):
+        sample = None
+        if raw_delta is not None:
+            left, top, right, bottom = bounds
+            selection = Image.new("L", (right-left, bottom-top))
+            for tx, ty in members:
+                x, y = tx*tile_size-left, ty*tile_size-top
+                selection.paste(255, (x, y, x+tile_size, y+tile_size))
+            selection = ImageChops.darker(selection, mask.crop(bounds))
+            delta = ImageChops.darker(selection, raw_delta.crop(bounds))
+            peak = delta.getextrema()[1]
+            points = delta.point(lambda v: 255 if v == peak else 0) if peak else selection
+            row = points.getbbox()[1]
+            col = points.crop((0, row, points.width, row+1)).getbbox()[0]
+            sample = (left+col, top+row)
+        groups.append((count, bounds, sample))
+    return groups
 
 
 def _draw_change_regions(draw, regions, source_size, panel, origin, scale, font):
@@ -215,7 +240,7 @@ def _draw_change_regions(draw, regions, source_size, panel, origin, scale, font)
 
 
 def _write_comparison_image(path, baseline, candidate, aligned_candidate, changed, regions, ratio, threshold,
-                            labels, change_regions, annotations):
+                            labels, change_regions, annotations, full_ratio):
     """Render the original views and the measured difference mask in a single PNG."""
     difference = ImageOps.grayscale(aligned_candidate).convert("RGB")
     ignored = ImageChops.invert(_mask_regions(Image.new("L", difference.size, 255), regions))
@@ -239,13 +264,21 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
     width = panel_width * 3 + padding * 4
     title_font = ImageFont.load_default(size=scaled(24))
     label_font = ImageFont.load_default(size=scaled(16))
-    entries = [f"{region['number']}   {region['kind']}" for region in annotations]
-    columns = 2 if entries and max(label_font.getlength(entry) for entry in entries) * 2 + padding < panel_width else 1
-    rows = (len(entries) + columns - 1) // columns
+    entries = []
+    for region in annotations:
+        line = f"{region['number']}   {region['kind']}   /   {region['changedPixels']:,} px"
+        if region.get("estimatedGeometry") or region.get("edgeShift"):
+            line += "   /   Est. " + geometry_text(region)
+        entries.append(line)
+    legend_font = label_font
+    while entries and max(legend_font.getlength(entry) for entry in entries) > width-2*padding:
+        legend_font = ImageFont.load_default(size=legend_font.size-1)
+    rows = len(entries)
     footer = scaled(31 + 24 * rows) if rows else 0
     canvas = Image.new("RGB", (width, top + panel_height + padding + footer), "#eef2f7")
     draw = ImageDraw.Draw(canvas)
-    draw.text((padding, scaled(14)), f"{ratio:.2%} of pixels changed", fill="#182c43", font=title_font)
+    heading = f"{ratio:.2%} of pixels changed" if not regions else f"Scored {ratio:.2%}  /  Full {full_ratio:.2%}"
+    draw.text((padding, scaled(14)), heading, fill="#182c43", font=title_font)
     draw.rectangle((padding, scaled(52), padding + scaled(13), scaled(65)), fill="#e60062")
     draw.text(
         (padding + scaled(20), scaled(49)), f"Change above threshold ({threshold})",
@@ -268,18 +301,17 @@ def _write_comparison_image(path, baseline, candidate, aligned_candidate, change
         if index == 2:
             _draw_change_regions(draw, change_regions, changed.size, panel, (x, top), scale, label_font)
     if entries:
-        legend_x = width - padding - panel_width
+        legend_x = padding
         legend_y = top + panel_height + scaled(12)
-        draw.text((legend_x, legend_y), "Likely change types", fill="#182c43", font=label_font)
+        draw.text((legend_x, legend_y), "Changed pixels by region   /   Estimated offsets in comparison pixels", fill="#182c43", font=label_font)
         for index, entry in enumerate(entries):
-            x = legend_x + (index % columns) * panel_width // columns
-            y = legend_y + scaled(29 + 24 * (index // columns))
-            draw.text((x, y), entry, fill="#182c43", font=label_font)
+            y = legend_y + scaled(29 + 24 * index)
+            draw.text((legend_x, y), entry, fill="#182c43", font=legend_font)
     canvas.save(path)
     private_file(path)
 
 
-def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_reference=False):
+def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_reference=False, capture_insets=None, crop=None, capture_size=None):
     """Measure blurred pixel changes and write an unblurred highlighted overlay.
     
     Candidate pixels are resized for measurement when dimensions differ; original
@@ -294,25 +326,27 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
         raise ValueError("Figma frame and app viewport dimensions differ.")
     resized_b = original_b.resize(original_a.size) if dimension_changed else original_b
 
-    regions = cfg.get("ignoreRegions", {}).get(platform, [])
+    sizes = [capture_size or original_b.size] if design_reference else [original_a.size, original_b.size]
+    regions, area = viewport.comparison_masks(cfg, platform, sizes, capture_insets or [],
+                                               design=design_reference, crop=crop)
     a = _mask_regions(original_a, regions)
     b = _mask_regions(resized_b, regions)
 
     # A small configurable blur dampens antialiasing/font rasterization noise between OSes
     # without removing meaningful layout changes.
     blur = float(cfg.get("visualBlurRadius", 0.6))
-    if blur > 0:
-        a_for_measurement = a.filter(ImageFilter.GaussianBlur(radius=blur))
-        b_for_measurement = b.filter(ImageFilter.GaussianBlur(radius=blur))
-    else:
-        a_for_measurement = a
-        b_for_measurement = b
-
-    diff = ImageChops.difference(a_for_measurement, b_for_measurement)
     threshold = int(cfg.get("pixelThreshold", 18))
-    total = original_a.size[0] * original_a.size[1]
-    r, g, blue = diff.split()
-    max_channel = ImageChops.lighter(ImageChops.lighter(r, g), blue)
+    total = original_a.width * original_a.height
+
+    def differences(first, second):
+        if blur > 0:
+            first, second = (im.filter(ImageFilter.GaussianBlur(radius=blur)) for im in (first, second))
+        rgb = ImageChops.difference(first, second)
+        r, g, blue = rgb.split()
+        return rgb, ImageChops.lighter(ImageChops.lighter(r, g), blue)
+
+    diff, max_channel = differences(a, b)
+    full_changed = None
     included = None
     if regions:
         included = _mask_regions(Image.new("L", a.size, 255), regions)
@@ -322,6 +356,7 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
         if design_reference:
             if total < a.width * a.height * .75:
                 raise ValueError("Ignored regions cover more than 25% of the viewport.")
+        full_changed = sum(differences(original_a, resized_b)[1].histogram()[threshold+1:])
         max_channel = ImageChops.multiply(max_channel, included)
     histogram = max_channel.histogram()
     changed = sum(histogram[threshold + 1:])
@@ -334,20 +369,46 @@ def visual(base, cand, diff_out, cfg, platform, *, comparison_out=None, design_r
     result.paste(overlay, (0, 0), mask=changed_mask.point(lambda value: int(value * 0.45)))
     result.save(diff_out)
 
+    raw = ImageChops.difference(a, b).split()
+    raw_delta = ImageChops.lighter(ImageChops.lighter(*raw[:2]), raw[2])
+    groups = _change_groups(changed_mask, raw_delta=raw_delta)
+    change_regions = [bounds for _, bounds, _ in groups]
+    if design_reference:
+        viewport.inspect_pair(original_a, original_b, included, area, cfg.get("knownDifferences", []))
     annotations = []
+    shifts = {}
+    if design_reference and change_regions and comparison_out is not None:
+        annotations = classify(a, b, change_regions, cfg.get("ocrLanguages", "auto"), shifts=shifts, info=area)
+    measurements = []
+    for index, group in enumerate(groups):
+        kind = annotations[index]["kind"] if annotations else "Visual"
+        item = measure_region(a, b, included, group, index+1, kind)
+        if item.get("estimatedGeometry"):
+            item["kind"] = "Position / size"
+            if annotations:
+                annotations[index]["kind"] = item["kind"]
+        elif index+1 in shifts:
+            item["edgeShift"] = shifts[index+1]
+        measurements.append(item)
+    components = component_analysis(original_a, original_b, included, threshold, blur) if design_reference else []
+    if full_changed is None:
+        full_changed = changed
     if comparison_out is not None:
-        change_regions = _change_regions(changed_mask)
-        if design_reference and change_regions:
-            annotations = classify(a, b, change_regions, cfg.get("ocrLanguages", "eng"))
         _write_comparison_image(
             comparison_out, original_a, original_b, resized_b, changed_mask,
             regions, changed / max(1, total), threshold,
             ("Figma frame", "App screenshot", "Detected differences") if design_reference
             else ("Baseline", "Candidate", "Detected differences"),
-            change_regions, annotations,
+            change_regions, measurements, full_changed / (a.width * a.height),
         )
 
     return {
+        "comparisonArea": area,
+        "fullFrame": {"changedPixels": full_changed, "includedPixels": a.width * a.height,
+                      "changedPixelRatio": full_changed / (a.width * a.height)},
+        **({"designComponents": components} if design_reference else {}),
+        "pixelAnalysis": {"threshold": threshold, "blurRadius": blur, "regions": measurements,
+                          "otherChangedPixels": changed-sum(g[0] for g in groups)},
         "includedPixels": total, "ignoredPixels": a.width * a.height - total, "changedPixels": changed,
         "changedPixelRatio": changed / total,
         "meanDifference": delta,
@@ -862,6 +923,7 @@ def compare_platform(results_root, platform, cfg, report_root):
                     item["visual"] = visual(
                         report_root / images["baseline"], report_root / images["candidate"],
                         diff_image, cfg, platform, comparison_out=comparison_image,
+                        capture_insets=[(state or {}).get("systemInsets") for state in (baseline_state, candidate_state)],
                     )
                     private_file(diff_image)
                     images["diff"] = diff_image.relative_to(report_root).as_posix()
@@ -899,6 +961,84 @@ def _e(value):
 def _image_href(path):
     """Encode a relative image path for use in a local HTML report."""
     return quote(path.replace("\\", "/"))
+
+
+def _layout_details(review):
+    figures = []
+    for page in review["pages"]:
+        label = "Numbered layout comparison" if "-layout-" in page else "Component close-ups"
+        src = _image_href(page)
+        figures.append(f"<figure class='comparison'><a href='{src}'>"
+                       f"<img loading='lazy' src='{src}' alt='{label}'></a>"
+                       f"<figcaption><a href='{src}'>Open {label.lower()}</a></figcaption></figure>")
+    rows = "".join(f"<tr><td>{item['number']}</td><td>{_e(item['label'])}</td>"
+                   f"<td>{_e(item['category'])}</td><td>{_e(' · '.join(item['details']))}</td></tr>"
+                   for item in review["findings"])
+    table = ("<table><thead><tr><th>#</th><th>Area</th><th>Type</th><th>Design to app</th>"
+             f"</tr></thead><tbody>{rows}</tbody></table>") if rows else ""
+    extra = ("<details><summary>More comparison pages and close-ups</summary>"
+             + "".join(figures[1:]) + "</details>") if len(figures) > 1 else ""
+    return f"<h3>Layout review</h3><p>{_e(layout_review.summary(review))}</p>{figures[0]}{table}{extra}"
+
+
+
+def _component_details(visual, images):
+    if "designComponents" not in visual:
+        return ""
+    blocks = visual["designComponents"]
+    if not blocks:
+        return "<p>No distinct design blocks detected. See screen differences below.</p>"
+    width, height = visual["baselineSize"]
+
+    def preview(key, box):
+        if key not in images or not box:
+            return ""
+        x, y, w, h = box
+        style = (f"width:{100*width/w:.5f}%;height:{100*height/h:.5f}%;"
+                 f"left:{-100*x/w:.5f}%;top:{-100*y/h:.5f}%")
+        return (f"<div class='block-preview' style='aspect-ratio:{w}/{h};width:{min(100, 72*w/h):.2f}px'>"
+                f"<img loading='lazy' src='{_image_href(images[key])}' style='{style}' alt='{key} crop'></div>")
+
+    headers = "".join(f"<th>{_e(header)}</th>" for header in COMPONENT_HEADERS)
+    rows = []
+    for block, values in zip(blocks, component_rows(blocks)):
+        previews = {1: preview("baseline", block["before"]), 2: preview("candidate", block.get("after"))}
+        cells = "".join(f"<td>{previews.get(i, '')}{_e(value)}</td>" for i, value in enumerate(values))
+        rows.append(f"<tr>{cells}</tr>")
+    return ("<details open class='pixel-table'><summary>Design component comparison</summary>"
+            f"<p>{_e(COMPONENT_NOTE)}</p><table><thead><tr>{headers}</tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></details>")
+
+
+def _pixel_details(visual, images, labels):
+    analysis = visual["pixelAnalysis"]
+    summary = f"<p class='pixel-summary'>{_e(pixel_summary(visual))}</p>"
+    if not analysis["regions"]:
+        return summary
+    headers = "".join(f"<th>{_e(value)}</th>" for value in PIXEL_HEADERS)
+    width, height = visual["baselineSize"]
+    rows = []
+    for region, values in zip(analysis["regions"], pixel_rows(analysis)):
+        cells = "".join(f"<td>{_e(value)}</td>" for value in values)
+        rows.append(f"<tr>{cells}</tr>")
+        left, top, right, bottom = region["bounds"]
+        pad = max(12, min(60, max(right-left, bottom-top)//4))
+        x, y = max(0, left-pad), max(0, top-pad)
+        w, h = min(width, right+pad)-x, min(height, bottom+pad)-y
+        # Identical grid and crop for both original images and the highlighted overlay.
+        style = (f"width:{100*width/w:.5f}%;height:{100*height/h:.5f}%;"
+                 f"left:{-100*x/w:.5f}%;top:{-100*y/h:.5f}%")
+        crops = "".join(
+            f"<figure><figcaption>{_e(label)}</figcaption>"
+            f"<div style='aspect-ratio:{w}/{h};max-width:{round(350*w/h, 3)}px'>"
+            f"<img loading='lazy' style='{style}' src='{_image_href(images[key])}' alt='{_e(label)}'></div></figure>"
+            for key, label in labels.items() if key in images)
+        if crops:
+            rows.append(f"<tr><td colspan='5'><details><summary>Inspect region {region['number']}</summary>"
+                        f"<div class='pixel-crops'>{crops}</div></details></td></tr>")
+    return (summary + "<details open class='pixel-table'><summary>Pixel analysis at fixed screen coordinates</summary>"
+            f"<p class='small'>{_e(pixel_note(visual))}</p><table><thead><tr>{headers}</tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></details>")
 
 
 def write_report(report_root, results, project_name="Mobile App", coverage=None, provenance=None, *,
@@ -1003,6 +1143,15 @@ def write_report(report_root, results, project_name="Mobile App", coverage=None,
             )
             behavior_json = _e(json.dumps(result["behaviorRegressions"], indent=2))
             execution = f"<h3>Behavior / execution differences</h3><pre>{behavior_json}</pre>"
+        if review_data := visual_result.get("layoutReview"):
+            label = "Pixel comparison and originals" if images.get("comparison") else "Original screenshots"
+            panels = _layout_details(review_data) + f"<details><summary>{label}</summary>{panels}</details>"
+        if visual_result.get("pixelAnalysis"):
+            metrics = "" if design else metrics
+            if area_text := viewport.describe(visual_result):
+                metrics += f"<p class='pixel-summary'>{_e(area_text)}</p>"
+            panels += _component_details(visual_result, images)
+            panels += _pixel_details(visual_result, images, labels if images else {})
         details.append(
             f"<section id='d{index}'><h2>{_e(result['platform'])} · "
             f"{_e(result['scenario'])} · {_e(result['checkpoint'])}</h2>"
@@ -1019,6 +1168,12 @@ table{border-collapse:collapse;width:100%;margin-bottom:28px}th,td{border:1px so
 th{background:#f3f3f3}.images{display:flex;gap:16px;flex-wrap:wrap}.images figure{width:30%;min-width:250px;margin:0}
 .images img{max-width:100%;border:1px solid #aaa}pre{background:#f7f7f7;padding:12px;white-space:pre-wrap}
 .comparison{margin:12px 0}.comparison img{display:block;width:100%;max-width:1200px;height:auto}
+.pixel-summary{padding:12px;background:#eef4fc;color:#17314c;font-weight:600}
+.block-preview{overflow:hidden;position:relative;margin:4px 0}.block-preview img{position:absolute;max-width:none}
+.pixel-table{overflow:auto}.pixel-table summary{cursor:pointer;font-weight:600;color:#164f85}
+.pixel-table td{font-variant-numeric:tabular-nums}.pixel-table th{background:#17314c;color:white}
+.pixel-crops{display:flex;gap:12px;padding:12px 0}.pixel-crops figure{margin:0;width:32%;min-width:130px}
+.pixel-crops figure div{position:relative;overflow:hidden;margin:auto}.pixel-crops img{position:absolute;max-width:none;image-rendering:pixelated}
 section{border-top:2px solid #ddd;margin-top:30px;padding-top:16px}"""
     high = sum(
         1

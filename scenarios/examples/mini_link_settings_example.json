@@ -1,0 +1,40 @@
+{
+  "name": "mini_link_settings_example",
+  "description": "Compare the Home and Settings screens in mini Link for Android. The first checkpoint captures Home after checking for the Settings icon. The tap opens Settings. The second checkpoint checks that the open-source licenses option is displayed, then captures Settings.",
+  "platforms": ["android"],
+  "steps": [
+    {
+      "type": "checkpoint",
+      "id": "home",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/settings_top"
+          }
+        }
+      ]
+    },
+    {
+      "type": "tap",
+      "locator": {
+        "strategy": "id",
+        "value": "com.fujifilm.instaxminiLink:id/settings_top"
+      }
+    },
+    {
+      "type": "checkpoint",
+      "id": "settings",
+      "assertions": [
+        {
+          "type": "displayed",
+          "locator": {
+            "strategy": "id",
+            "value": "com.fujifilm.instaxminiLink:id/btnOSS"
+          }
+        }
+      ]
+    }
+  ]
+}
