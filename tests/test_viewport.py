@@ -145,3 +145,16 @@ class ViewportTests(unittest.TestCase):
         self.assertEqual(summary['overallStatus'], 'REVIEW')
         self.assertIn('Full frame', (out/'index.html').read_text())
         self.assertIn('top 25', (out/'index.html').read_text())
+
+        # A change inside the scored area must surface in the report headline.
+        self.b.paste("red", (0, 25, 200, 100))
+        self.b.save(folder / 'screen.png')
+        out = compare.prepare_report_dir(self.root / 'failed-report')
+        rows = design.evaluate(self.root, out, 'android', design.stage_references({('a','b'):frame},out),
+                               dict(knownDifferences=['theme']))
+        row = rows[0]
+        self.assertEqual((row['pixelVerdict'], row['comparisonStatus'], row['riskScore'], row['severity']),
+                         ('FAIL', 'FAIL', 70, 'High'))
+        self.assertTrue(any('theme' in reason.lower() for reason in row['reasons']))
+        summary = compare.write_report(out, rows, run_details={'designReference': {'revision': 'Test'}})
+        self.assertEqual((summary['overallStatus'], summary['highRisk']), ('FAIL', 1))
