@@ -709,9 +709,14 @@ def evaluate(output, report_root, platform, frames, comparison_cfg, *, by_viewpo
         failed = metrics["changedPixelRatio"] > frame["budget"]
         review = metrics["comparisonArea"]["review"]
         verdict = "FAIL" if failed else "PASS"
-        row.update(visual=metrics, pixelVerdict=verdict, comparisonStatus="REVIEW" if review else verdict,
-                   riskScore=50 if review else (70 if failed else 0),
-                   severity="Medium" if review else ("High" if failed else "Low"),
+        if failed:
+            status, risk, severity = "FAIL", 70, "High"
+        elif review:
+            status, risk, severity = "REVIEW", 50, "Medium"
+        else:
+            status, risk, severity = "PASS", 0, "Low"
+        row.update(visual=metrics, pixelVerdict=verdict, comparisonStatus=status,
+                   riskScore=risk, severity=severity,
                    reasons=[context, "Pixel comparison " + verdict, *review])
     return results
 

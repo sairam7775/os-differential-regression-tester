@@ -9,6 +9,8 @@ flowchart LR
 
 ## Unreleased
 
+- Figma comparisons above the pixel tolerance now report FAIL with High severity, including when setup differences require investigation. The findings retain those differences.
+
 - Fixed physical iPhone app selection and readiness checks that omitted
   store apps under Xcode’s developer-only default filter. Manual capture
   now reports WebDriverAgent setup failures and both sizes on a mismatch.
